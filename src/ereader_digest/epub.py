@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+import html
+import re
+import zipfile
+from collections import OrderedDict
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from xml.etree import ElementTree
+from zoneinfo import ZoneInfo
+
+from .models import Edition, Item, PublicationConfig
+
+_CSS = """
+body { font-family: serif; line-height: 1.45; margin: 5%; }
+h1, h2 { font-family: sans-serif; line-height: 1.2; }
+h1 { margin-top: 0; }
+article { margin: 0 0 2em; }
+.meta { font-size: 0.85em; font-style: italic; }
+.source-link { font-size: 0.9em; }
+nav ol { padding-left: 1.4em; }
+a { color: inherit; }
+""".strip()
+
+
+def build_epub(
+    edition: Edition,
+    publication: PublicationConfig,
+    output_path: Path,
+) -> Path:
+    generated_at = edition.generated_at.astimezone(UTC)
+    sections = _sections(edition.items)
+    files: dict[str, bytes] = {
+        "META-INF/container.xml": _container().encode(),
+        "EPUB/style.css": _CSS.encode(),
+        "EPUB/title.xhtml": _title_page(publication, edition).encode(),
+        "EPUB/nav.xhtml": _navigation(publication, edition.publication_date, sections).encode(),
+    }
+    section_files: list[str] = []
+    for index, (source, source_items) in enumerate(sections.items(), start=1):
+        name = f"EPUB/section-{index:03d}-{_slug(source)}.xhtml"
+        section_files.append(name)
+        files[name] = _section_page(publication.language, source, source_items).encode()
+    files["EPUB/package.opf"] = _package(
+        publication, edition.id, generated_at, edition.publication_date, section_files
+    ).encode()
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output_path.with_suffix(output_path.suffix + ".tmp")
+    timestamp = _zip_timestamp(generated_at)
+    try:
+        with zipfile.ZipFile(temporary, "w") as archive:
+            _write(archive, "mimetype", b"application/epub+zip", timestamp, zipfile.ZIP_STORED)
+            for name in sorted(files):
+                _write(archive, name, files[name], timestamp, zipfile.ZIP_DEFLATED)
+        _validate_epub(temporary)
+        temporary.replace(output_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return output_path
+
+
+def default_output_path(publication: PublicationConfig, generated_at: datetime) -> Path:
+    date = generated_at.astimezone(ZoneInfo(publication.timezone)).date().isoformat()
+    return publication.output_dir / f"{_slug(publication.title)}-{date}.epub"
+
+
+def _sections(items: tuple[Item, ...]) -> OrderedDict[str, tuple[Item, ...]]:
+    values: OrderedDict[str, list[Item]] = OrderedDict()
+    for item in items:
+        values.setdefault(item.source_name, []).append(item)
+    return OrderedDict((key, tuple(value)) for key, value in values.items())
+
+
+def _container() -> str:
+    return """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+"""
+
+
+def _title_page(publication: PublicationConfig, edition: Edition) -> str:
+    return _xhtml(
+        publication.language,
+        publication.title,
+        f"<main><h1>{html.escape(publication.title)}</h1>"
+        f"<p class=\"meta\">Issue date: {edition.publication_date}<br/>"
+        f"Estimated reading time: {edition.estimated_reading_minutes} min</p></main>",
+    )
+
+
+def _navigation(
+    publication: PublicationConfig,
+    issue_date: object,
+    sections: OrderedDict[str, tuple[Item, ...]],
+) -> str:
+    entries: list[str] = []
+    for index, (source, items) in enumerate(sections.items(), start=1):
+        target = f"section-{index:03d}-{_slug(source)}.xhtml"
+        articles = "".join(
+            f'<li><a href="{target}#{_article_id(item)}">{html.escape(item.title)}</a></li>'
+            for item in items
+        )
+        entries.append(
+            f'<li><a href="{target}">{html.escape(source)}</a><ol>{articles}</ol></li>'
+        )
+    if not entries:
+        entries.append("<li><span>No articles were published in this issue.</span></li>")
+    body = (
+        f"<p class=\"meta\">{issue_date}</p>"
+        f"<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>"
+        f"<ol>{''.join(entries)}</ol></nav>"
+    )
+    return _xhtml(publication.language, "Contents", body)
+
+
+def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
+    articles: list[str] = []
+    for item in items:
+        metadata = [
+            value
+            for value in (
+                item.author,
+                _display_datetime(item.published_at),
+                f"~{item.estimated_reading_minutes} min",
+            )
+            if value
+        ]
+        meta = f'<p class="meta">{html.escape(" · ".join(metadata))}</p>' if metadata else ""
+        source_link = (
+            f'<p class="source-link"><a href="{html.escape(item.canonical_url, quote=True)}">'
+            "Read the original source</a></p>"
+            if item.canonical_url
+            else ""
+        )
+        articles.append(
+            f'<article id="{_article_id(item)}"><h2>{html.escape(item.title)}</h2>'
+            f"{meta}{item.body_xhtml}{source_link}</article>"
+        )
+    return _xhtml(language, source, f"<main><h1>{html.escape(source)}</h1>{''.join(articles)}</main>")
+
+
+def _package(
+    publication: PublicationConfig,
+    issue_id: str,
+    generated_at: datetime,
+    issue_date: object,
+    section_files: list[str],
+) -> str:
+    manifest = [
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+        '<item id="style" href="style.css" media-type="text/css"/>',
+        '<item id="title-page" href="title.xhtml" media-type="application/xhtml+xml"/>',
+    ]
+    spine = ['<itemref idref="title-page"/>', '<itemref idref="nav"/>']
+    for index, filename in enumerate(section_files, start=1):
+        item_id = f"section-{index:03d}"
+        manifest.append(
+            f'<item id="{item_id}" href="{filename.removeprefix("EPUB/")}" '
+            'media-type="application/xhtml+xml"/>'
+        )
+        spine.append(f'<itemref idref="{item_id}"/>')
+    modified = generated_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="{html.escape(publication.language, quote=True)}">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">{issue_id}</dc:identifier>
+    <dc:title>{html.escape(publication.title)}</dc:title>
+    <dc:language>{html.escape(publication.language)}</dc:language>
+    <dc:date>{issue_date}</dc:date>
+    <meta property="dcterms:modified">{modified}</meta>
+  </metadata>
+  <manifest>{''.join(manifest)}</manifest>
+  <spine>{''.join(spine)}</spine>
+</package>
+"""
+
+
+def _xhtml(language: str, title: str, body: str) -> str:
+    language = html.escape(language, quote=True)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{language}" xml:lang="{language}">
+<head><meta charset="UTF-8"/><title>{html.escape(title)}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
+<body>{body}</body>
+</html>
+"""
+
+
+def _article_id(item: Item) -> str:
+    return f"article-{item.key[:16]}"
+
+
+def _slug(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
+    return slug[:60] or "issue"
+
+
+def _display_datetime(value: datetime | None) -> str | None:
+    return value.strftime("%Y-%m-%d %H:%M UTC") if value else None
+
+
+def _zip_timestamp(value: datetime) -> tuple[int, int, int, int, int, int]:
+    value = value.astimezone(UTC)
+    year = max(1980, value.year)
+    return year, value.month, value.day, value.hour, value.minute, value.second // 2 * 2
+
+
+def _write(
+    archive: zipfile.ZipFile,
+    name: str,
+    value: bytes,
+    timestamp: tuple[int, int, int, int, int, int],
+    compression: int,
+) -> None:
+    info = zipfile.ZipInfo(name, timestamp)
+    info.compress_type = compression
+    info.external_attr = 0o644 << 16
+    archive.writestr(info, value)
+
+
+def _validate_epub(path: Path) -> None:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if not names or names[0] != "mimetype":
+                raise ValueError("mimetype must be the first archive entry")
+            if archive.getinfo("mimetype").compress_type != zipfile.ZIP_STORED:
+                raise ValueError("mimetype must be stored without compression")
+            if archive.read("mimetype") != b"application/epub+zip":
+                raise ValueError("incorrect EPUB mimetype")
+            required = {"META-INF/container.xml", "EPUB/package.opf", "EPUB/nav.xhtml"}
+            if not required.issubset(names):
+                raise ValueError("required EPUB files are missing")
+            if archive.testzip() is not None:
+                raise ValueError("EPUB archive contains a corrupt file")
+            for name in names:
+                if ".." in PurePosixPath(name).parts or name.startswith("/"):
+                    raise ValueError("unsafe EPUB archive path")
+                if name.endswith((".xml", ".xhtml", ".opf")):
+                    ElementTree.fromstring(archive.read(name))
+    except (KeyError, ElementTree.ParseError, zipfile.BadZipFile) as error:
+        raise ValueError(f"invalid EPUB package: {error}") from error
