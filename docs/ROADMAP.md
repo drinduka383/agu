@@ -101,7 +101,9 @@ cross-budget churn. Its findings led to Phase 2A.1, not live-source integration.
 
 Connect a small, reviewed set of real source candidates to the agreed editorial
 policy, establish trustworthy labels and real presentation costs, and evaluate
-the resulting reading experience. Resolve the questions in PHASE_2A_1.md first.
+the resulting reading experience. Follow the [approved Phase 2B plan](PHASE_2B.md),
+starting with its source-roster audit and freeze. Resolve the questions in
+PHASE_2A_1.md first.
 No implicit authorization for prose rewriting, a UI, AI, delivery, or a scheduler.
 
 ## Phase 3 — differentiation
