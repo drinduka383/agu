@@ -11,9 +11,11 @@ from zoneinfo import ZoneInfo
 from .epub import build_epub, default_output_path
 from .extract import extract_linked_pages
 from .feeds import fetch_feeds
+from .images import embed_article_images
 from .models import Config, Edition, Item, PipelineError, RunResult
 from .select import select_items
 from .storage import Storage
+from .presentation import morning_item
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,9 @@ def run(
             extract_linked_pages(selected, {feed.id: feed for feed in config.feeds}, publication)
         )
         storage.save_items(items)
+
+        selected = asyncio.run(embed_article_images(selected, {feed.id: feed for feed in config.feeds}, publication))
+        selected = tuple(morning_item(item) for item in selected)
 
         edition = _edition(selected, publication.title, publication.timezone, generated_at)
         destination = output_path or default_output_path(publication, generated_at)

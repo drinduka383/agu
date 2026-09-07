@@ -1,7 +1,14 @@
 .venv/
+venv/
+.tox/
+.nox/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
 *.egg-info/
 build/
 dist/
@@ -9,4 +16,31 @@ output/
 var/
 *.epub
 .env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.*
+# Only reviewed, shareable example configurations belong in Git.
+/config/*
+!/config/example.toml
+!/config/editorial-example.toml
+!/config/editorial-developer.toml
+!/config/editorial-regional.toml
+# Local database files, including SQLite journal/WAL/SHM companions.
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.tmp
+*.swp
+.DS_Store
 /docs.zip
+/review/

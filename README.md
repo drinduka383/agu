@@ -2,7 +2,7 @@
 
 A local-first tool for building a programmable personal morning edition: one finite, dated publication for an e-reader, with enough information for now.
 
-Phase 1 uses RSS/Atom as its first source type and intentionally provides one command, one TOML profile, one SQLite database, and local EPUB output. It is not an RSS inbox and has no delivery service, scheduler, web UI, AI, or device integration.
+The live publication path retains the Phase 1.6 Kobo reading improvements. Phase 2A.1 refines the separate offline editorial experiment with story admission, reader utility, topic specificity, and marginal edition composition. It has no delivery service, scheduler, web UI, AI, or accounts.
 
 ## Requirements
 
@@ -20,6 +20,11 @@ python3 -m venv .venv
 
 The example has three public feeds and disables linked-page extraction. Edit `config/example.toml`, especially the title and timezone, for personal use. Set `extract_linked_pages = true` only for sources whose linked pages you are permitted to retrieve; full feed content always takes precedence.
 
+A run can also fetch one qualifying lead image per selected article, including
+from full feed content. Only publisher-host HTTPS JPEG/PNG images are accepted;
+they are decoded, resized, and embedded locally. Image failures omit the image
+and caption. Use sources permitted for your intended publication.
+
 Output is written under `output/`; operational identity and bounded feed-response cache state live under `var/`. Both are ignored by Git. Paths are resolved relative to the TOML file.
 
 Override the time window or output directory without editing the profile:
@@ -29,6 +34,31 @@ Override the time window or output directory without editing the profile:
 ```
 
 Logs are newline-delimited JSON on stderr. A feed, entry, or linked-page failure is recorded and skipped; the command fails when every feed fails or the final EPUB cannot pass its built-in structural check and be written atomically.
+
+## Run the editorial experiment (Phase 2A.1)
+
+```bash
+.venv/bin/python -m ereader_digest.editorial_demo \
+  --profile config/editorial-example.toml \
+  --fixture tests/fixtures/editorial-candidates.toml \
+  --output docs/EDITORIAL_DEBUG.md
+```
+
+This uses 22 fictional source reports describing 20 candidate stories and the
+example Kosovo reader's 12-minute budget. Edit interests using only importance
+1, 2, or 3. Location and optional nearby-region labels influence relevance;
+optional preferred sources add a small bonus and never guarantee inclusion.
+There is no source-count limit. The full admission decisions, separate signals,
+and assembly trace appear in [the development report](docs/EDITORIAL_DEBUG.md).
+The same command also writes [the 8/12/20-minute comparison](docs/EDITORIAL_COMPARISON.md)
+for this reader and two synthetic readers in `config/editorial-developer.toml`
+and `config/editorial-regional.toml`. Optional declared tools establish practical
+applicability; they are not detected from the machine or required profile fields.
+
+Presentation costs and candidate annotations are authored test inputs. The
+experiment allocates brief/standard/deep options but does not rewrite prose or
+produce a personalized EPUB yet. The live build command above is unchanged.
+See [the Phase 2A.1 policy, findings, and limitations](docs/PHASE_2A_1.md).
 
 ## Test and validate
 
@@ -48,6 +78,24 @@ ebook-viewer output/drin-s-morning-paper-YYYY-MM-DD.epub
 
 ## Architecture
 
-`cli.py` parses configuration and calls `pipeline.run()`. The callable pipeline coordinates feed fetching, normalization, SQLite identity, deterministic selection, creation of an `Edition`, optional extraction, and EPUB packaging. It does not depend on argparse or terminal state. See [the architecture notes](docs/ARCHITECTURE.md).
+`cli.py` parses configuration and calls `pipeline.run()`. The callable pipeline coordinates feed fetching, normalization, SQLite identity, deterministic selection, optional extraction, images, morning presentation, creation of an `Edition`, and EPUB packaging. It does not depend on argparse or terminal state. See [the architecture notes](docs/ARCHITECTURE.md).
 
-The MVP estimates reading time but still uses `max_items` as a safety ceiling. Time-budgeted Quick/Regular/Long composition and brief/standard/deep presentation are deliberately future editorial work.
+The live pipeline still uses `max_items` as a safety ceiling. The separate
+`editorial.select_edition()` function operates on `Story` objects and produces
+ordered `EditionItem` plans with no required fill and up to 5% overrun (maximum
+one minute) only for strong marginal contributions. Debug signals are separate
+from those choices and have no path into the EPUB renderer.
+
+The first real issue contained four articles and took approximately the same time
+as a morning coffee (~7 estimated minutes). The reading-time algorithm and source
+grouping are unchanged. Phase 1.6 normalizes dense emphasis, omits block code with
+one neutral note, reduces prose links, and adds selected offline images. Extraction
+and the renderer still support full code. The rebuilt sample estimates 6 minutes
+from its new text. See the [Phase 1.6 report](docs/PHASE_1_6.md) and the historical
+[first Kobo findings](docs/PHASE_1_5.md). Phase 2B requires manual editorial review.
+
+Rebuild the curated review ZIP with `python3 scripts/build_review_bundle.py`.
+It writes `review/phase-2a.1-review.zip`, including source, tests, safe demo configs,
+documentation, the Phase 2A.1 findings, debug/comparison reports, and a SHA-256
+manifest. Generated databases, environments, caches,
+private configuration, Git metadata, and older review bundles are excluded.

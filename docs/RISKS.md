@@ -49,10 +49,10 @@ Research snapshot: 2026-09-04. This identifies issues; it is not legal advice.
 | Risk | Decision gate |
 |---|---|
 | Commodity feature | Do not proceed beyond MVP unless the finite morning-edition experience is materially calmer and more useful than Calibre/KindleEar; research-aware selection can strengthen it later |
-| Article-count thinking defeats the product | Treat `max_items` as an MVP safety cap; validate reading-time estimates before building Quick/Regular/Long attention-budget composition |
+| Article-count thinking defeats the product | Phase 2A.1 uses a time target with no minimum fill or story quota and a small quality-gated overrun; validate real presentation costs before connecting it to publication |
 | Extraction support burden | Support full-content feeds well; allow explicit recipes/policies later rather than promise “any website” |
 | Device fragmentation | Sell/describe the artifact first; maintain a tested delivery matrix, not universal push claims |
-| Low daily reading value | Dogfood for several weeks and track issues opened/articles read before UI or hosting |
+| Low daily reading value | Review the morning reading experience manually; do not add behavior tracking or engagement optimization |
 | AI obscures value/privacy | Keep it optional and off; deterministic baseline remains supported |
 | Premature SaaS cost/legal exposure | No accounts, billing, public ingestion, or cloud database until external demand and legal review |
 | Enthusiast support overwhelms core | Support known-good configurations and upstream KOReader/OPDS first; custom device clients need demonstrated unattended-sync demand and a named maintainer |
@@ -60,3 +60,40 @@ Research snapshot: 2026-09-04. This identifies issues; it is not legal advice.
 ## Legal-review triggers
 
 Seek qualified advice before: serving anyone else's full text; charging for content aggregation; storing authenticated/paywalled/newsletter content; training models or sharing embeddings derived from source text; launching across jurisdictions; or negotiating publisher/API licences.
+
+## Phase 2A.1 editorial limits
+
+- Importance, confidence, geography, utility applicability, broader consequences,
+  event grouping, and presentation costs are authored fixture labels. Selection does not validate those labels
+  or prove automatic judgement on live news. Do not infer importance from a
+  publisher's self-description or the presence of a fashionable keyword.
+- Global scope alone no longer grants public priority: importance-3 needs an
+  explicit broader consequence or direct geographic utility. These labels still
+  need trustworthy provenance; a false wider-impact claim can dominate an edition.
+  Public priority cannot override confidence, admission, marginal floor, or ceiling.
+- The small topic hierarchy and utility annotations are conservative editorial
+  judgments, not a complete taxonomy or an automatic relevance classifier.
+  Unknown topics use broad specificity; missing utility can reject a useful story.
+  Utility level and applicability must be reviewed, not backfilled to force choices.
+- Family saturation is soft but deliberately strong. The primary topic selects
+  a family; mislabeled/overly broad families can suppress distinct useful stories.
+  Exact-ID deduplication still does not understand semantic overlap, source
+  independence, viewpoint balance, or novelty beyond simple topic labels.
+- Stable greedy expansion sacrifices global optimality. Near-budget fit can
+  change the selection suffix across budgets; the three-profile fixture has no
+  churn, but this is not a universal guarantee. Scores, floors, time penalty and
+  tie-breaks remain heuristics; a numeric tie is not an editorial verdict.
+- Sparse pools can substantially underfill, especially at 20 minutes. Do not
+  lower admission standards merely to fill space. The bounded 5%/60-second overrun
+  applies to estimated time only; actual reading duration is not guaranteed.
+- Brief/standard/deep costs are planning estimates, not existing abridged texts.
+  A renderer must never publish a full article while budgeting it as a brief.
+  Reading speed, comprehension, image-viewing time, and transition costs remain
+  uncalibrated; the old EPUB estimate is deliberately unchanged.
+- Geographic matching uses explicit text labels and optional nearby-region
+  aliases, not geocoding. Distant local stories normally fail admission unless
+  broader consequences, direct utility, or useful selected-story context apply.
+  Source preference is a capped bonus, not a subscription.
+- Profile and diagnostic reports can reveal interests and location. This fixture
+  profile is safe demo data; future real profiles/reports should remain local and
+  be excluded from review bundles. There are no new services or runtime dependencies.

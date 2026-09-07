@@ -24,7 +24,7 @@ It is worth a constrained MVP as a personal tool and product experiment if the t
 ## Meaningful differentiation
 
 1. A finite morning ritual with an explicit attention budget and no inbox/engagement loop.
-2. Deterministic, inspectable selection: source/keyword/recency scores and “why selected,” useful before AI and private by default.
+2. Deterministic, inspectable selection with separate internal signals, useful before AI and private by default. Ranking explanations belong in development diagnostics, not in the newspaper.
 3. One issue that can later mix news with arXiv/PubMed/DOI-aware literature while preserving abstracts, authors, identifiers, and citations.
 4. EPUB-first presentation and provenance tested across Kindle conversion, stock Kobo, KOReader, and generic readers.
 5. A composable local pipeline that can fetch directly or consume an existing feed/read-later service instead of replacing one.

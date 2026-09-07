@@ -6,9 +6,33 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .models import Config, FeedConfig, PublicationConfig
+from .models import Config, FeedConfig, PublicationConfig, ReaderProfile
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def load_reader_profile(path: str | Path) -> ReaderProfile:
+    from .editorial import validate_profile
+
+    with Path(path).open("rb") as file:
+        data = tomllib.load(file)
+    allowed = {"target_reading_minutes", "location", "interests", "preferred_sources", "nearby_regions", "tools"}
+    if set(data) - allowed:
+        raise ValueError("unknown reader profile field")
+    profile = ReaderProfile(
+        target_reading_minutes=_integer(data, "target_reading_minutes", 12, minimum=1),
+        location=_text(data, "location"),
+        interests=data.get("interests", {}),
+        preferred_sources=data.get("preferred_sources", []),
+        nearby_regions=data.get("nearby_regions", []),
+        tools=data.get("tools", []),
+    )
+    validate_profile(profile)
+    return ReaderProfile(
+        profile.target_reading_minutes, profile.location, profile.interests,
+        tuple(profile.preferred_sources), tuple(profile.nearby_regions),
+        tuple(profile.tools),
+    )
 
 
 def load_config(path: str | Path) -> Config:

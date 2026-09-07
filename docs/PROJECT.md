@@ -16,10 +16,22 @@ The first milestone is worth building because it is small and tests the real dif
 
 ## Primary experience
 
+The intended reader inputs are morning time available, location, and interests
+with importance 1/2/3. Following a writer, publisher, company, feed, or research
+source may improve relevance but does not reserve space. The finite budget is
+authoritative. Personalization should be felt in the choices; scoring and
+“shown because you like…” explanations stay out of the newspaper.
+
+Current local publication path:
+
 1. Edit a TOML file containing three feeds and priorities.
 2. Run one command for a UTC interval (the default is the previous 24 hours).
 3. Receive one finite, dated morning-edition EPUB grouped by source, with failures summarized at the end.
 4. Open it locally in Calibre or another reader. Delivery is deliberately post-MVP.
+
+Phase 2A.1 separately tests admission and marginal editorial composition at
+8/12/20 minutes with fictional, annotated candidates and three reader profiles.
+See [the report](PHASE_2A_1.md). It does not replace this path.
 
 ## Goals
 
@@ -46,7 +58,10 @@ The first milestone is worth building because it is small and tests the real dif
 - Cron/systemd timers schedule the command; the application does not own a scheduler.
 - A source failure degrades the issue rather than aborting it.
 - Dates are stored in UTC and rendered in the configured publication timezone.
-- `max_items` is an MVP safety ceiling. Future Quick/Regular/Long profiles should allocate a reading-time budget before rendering; they should not turn the issue into an inbox.
+- `max_items` remains a legacy MVP safety ceiling. The Phase 2A.1 prototype instead
+  admits substantively important/relevant/contextual stories, then assembles a
+  finite time-budgeted plan. Underfill is valid; strong contributions may justify
+  a small bounded overrun. No source-count limit defines the product.
 
 ## Success question
 

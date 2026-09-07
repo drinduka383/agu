@@ -2,6 +2,10 @@
 
 Research snapshot: 2026-09-04. The core contract is “publish an `Edition` as a valid local EPUB”; all transport/delivery is optional and post-MVP.
 
+Scope clarification, 2026-09-06: Phase 2A is editorial personalization only.
+This delivery research remains a later reference; no transport or device work
+is part of Phase 2A or implicitly authorized for Phase 2B.
+
 | Target | Method | Official | Unattended upload | Device action | Coverage | Recommendation |
 |---|---|---:|---:|---:|---|---|
 | Kindle | Send-to-Kindle email | Yes | Yes, best-effort SMTP | Usually sync/download | Supported Kindle library devices/apps | First automatic adapter |

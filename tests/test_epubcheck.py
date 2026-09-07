@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 
 from ereader_digest.epub import build_epub
-from test_epub import _publication, sample_edition
+from test_epub import _publication, image_edition, quality_edition, sample_edition
 
 
-def test_generated_issue_passes_epubcheck(tmp_path: Path) -> None:
+@pytest.mark.parametrize("edition", [sample_edition(), quality_edition(), image_edition()], ids=["basic", "publication-quality", "embedded-images"])
+def test_generated_issue_passes_epubcheck(tmp_path: Path, edition) -> None:
     jar = os.environ.get("EPUBCHECK_JAR")
     executable = shutil.which("epubcheck")
     if jar:
@@ -19,7 +20,7 @@ def test_generated_issue_passes_epubcheck(tmp_path: Path) -> None:
     else:
         pytest.skip("set EPUBCHECK_JAR or install epubcheck")
     issue = build_epub(
-        sample_edition(),
+        edition,
         _publication(tmp_path),
         tmp_path / "checked.epub",
     )

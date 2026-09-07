@@ -2,6 +2,11 @@
 
 Research snapshot: 2026-09-04. Limits and device support can change; re-check linked primary sources before implementing a delivery adapter.
 
+Phase 2A (2026-09-06) is a controlled editorial-selection experiment; see
+[its findings](PHASE_2A.md). Candidate events and labels are explicitly fictional.
+No new device research or compatibility claim is made in that phase, and delivery
+is not part of its scope.
+
 ## Kindle
 
 Amazon's official **Send to Kindle** service accepts EPUB and converts it to Kindle's internal format; Kindle does not natively consume the uploaded EPUB as-is. The web/app route accepts files up to 200 MB and supports EPUB, PDF, DOC/DOCX, TXT, RTF, HTML and common images ([Amazon device help](https://digprjsurvey.amazon.com/csad/help/node/TCUBEdEkbIhK07ysFu)). Kindle Previewer is the official way to inspect conversion behavior ([Amazon publishing guidance](https://kdp.amazon.com/en_US/help/topic/G79CTKR8BX79E96L)). MOBI is obsolete for this project.

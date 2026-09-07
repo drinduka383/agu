@@ -12,6 +12,8 @@ dependencies = [
     "feedparser>=6.0.12,<7",
     "httpx>=0.28,<1",
     "trafilatura>=2,<3",
+    "lxml>=5,<7",
+    "Pillow>=12,<13",
 ]
 
 [project.optional-dependencies]

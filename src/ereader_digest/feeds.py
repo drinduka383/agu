@@ -14,6 +14,7 @@ import feedparser
 import httpx
 
 from .extract import clean_to_xhtml, estimate_reading_minutes
+from .images import select_image
 from .http_client import fetch_bytes, safe_error
 from .models import FeedConfig, Item, PublicationConfig
 
@@ -145,7 +146,7 @@ def _entry_to_item(feed: FeedConfig, entry: feedparser.FeedParserDict, now: date
     author = _plain_text(_optional_text(entry.get("author")) or "") or None
     raw_content = _full_content(entry)
     summary = _optional_text(entry.get("summary") or entry.get("description")) or ""
-    body_xhtml = clean_to_xhtml(raw_content or summary)
+    body_xhtml = clean_to_xhtml(raw_content or summary, url)
     return Item(
         key=item_key(feed.id, source_item_id, url, title, published),
         source_id=feed.id,
@@ -160,6 +161,7 @@ def _entry_to_item(feed: FeedConfig, entry: feedparser.FeedParserDict, now: date
         body_xhtml=body_xhtml,
         has_full_feed_content=bool(raw_content),
         estimated_reading_minutes=estimate_reading_minutes(body_xhtml),
+        image=select_image(raw_content or summary, url, feed.url),
     )
 
 

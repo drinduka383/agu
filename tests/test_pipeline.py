@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 from ereader_digest import feeds as feeds_module
 from ereader_digest.models import Config, FeedConfig, PublicationConfig
@@ -73,3 +75,38 @@ def test_pipeline_survives_one_bad_feed_and_reruns_cleanly(
     assert first.feed_failures == second.feed_failures == 1
     assert first.output_path.read_bytes() == second.output_path.read_bytes()
     assert request_counts == {"/one": 2, "/two": 2, "/bad": 2}
+
+
+def test_full_feed_content_retains_publication_structure(tmp_path: Path, monkeypatch) -> None:
+    fixtures = Path(__file__).parent / "fixtures"
+    entries = "".join(
+        f'<item><title>{name}</title><guid>{name}</guid><link>https://example.test/{name}</link>'
+        '<pubDate>Fri, 04 Sep 2026 05:00:00 GMT</pubDate>'
+        f'<content:encoded><![CDATA[{(fixtures / name).read_text()}]]></content:encoded></item>'
+        for name in ("raspberry-pi.html", "nasa-details.html", "nasa-press-footer.html")
+    )
+    payload = ('<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">'
+               f'<channel><title>Fixtures</title>{entries}</channel></rss>').encode()
+    requests = []
+    def response(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, content=payload)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(response), **kwargs))
+    config = Config(
+        PublicationConfig("Quality Paper", "en", "UTC", 24, 10, tmp_path,
+                          tmp_path / "quality.sqlite3", 2, 1, 2, 100_000),
+        (FeedConfig("fixtures", "Fixtures", "https://fixture.test/feed", extract_linked_pages=True),),
+    )
+    result = run(config, now=NOW)
+    assert result.selected_count == 3 and result.article_failures == result.feed_failures == 0
+    assert requests == ["https://fixture.test/feed"]
+    with ZipFile(result.output_path) as archive:
+        body = archive.read("EPUB/section-001-fixtures.xhtml").decode()
+        root = ET.fromstring(body)
+        ns = {"h": "http://www.w3.org/1999/xhtml"}
+        assert not root.findall(".//h:pre", ns)
+        assert "This article includes a code example in the original source." in body
+        assert len(root.findall(".//h:ul/h:li", ns)) == 5
+        for residue in ("figcaption", "Last Updated", "-end-", "subscribe", "pre-production"):
+            assert residue not in body

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 from datetime import date, datetime
 from pathlib import Path
+from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +38,22 @@ class Config:
 
 
 @dataclass(frozen=True, slots=True)
+class ArticleImage:
+    source_url: str
+    alt: str
+    caption: str
+    data: bytes = b""
+    media_type: str = ""
+    width: int = 0
+    height: int = 0
+
+    @property
+    def href(self) -> str:
+        extension = {"image/jpeg": "jpg", "image/png": "png"}[self.media_type]
+        return f"images/{hashlib.sha256(self.data).hexdigest()}.{extension}"
+
+
+@dataclass(frozen=True, slots=True)
 class Item:
     key: str
     source_id: str
@@ -50,6 +68,7 @@ class Item:
     body_xhtml: str
     has_full_feed_content: bool = False
     estimated_reading_minutes: int = 1
+    image: ArticleImage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +83,59 @@ class Edition:
     @property
     def estimated_reading_minutes(self) -> int:
         return sum(item.estimated_reading_minutes for item in self.items)
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderProfile:
+    target_reading_minutes: int
+    location: str
+    interests: dict[str, int]
+    preferred_sources: tuple[str, ...] = ()
+    nearby_regions: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PresentationOption:
+    """A costed editorial option, not a promise that abridged prose exists."""
+
+    depth: Literal["brief", "standard", "deep"]
+    reading_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class Story:
+    """An explicitly identified event with one or more source documents."""
+
+    id: str
+    title: str
+    source_items: tuple[Item, ...]
+    topics: tuple[str, ...]
+    locations: tuple[str, ...]
+    scope: Literal["local", "regional", "global"]
+    public_importance: int
+    confidence: int
+    options: tuple[PresentationOption, ...]
+    broader_consequences: tuple[str, ...] = ()
+    utility_level: int = 0
+    utility_topics: tuple[str, ...] = ()
+    utility_locations: tuple[str, ...] = ()
+    utility_tools: tuple[str, ...] = ()
+    context_for: tuple[str, ...] = ()
+
+    @property
+    def published_at(self) -> datetime:
+        # Repeated reporting must not refresh an old event. Actual updates need
+        # an explicit, reviewed update timestamp in a later source adapter.
+        return min(item.published_at or item.first_seen_at for item in self.source_items)
+
+
+@dataclass(frozen=True, slots=True)
+class EditionItem:
+    story: Story
+    section: str
+    presentation_depth: Literal["brief", "standard", "deep"]
+    estimated_reading_seconds: int
 
 
 @dataclass(frozen=True, slots=True)

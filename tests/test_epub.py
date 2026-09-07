@@ -1,12 +1,19 @@
 from datetime import UTC, datetime
+from dataclasses import replace
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
+from xml.etree import ElementTree as ET
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
 from ereader_digest import epub as epub_module
 from ereader_digest.epub import build_epub
+from ereader_digest.extract import clean_to_xhtml
 from ereader_digest.models import Edition, Item, PublicationConfig
+from ereader_digest.models import ArticleImage
+from ereader_digest.images import prepare_image
 
 
 NOW = datetime(2026, 9, 4, 6, tzinfo=UTC)
@@ -56,6 +63,76 @@ def sample_edition() -> Edition:
     )
 
 
+def quality_edition() -> Edition:
+    fixtures = Path(__file__).parent / "fixtures"
+    return replace(sample_edition(), items=tuple(
+        replace(sample_item(), key=str(index) * 64,
+                source_name="Raspberry Pi" if index == 1 else "NASA",
+                title="A descriptive article title with " + "additional detail " * 8,
+                body_xhtml=clean_to_xhtml((fixtures / name).read_text(), "https://example.test/story"))
+        for index, name in enumerate(("raspberry-pi.html", "nasa-details.html", "nasa-press-footer.html", "structured-article.html"), 1)
+    ))
+
+
+def image_edition() -> Edition:
+    items = []
+    for index, format in enumerate(('JPEG', 'PNG'), 1):
+        output = BytesIO()
+        with Image.new('RGB', (800, 600), '#526879') as image:
+            image.save(output, format=format)
+        asset = prepare_image(ArticleImage('https://example.test/photo', 'Device & display', 'Photo <caption> & credit'),
+                              output.getvalue(), 'image/jpeg' if format == 'JPEG' else 'image/png')
+        items.append(replace(sample_item(), key=str(index)*64, image=asset))
+    return replace(sample_edition(), items=tuple(items))
+
+
+def test_images_are_local_manifested_decodable_and_deterministic(tmp_path):
+    edition = image_edition()
+    first = build_epub(edition, _publication(tmp_path), tmp_path/'images.epub')
+    second = build_epub(edition, _publication(tmp_path), tmp_path/'images-again.epub')
+    assert first.read_bytes() == second.read_bytes()
+    with ZipFile(first) as archive:
+        ns = {'h':'http://www.w3.org/1999/xhtml', 'opf':'http://www.idpf.org/2007/opf'}
+        package = ET.fromstring(archive.read('EPUB/package.opf'))
+        resources = {n.get('href'): n.get('media-type') for n in package.findall('.//opf:item', ns)}
+        root = ET.fromstring(archive.read('EPUB/section-001-example-source.xhtml'))
+        figures = root.findall('.//h:figure', ns)
+        assert len(figures) == 2
+        for figure in figures:
+            image = figure.find('h:img', ns)
+            path = image.get('src')
+            assert path.startswith('images/') and resources[path] in {'image/jpeg', 'image/png'}
+            assert image.get('alt') == 'Device & display'
+            assert figure.find('h:figcaption', ns).text == 'Photo <caption> & credit'
+            with Image.open(BytesIO(archive.read('EPUB/'+path))) as decoded:
+                decoded.verify()
+            assert root.find('.//h:a/h:img', ns) is None
+
+
+def test_quality_issue_has_compact_toc_and_structured_articles(tmp_path: Path) -> None:
+    edition = quality_edition()
+    issue = build_epub(edition, _publication(tmp_path), tmp_path / "quality.epub")
+    ns = {"h": "http://www.w3.org/1999/xhtml"}
+    with ZipFile(issue) as archive:
+        nav = ET.fromstring(archive.read("EPUB/nav.xhtml"))
+        sections = nav.findall(".//h:nav/h:ol/h:li", ns)
+        titles = nav.findall(".//h:nav/h:ol/h:li/h:ol/h:li/h:a", ns)
+        assert len(sections) == 2 and len(titles) == 4
+        assert all(len(n.text) <= 72 and n.text.endswith("…") for n in titles)
+        assert not nav.findall(".//h:p", ns)
+        for link in nav.findall(".//h:a", ns):
+            path, _, anchor = link.get("href").partition("#")
+            page = ET.fromstring(archive.read("EPUB/" + path))
+            if anchor:
+                assert page.find(f".//*[@id='{anchor}']") is not None
+        text = archive.read("EPUB/section-001-raspberry-pi.xhtml").decode()
+        assert edition.items[0].title in text
+        assert "<pre><code>" in text and "<h3>The little language</h3>" in text
+        assert "Ada Lovelace" in text and "~1 min" in text
+        assert "white-space: pre-wrap" in archive.read("EPUB/style.css").decode()
+        assert not any(n.endswith((".jpg", ".png", ".jpeg")) for n in archive.namelist())
+
+
 def test_epub_is_deterministic_and_has_required_structure(tmp_path: Path) -> None:
     first = build_epub(sample_edition(), _publication(tmp_path), tmp_path / "first.epub")
     second = build_epub(sample_edition(), _publication(tmp_path), tmp_path / "second.epub")
@@ -73,7 +150,7 @@ def test_epub_is_deterministic_and_has_required_structure(tmp_path: Path) -> Non
         assert "Example Source" in nav and "A &lt;safe&gt; title" in nav
         assert "Ada Lovelace" in section
         assert "~1 min" in section
-        assert "Read the original source" in section
+        assert "Read original" in section
 
 
 def test_invalid_epub_does_not_replace_an_existing_issue(

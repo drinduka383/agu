@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+import textwrap
 import zipfile
 from collections import OrderedDict
 from datetime import UTC, datetime
@@ -17,8 +18,16 @@ h1, h2 { font-family: sans-serif; line-height: 1.2; }
 h1 { margin-top: 0; }
 article { margin: 0 0 2em; }
 .meta { font-size: 0.85em; font-style: italic; }
-.source-link { font-size: 0.9em; }
-nav ol { padding-left: 1.4em; }
+.source-link, .code-note { font-size: 0.9em; }
+figure { margin: 1em 0; }
+figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+figcaption { font-size: 0.85em; margin-top: 0.4em; }
+pre { font-size: 0.85em; line-height: 1.2; white-space: pre-wrap; overflow-wrap: break-word; margin: 0.6em 0; }
+code, kbd, samp { font-family: monospace; }
+blockquote { margin: 0.8em 1em; }
+nav ol { padding-left: 1.2em; margin: 0.25em 0; }
+nav > ol { list-style: none; padding-left: 0; }
+nav > ol > li { margin-bottom: 0.5em; }
 a { color: inherit; }
 """.strip()
 
@@ -34,15 +43,19 @@ def build_epub(
         "META-INF/container.xml": _container().encode(),
         "EPUB/style.css": _CSS.encode(),
         "EPUB/title.xhtml": _title_page(publication, edition).encode(),
-        "EPUB/nav.xhtml": _navigation(publication, edition.publication_date, sections).encode(),
+        "EPUB/nav.xhtml": _navigation(publication, sections).encode(),
     }
     section_files: list[str] = []
     for index, (source, source_items) in enumerate(sections.items(), start=1):
         name = f"EPUB/section-{index:03d}-{_slug(source)}.xhtml"
         section_files.append(name)
         files[name] = _section_page(publication.language, source, source_items).encode()
+    images = {item.image.href: item.image for item in edition.items if item.image and item.image.data}
+    for href, image in images.items():
+        files[f"EPUB/{href}"] = image.data
     files["EPUB/package.opf"] = _package(
-        publication, edition.id, generated_at, edition.publication_date, section_files
+        publication, edition.id, generated_at, edition.publication_date, section_files,
+        {href: image.media_type for href, image in images.items()},
     ).encode()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,14 +107,14 @@ def _title_page(publication: PublicationConfig, edition: Edition) -> str:
 
 def _navigation(
     publication: PublicationConfig,
-    issue_date: object,
     sections: OrderedDict[str, tuple[Item, ...]],
 ) -> str:
     entries: list[str] = []
     for index, (source, items) in enumerate(sections.items(), start=1):
         target = f"section-{index:03d}-{_slug(source)}.xhtml"
         articles = "".join(
-            f'<li><a href="{target}#{_article_id(item)}">{html.escape(item.title)}</a></li>'
+            f'<li><a href="{target}#{_article_id(item)}">'
+            f'{html.escape(textwrap.shorten(item.title, width=72, placeholder="…"))}</a></li>'
             for item in items
         )
         entries.append(
@@ -110,7 +123,6 @@ def _navigation(
     if not entries:
         entries.append("<li><span>No articles were published in this issue.</span></li>")
     body = (
-        f"<p class=\"meta\">{issue_date}</p>"
         f"<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>"
         f"<ol>{''.join(entries)}</ol></nav>"
     )
@@ -132,13 +144,20 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
         meta = f'<p class="meta">{html.escape(" · ".join(metadata))}</p>' if metadata else ""
         source_link = (
             f'<p class="source-link"><a href="{html.escape(item.canonical_url, quote=True)}">'
-            "Read the original source</a></p>"
+            "Read original</a></p>"
             if item.canonical_url
             else ""
         )
+        figure = ""
+        if item.image and item.image.data:
+            image = item.image
+            caption_text = html.escape(image.caption).replace("\n", "<br/>")
+            caption = f"<figcaption>{caption_text}</figcaption>" if caption_text else ""
+            figure = (f'<figure><img src="{image.href}" alt="{html.escape(image.alt, quote=True)}" '
+                      f'width="{image.width}" height="{image.height}"/>{caption}</figure>')
         articles.append(
             f'<article id="{_article_id(item)}"><h2>{html.escape(item.title)}</h2>'
-            f"{meta}{item.body_xhtml}{source_link}</article>"
+            f"{meta}{figure}{item.body_xhtml}{source_link}</article>"
         )
     return _xhtml(language, source, f"<main><h1>{html.escape(source)}</h1>{''.join(articles)}</main>")
 
@@ -149,6 +168,7 @@ def _package(
     generated_at: datetime,
     issue_date: object,
     section_files: list[str],
+    images: dict[str, str],
 ) -> str:
     manifest = [
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
@@ -156,6 +176,8 @@ def _package(
         '<item id="title-page" href="title.xhtml" media-type="application/xhtml+xml"/>',
     ]
     spine = ['<itemref idref="title-page"/>', '<itemref idref="nav"/>']
+    for index, (href, media_type) in enumerate(images.items(), 1):
+        manifest.append(f'<item id="image-{index}" href="{href}" media-type="{media_type}"/>')
     for index, filename in enumerate(section_files, start=1):
         item_id = f"section-{index:03d}"
         manifest.append(
