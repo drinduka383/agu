@@ -11,7 +11,7 @@ from .pipeline import run, with_overrides
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build a local EPUB edition")
+    parser = argparse.ArgumentParser(description="agu: build a local morning edition EPUB")
     parser.add_argument("--config", type=Path, default=Path("config/example.toml"))
     parser.add_argument("--hours", type=int, help="override the configured time window")
     parser.add_argument("--output-dir", type=Path, help="override the output directory")

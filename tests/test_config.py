@@ -7,6 +7,7 @@ from ereader_digest.config import load_config
 
 def test_example_config_has_three_safe_feeds() -> None:
     config = load_config(Path("config/example.toml"))
+    assert config.publication.title == "agu morning edition"
     assert len(config.feeds) == 3
     assert config.publication.hours == 24
     assert all(feed.url.startswith("https://") for feed in config.feeds)

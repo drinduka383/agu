@@ -35,7 +35,7 @@ async def extract_linked_pages(
         timeout=timeout,
         limits=httpx.Limits(max_connections=publication.concurrency),
         follow_redirects=True,
-        headers={"User-Agent": "ereader-digest/0.1 (+local personal reader)"},
+        headers={"User-Agent": "agu/0.1 (+local personal reader)"},
     ) as client:
         results = await asyncio.gather(
             *(_extract_one(client, semaphore, item, feeds[item.source_id], publication) for item in items)

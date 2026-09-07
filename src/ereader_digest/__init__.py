@@ -1,4 +1,4 @@
-"""Local-first programmable e-reader editions."""
+"""agu: finite, personalized morning editions; legacy import name retained."""
 
 from .config import load_config
 from .pipeline import run

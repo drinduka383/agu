@@ -124,7 +124,7 @@ async def embed_article_images(items: tuple[Item, ...], feeds: dict[str, FeedCon
     seen_assets: set[str] = set()
     result = []
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
-                                headers={"User-Agent": "ereader-digest/0.1 (+local personal reader)", "Accept": "image/jpeg, image/png"}) as client:
+                                headers={"User-Agent": "agu/0.1 (+local personal reader)", "Accept": "image/jpeg, image/png"}) as client:
         for item in items:
             candidate = item.image
             image = None

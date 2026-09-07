@@ -1,6 +1,9 @@
-# E-reader Digest
+# agu
 
-A local-first tool for building a programmable personal morning edition: one finite, dated publication for an e-reader, with enough information for now.
+agu is a finite, personalized morning edition for your e-reader.
+
+Morning-first, offline-first, and publication-first: enough information for now,
+without an infinite feed or engagement optimization.
 
 The live publication path retains the Phase 1.6 Kobo reading improvements. Phase 2A.1 refines the separate offline editorial experiment with story admission, reader utility, topic specificity, and marginal edition composition. It has no delivery service, scheduler, web UI, AI, or accounts.
 
@@ -15,7 +18,7 @@ The live publication path retains the Phase 1.6 Kobo reading improvements. Phase
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/python -m ereader_digest --config config/example.toml
+.venv/bin/agu --config config/example.toml
 ```
 
 The example has three public feeds and disables linked-page extraction. Edit `config/example.toml`, especially the title and timezone, for personal use. Set `extract_linked_pages = true` only for sources whose linked pages you are permitted to retrieve; full feed content always takes precedence.
@@ -30,7 +33,7 @@ Output is written under `output/`; operational identity and bounded feed-respons
 Override the time window or output directory without editing the profile:
 
 ```bash
-.venv/bin/ereader-digest --config config/example.toml --hours 48 --output-dir /tmp/digests
+.venv/bin/agu --config config/example.toml --hours 48 --output-dir /tmp/digests
 ```
 
 Logs are newline-delimited JSON on stderr. A feed, entry, or linked-page failure is recorded and skipped; the command fails when every feed fails or the final EPUB cannot pass its built-in structural check and be written atomically.
@@ -65,7 +68,7 @@ See [the Phase 2A.1 policy, findings, and limitations](docs/PHASE_2A_1.md).
 ```bash
 .venv/bin/pytest
 EPUBCHECK_JAR=/path/to/epubcheck.jar .venv/bin/pytest tests/test_epubcheck.py
-java -jar /path/to/epubcheck.jar output/drin-s-morning-paper-YYYY-MM-DD.epub
+java -jar /path/to/epubcheck.jar output/agu-morning-edition-YYYY-MM-DD.epub
 ```
 
 The EPUBCheck test skips when neither `EPUBCHECK_JAR` nor an `epubcheck` executable is available.
@@ -73,10 +76,18 @@ The EPUBCheck test skips when neither `EPUBCHECK_JAR` nor an `epubcheck` executa
 Open the issue from a file manager, or with Calibre:
 
 ```bash
-ebook-viewer output/drin-s-morning-paper-YYYY-MM-DD.epub
+ebook-viewer output/agu-morning-edition-YYYY-MM-DD.epub
 ```
 
 ## Architecture
+
+The distribution and primary command are named `agu`. The Python package remains
+`ereader_digest` to avoid import/packaging churn; `python -m ereader_digest` and
+the `ereader-digest` command remain supported. Existing installations should use
+a fresh virtual environment for the distribution-name transition rather than
+keep two editable distributions pointing at the same package. No checkout
+directory, database, or historical artifact is renamed. Edition titles remain
+user-configurable; `agu morning edition` is only the example title.
 
 `cli.py` parses configuration and calls `pipeline.run()`. The callable pipeline coordinates feed fetching, normalization, SQLite identity, deterministic selection, optional extraction, images, morning presentation, creation of an `Edition`, and EPUB packaging. It does not depend on argparse or terminal state. See [the architecture notes](docs/ARCHITECTURE.md).
 

@@ -1,10 +1,10 @@
 # Project discovery
 
-Research snapshot: 2026-09-04. Working name: **E-reader Digest** (not a product brand).
+Research snapshot: 2026-09-04. Project name: **agu** (adopted after Phase 2A.1).
 
 ## North star
 
-**A programmable personal morning edition that quietly appears on your e-reader.** It should feel like a finite newspaper or morning briefing: useful during coffee, breakfast, a commute, or a café morning, then finished. Its attention philosophy is “enough information for now,” without an infinite feed, engagement loop, or notification treadmill.
+**agu is a finite, personalized morning edition for your e-reader.** It should feel like a finite newspaper or morning briefing: useful during coffee, breakfast, a commute, or a café morning, then finished. Its attention philosophy is “enough information for now,” without an infinite feed, engagement loop, or notification treadmill. Quiet automatic delivery remains a future capability, not part of the current prototype.
 
 Morning is the flagship, not a permanent domain restriction. The core object is an `Edition`, so later profiles could represent a lunch brief, evening review, weekend edition, research review, topic or hobby digest, or custom publication. Phase 1 implements only one local morning-first edition.
 

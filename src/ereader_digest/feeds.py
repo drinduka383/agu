@@ -61,7 +61,7 @@ async def fetch_feeds(
         timeout=timeout,
         limits=limits,
         follow_redirects=True,
-        headers={"User-Agent": "ereader-digest/0.1 (+local personal reader)"},
+        headers={"User-Agent": "agu/0.1 (+local personal reader)"},
     ) as client:
         return tuple(
             await asyncio.gather(
