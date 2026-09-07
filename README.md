@@ -66,12 +66,26 @@ See [the Phase 2A.1 policy, findings, and limitations](docs/PHASE_2A_1.md).
 ## Test and validate
 
 ```bash
-.venv/bin/pytest
-EPUBCHECK_JAR=/path/to/epubcheck.jar .venv/bin/pytest tests/test_epubcheck.py
+EPUBCHECK_JAR=/path/to/epubcheck.jar make check
+make handoff PHASE=2a.1
+# Optional, explicitly selected current sample (never included automatically):
+make handoff PHASE=2a.1 SAMPLES="output/agu-morning-edition-YYYY-MM-DD.epub"
 java -jar /path/to/epubcheck.jar output/agu-morning-edition-YYYY-MM-DD.epub
 ```
 
-The EPUBCheck test skips when neither `EPUBCHECK_JAR` nor an `epubcheck` executable is available.
+`make check` runs the full suite, EPUBCheck, a wheel build and installed CLI smoke
+tests; it fails if EPUBCheck is unavailable. Export `EPUBCHECK_JAR` once, or install
+an `epubcheck` executable, to use plain `make check`. The build may download the
+already-declared setuptools build dependency. `PYTHON=python3` overrides the default
+`.venv/bin/python` when using another environment.
+
+`make handoff` packages current contents of tracked project files (stage new files
+first), plus any explicit sample EPUBs under `output/`. It writes a ZIP, contents
+listing and SHA-256 sidecar under `review/`, with an internal SHA-256 manifest.
+Ignored/private state and prior bundles are excluded; obvious secret patterns and
+EPUB sample contents are scanned, without printing matched values. This lightweight
+scan is not a complete secret detector. Run `make check` before handing off; bundling
+does not implicitly rerun validation. CI runs validation only, never handoff uploads.
 
 Open the issue from a file manager, or with Calibre:
 
@@ -105,8 +119,5 @@ and the renderer still support full code. The rebuilt sample estimates 6 minutes
 from its new text. See the [Phase 1.6 report](docs/PHASE_1_6.md) and the historical
 [first Kobo findings](docs/PHASE_1_5.md). Phase 2B requires manual editorial review.
 
-Rebuild the curated review ZIP with `python3 scripts/build_review_bundle.py`.
-It writes `review/phase-2a.1-review.zip`, including source, tests, safe demo configs,
-documentation, the Phase 2A.1 findings, debug/comparison reports, and a SHA-256
-manifest. Generated databases, environments, caches,
-private configuration, Git metadata, and older review bundles are excluded.
+Review bundles are named `review/phase-<PHASE>-review.zip`; the developer commands
+above replace the former phase-specific packaging command.
