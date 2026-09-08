@@ -118,8 +118,9 @@ one neutral note, reduces prose links, and adds selected offline images. Extract
 and the renderer still support full code. The rebuilt sample estimates 6 minutes
 from its new text. See the [Phase 1.6 report](docs/PHASE_1_6.md) and the historical
 [first Kobo findings](docs/PHASE_1_5.md). Phase 2B has a frozen,
-replay-verified [real morning snapshot](docs/PHASE_2B_SNAPSHOT.md) awaiting
-candidate-document preparation and manual editorial review.
+replay-verified [real morning snapshot](docs/PHASE_2B_SNAPSHOT.md) and a
+[reviewed 48-Story candidate set](docs/PHASE_2B_PREPARATION.md). Editorial
+selection remains behind the next review gate.
 
 Review bundles are named `review/phase-<PHASE>-review.zip`; the developer commands
 above replace the former phase-specific packaging command.

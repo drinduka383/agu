@@ -106,6 +106,20 @@ starting with its source-roster audit and freeze. Resolve the questions in
 PHASE_2A_1.md first.
 No implicit authorization for prose rewriting, a UI, AI, delivery, or a scheduler.
 
+## Post-Phase-2B source generalization
+
+The current eight sources are a controlled Phase 2B test pack, not the intended multi-user source universe. After Phase 2B is validated, source-pool construction should become an explicit deterministic stage before story selection:
+
+1. a baseline layer for competent general and public-interest coverage;
+2. a geographic layer for local, national, and regional coverage;
+3. personal-interest packs for fields such as literature, pop culture, robotics, biomedical research, Formula 1, and economics.
+
+Interests should activate specialist pools in addition to baseline and eligible geographic coverage. A user with no explicit interests must still receive a useful general morning edition and should not need to identify publishers manually.
+
+A future source registry/catalog may record source ID, feed URL, language, geography, scope, topics, content mode, source health/usability, timestamp quality, reuse/access policy, and enabled status. Language-aware eligibility and deterministic pool construction should precede story selection. A database may become appropriate when scale, health history, or per-user eligibility requires it; Phase 2B does not introduce one.
+
+Future framing work should preserve source plurality so common facts, disputed claims, omissions, and source-specific framing can be compared. It should not pretend that one numeric bias score is objective.
+
 ## Phase 3 — differentiation
 
 Only after the base habit is proven:

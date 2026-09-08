@@ -63,6 +63,6 @@ The network capture ran once. Before commit, date-only handling and replay integ
 
 The raw feeds, normalized rows, exclusions, roster copy, replay output, and manifest remain under Git-ignored `var/`. Only aggregate evidence and hashes are committed.
 
-No real stories have been annotated, no primary-profile winners have been inspected, the editorial selector has not been run, and no EPUB has been produced from this pool.
+At the Step 2 gate, no real stories had been annotated, no primary-profile winners had been inspected, the editorial selector had not been run, and no EPUB had been produced from this pool.
 
-**Stop for review.** Phase 2B Step 3, candidate-document preparation, has not begun.
+Step 3 was subsequently approved and completed in the [candidate preparation and reviewed story mapping report](PHASE_2B_PREPARATION.md).

@@ -423,16 +423,14 @@ Approved intended Phase 2B sequence:
 
 1. audit and freeze source roster;
 2. capture one frozen morning candidate pool;
-3. prepare candidate documents;
-4. add reviewed annotation/event mappings;
-5. measure actual publication-text costs;
-6. run the existing selector for primary and comparison profiles;
-7. resolve selected `Story` → publication document explicitly;
-8. produce editorially ordered EPUB;
-9. run validation;
-10. produce review handoff;
-11. stop for physical Kobo review.
+3. prepare candidate documents, freeze reviewed annotation/event mappings, choose publication representatives, and measure exact text costs;
+4. run the existing selector for primary and comparison profiles;
+5. resolve selected `Story` → publication document explicitly;
+6. produce editorially ordered EPUB;
+7. run validation;
+8. produce review handoff;
+9. stop for physical Kobo review.
 
 Do not jump ahead merely because later steps seem easy.
 
-**Current stop:** Phase 2B Step 2 is complete. One real 24-hour candidate pool is frozen and replay-verified as documented in [`PHASE_2B_SNAPSHOT.md`](PHASE_2B_SNAPSHOT.md). Stop for review before Step 3; candidate-document preparation, real-story annotation, primary-profile winner inspection, and editorial selection have not begun.
+**Current stop:** Phase 2B Step 3 is complete. The frozen 51 documents produce 48 reviewed Story candidates with exact publication-text costs and explicit representative mappings, as documented in [`PHASE_2B_PREPARATION.md`](PHASE_2B_PREPARATION.md). Stop for review before Step 4; no primary-profile winner inspection, editorial selection, or personalized EPUB generation has begun.
