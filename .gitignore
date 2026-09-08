@@ -31,6 +31,7 @@ secrets.*
 !/config/editorial-example.toml
 !/config/editorial-developer.toml
 !/config/editorial-regional.toml
+!/config/phase-2b-sources.toml
 # Local database files, including SQLite journal/WAL/SHM companions.
 *.db
 *.db-*

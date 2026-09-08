@@ -80,9 +80,9 @@ No hard publication-category quotas should be introduced.
 
 ## Phase 2B Step 1 — source-roster audit and freeze
 
-This is the next approved implementation step.
+**Status:** completed 2026-09-08. See the [source audit and freeze](PHASE_2B_SOURCES.md) and canonical roster in [`config/phase-2b-sources.toml`](../config/phase-2b-sources.toml).
 
-Do this before candidate capture, annotation, editorial selection, or personalized EPUB generation.
+The roster was selected before candidate capture, annotation, editorial selection, or personalized EPUB generation. Stop for roster review before Step 2.
 
 Target approximately eight complementary RSS/Atom sources:
 
@@ -137,7 +137,7 @@ Do not build a public redistribution model around publisher full text. This phas
 
 ## Phase 2B Step 2 — frozen real morning snapshot
 
-Do not implement this during the documentation checkpoint. After Step 1 is approved, capture one reproducible morning candidate pool.
+Do not implement this until the frozen source roster has been reviewed and Step 2 is explicitly approved. Then capture one reproducible morning candidate pool.
 
 Use:
 
@@ -435,4 +435,4 @@ Approved intended Phase 2B sequence:
 
 Do not jump ahead merely because later steps seem easy.
 
-**Current stop:** Phase 2B has not begun. The next approved implementation step is Step 1, source-roster audit and freeze. Do not capture the morning snapshot or inspect primary-profile winners before that roster is reviewed and frozen.
+**Current stop:** Phase 2B Step 1 is complete and the source roster is frozen. Stop for review before Step 2; no morning snapshot, real-story annotation, primary-profile winner inspection, or editorial selection has begun.

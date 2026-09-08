@@ -14,12 +14,13 @@ Completed:
 - Phase 2A
 - Phase 2A.1
 - validation and review-handoff automation
+- Phase 2B Step 1 — source-roster audit and freeze
 
 Current approved phase: **Phase 2B**
 
-Current approved next step: **Phase 2B Step 1 — source-roster audit and freeze**
+Current review gate: **Step 1 is complete; stop before Step 2 until explicitly approved.**
 
-Do not capture the real morning snapshot or inspect primary-profile winners before the source roster is reviewed and frozen.
+The frozen roster is in `config/phase-2b-sources.toml`. Do not capture the real morning snapshot, annotate real stories, or inspect primary-profile winners before Step 2 approval.
 
 ## Canonical docs
 
@@ -29,6 +30,7 @@ Do not capture the real morning snapshot or inspect primary-profile winners befo
 - [Roadmap](docs/ROADMAP.md)
 - [Phase 2A.1](docs/PHASE_2A_1.md)
 - [Phase 2B](docs/PHASE_2B.md)
+- [Phase 2B source audit](docs/PHASE_2B_SOURCES.md)
 
 ## Key commands
 
