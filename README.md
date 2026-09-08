@@ -117,7 +117,9 @@ grouping are unchanged. Phase 1.6 normalizes dense emphasis, omits block code wi
 one neutral note, reduces prose links, and adds selected offline images. Extraction
 and the renderer still support full code. The rebuilt sample estimates 6 minutes
 from its new text. See the [Phase 1.6 report](docs/PHASE_1_6.md) and the historical
-[first Kobo findings](docs/PHASE_1_5.md). Phase 2B requires manual editorial review.
+[first Kobo findings](docs/PHASE_1_5.md). Phase 2B has a frozen,
+replay-verified [real morning snapshot](docs/PHASE_2B_SNAPSHOT.md) awaiting
+candidate-document preparation and manual editorial review.
 
 Review bundles are named `review/phase-<PHASE>-review.zip`; the developer commands
 above replace the former phase-specific packaging command.

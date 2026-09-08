@@ -435,4 +435,4 @@ Approved intended Phase 2B sequence:
 
 Do not jump ahead merely because later steps seem easy.
 
-**Current stop:** Phase 2B Step 1 is complete and the source roster is frozen. Stop for review before Step 2; no morning snapshot, real-story annotation, primary-profile winner inspection, or editorial selection has begun.
+**Current stop:** Phase 2B Step 2 is complete. One real 24-hour candidate pool is frozen and replay-verified as documented in [`PHASE_2B_SNAPSHOT.md`](PHASE_2B_SNAPSHOT.md). Stop for review before Step 3; candidate-document preparation, real-story annotation, primary-profile winner inspection, and editorial selection have not begun.

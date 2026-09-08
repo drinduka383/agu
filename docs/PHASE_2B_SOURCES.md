@@ -2,7 +2,7 @@
 
 Recorded 2026-09-08. This completes Phase 2B Step 1 only. The roster is frozen in [`config/phase-2b-sources.toml`](../config/phase-2b-sources.toml).
 
-No morning snapshot was captured, no real stories were annotated, no primary-profile winners were inspected, and the selector was not run.
+At this Step 1 gate, no morning snapshot had been captured, no real stories had been annotated, no primary-profile winners had been inspected, and the selector had not been run. Step 2 was subsequently approved and completed in the [frozen snapshot report](PHASE_2B_SNAPSHOT.md).
 
 ## Method
 
@@ -82,4 +82,4 @@ The canonical IDs and feed URLs are the eight entries in `config/phase-2b-source
 - The roster must not be changed based on attractive primary-profile outcomes.
 - Any pre-snapshot replacement requires an explicit audit amendment and review.
 
-**Stop for review.** Phase 2B Step 2, frozen morning snapshot capture, is not approved or started by this audit.
+This was the Step 1 review gate. Phase 2B Step 2 was subsequently approved and completed; see the [frozen snapshot report](PHASE_2B_SNAPSHOT.md).
