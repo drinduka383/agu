@@ -14,16 +14,17 @@ Completed:
 - Phase 2A
 - Phase 2A.1
 - validation and review-handoff automation
-- Phase 2B Step 1 — source-roster audit and freeze
-- Phase 2B Step 2 — frozen real morning snapshot
-- Phase 2B Step 3 — candidate preparation, reviewed annotations, and event mapping
-- Phase 2B review-resolution checkpoint — publication suitability, date intervals, and frozen reviewed event mappings
+- Phase 2B Step 1 - source-roster audit and freeze
+- Phase 2B Step 2 - frozen real morning snapshot
+- Phase 2B Step 3 - candidate preparation, reviewed annotations, and event mapping
+- Phase 2B review-resolution checkpoint - publication suitability, date intervals, and frozen reviewed event mappings
+- Phase 2B Step 4 - selector-ready gate and frozen real-source editorial selection
 
 Current approved phase: **Phase 2B**
 
-Current review gate: **Step 3 review resolution is complete; stop before Step 4 editorial selection until explicitly approved.**
+Current review gate: **Step 4 is complete; stop before Step 5 publication-document resolution until explicitly approved.**
 
-The frozen roster is in `config/phase-2b-sources.toml`; reviewed truth is in `config/phase-2b-annotations.toml` and `config/phase-2b-events.toml`. Teaser-only or under-100-word representatives are blocked from automatic selection, date-only boundary overlaps remain unresolved, and same-event groups must be explicit reviewed mappings. Do not inspect primary-profile winners or run editorial selection before Step 4 approval.
+The unchanged Phase 2A.1 selector ran against exactly 18 selector-ready Stories for the three canonical profiles at 8, 12, and 20 minutes. The deterministic report is in `docs/PHASE_2B_SELECTION.md`. It records severe underfill, no budget expansion, and identical developer/regional selections. Do not tune policy or generate an EPUB before review.
 
 ## Canonical docs
 
@@ -36,6 +37,7 @@ The frozen roster is in `config/phase-2b-sources.toml`; reviewed truth is in `co
 - [Phase 2B source audit](docs/PHASE_2B_SOURCES.md)
 - [Phase 2B frozen snapshot](docs/PHASE_2B_SNAPSHOT.md)
 - [Phase 2B candidate preparation](docs/PHASE_2B_PREPARATION.md)
+- [Phase 2B editorial selection](docs/PHASE_2B_SELECTION.md)
 
 ## Key commands
 

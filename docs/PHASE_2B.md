@@ -433,4 +433,4 @@ Approved intended Phase 2B sequence:
 
 Do not jump ahead merely because later steps seem easy.
 
-**Current stop:** Phase 2B Step 3 and its bounded review-resolution pass are complete. The frozen 51 documents produce 48 reviewed Story candidates with exact publication-text costs and explicit representative mappings, as documented in [`PHASE_2B_PREPARATION.md`](PHASE_2B_PREPARATION.md). Stop for review before Step 4; no primary-profile winner inspection, editorial selection, or personalized EPUB generation has begun.
+**Current stop:** Phase 2B Step 4 is complete. The unchanged Phase 2A.1 selector ran only after the exact 18-Story readiness gate, for all three canonical profiles at 8, 12, and 20 minutes. See [`PHASE_2B_SELECTION.md`](PHASE_2B_SELECTION.md) for the deterministic choices and failure analysis. Stop for review before Step 5 publication-document resolution; no personalized EPUB has been generated.
