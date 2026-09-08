@@ -4,6 +4,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta, timezone
 from html import escape
+import time
 from pathlib import Path
 
 import httpx
@@ -13,6 +14,7 @@ from ereader_digest.phase2b_snapshot import (
     FeedCapture,
     SnapshotError,
     _fetch_source,
+    _normalize_entry,
     load_roster,
     parse_cutoff,
     replay_snapshot,
@@ -315,3 +317,30 @@ def test_roster_rejects_path_traversal_source_id(tmp_path):
 def test_cutoff_requires_valid_timezone(value):
     with pytest.raises(SnapshotError):
         parse_cutoff(value)
+
+
+def test_date_only_interval_must_fit_entirely_for_automatic_window_membership(tmp_path):
+    _, sources = _write_roster(tmp_path / "roster-source.toml")
+    source = next(value for value in sources if value["id"] == "elife-recent")
+    entry = {
+        "id": "inside-day",
+        "title": "Inside day",
+        "link": "https://example.test/inside-day",
+        "published": "2026-09-07",
+        "published_parsed": time.struct_time((2026, 9, 7, 0, 0, 0, 0, 0, -1)),
+        "summary": "<p>Reviewed abstract.</p>",
+    }
+
+    candidate, exclusion = _normalize_entry(
+        source, entry, 0,
+        datetime(2026, 9, 7, 0, 0, tzinfo=UTC),
+        datetime(2026, 9, 8, 0, 0, tzinfo=UTC),
+        "f" * 64,
+    )
+
+    assert exclusion is None
+    assert candidate is not None
+    assert candidate["published_precision"] == "date"
+    assert candidate["published_at"] == "2026-09-07T00:00:00Z"
+    assert candidate["published_interval_end"] == "2026-09-08T00:00:00Z"
+    assert candidate["window_membership"] == "date_interval_inside"

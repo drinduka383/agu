@@ -1,6 +1,7 @@
 # Reviewed Phase 2B Step 3 data. Freeze before editorial selection.
 version = 1
 snapshot_id = "2e4e40f282d6e58d7f5cf9c63333f757cf5f9f9ee337f57c99371730e0f69691"
+grouping_policy = "explicit_reviewed_only"
 
 [[events]]
 id = "2026-italian-grand-prix-driver-ratings"
@@ -235,12 +236,16 @@ id = "prishtina-mall-besart-ahmeti-aliu-family-incident"
 documents = ["65d39793ed5bd3dd755edefd8dba45910c6a57718e75c931cdf4b85b235ad0e9", "a0238c73680558e5d33a5590f821a74132e9c977abb89ef31d8ffea30d864117"]
 representative_document = "a0238c73680558e5d33a5590f821a74132e9c977abb89ef31d8ffea30d864117"
 representative_reason = "The mother’s frozen KALLXO account is the more complete approved source document; the participant account remains provenance."
+mapping_kind = "reviewed_same_event"
+mapping_reason = "Two frozen KALLXO accounts describe the same Prishtina Mall incident involving Besart Ahmeti and members of the Aliu family."
 
 [[events]]
 id = "ratko-mladic-funeral-belgrade-2026-09-07"
 documents = ["05c9a9710fca876c45c5291fabea164d78e6ae5ad9546194b2419ce8100f75f3", "52e1f57e67f1f293cb2c0ee984195df5e432ea9c3040051c0797c8793ff14eb4", "ece1e94ad7f98dc4fc7e2fb62d3c775dceb90aaa9a530e48f127f46cc961da86"]
 representative_document = "52e1f57e67f1f293cb2c0ee984195df5e432ea9c3040051c0797c8793ff14eb4"
 representative_reason = "The final Balkan Insight report is the most complete approved frozen summary; the live blog and BBC teaser remain provenance."
+mapping_kind = "reviewed_same_event"
+mapping_reason = "Three frozen BBC and Balkan Insight reports describe Ratko Mladić's September 7 funeral in Belgrade."
 
 [[events]]
 id = "rem-prefrontal-oscillation-chains-memory-reactivation"

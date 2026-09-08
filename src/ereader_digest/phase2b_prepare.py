@@ -13,7 +13,7 @@ import tempfile
 import tomllib
 from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,9 @@ from .phase2b_snapshot import SnapshotError, replay_snapshot
 
 WORDS_PER_MINUTE = 220
 SCHEMA_VERSION = 1
+MIN_STANDARD_WORDS = 100
+LONG_PUBLICATION_WORDS = 1000
+EVENT_GROUPING_POLICY = "explicit_reviewed_only"
 FAMILY_BY_FIRST_TOPIC = {
     "world": "world",
     "science": "science",
@@ -91,6 +94,9 @@ class PreparedDocument:
     publication_text_sha256: str
     word_count: int
     reading_seconds: int
+    publication_length_class: str
+    standard_treatment_eligible: bool
+    standard_treatment_reasons: tuple[str, ...]
     usage_constraints: tuple[str, ...]
     provenance: dict[str, Any]
 
@@ -102,8 +108,11 @@ class PreparedStory:
     document_ids: tuple[str, ...]
     representative_document_id: str
     representative_reason: str
+    event_mapping_kind: str
+    event_mapping_reason: str | None
     utility_kinds: tuple[str, ...]
     needs_review: tuple[str, ...]
+    automatic_selection_blocks: tuple[str, ...]
     evidence_note: str
 
     @property
@@ -112,7 +121,7 @@ class PreparedStory:
 
     @property
     def selector_ready(self) -> bool:
-        return not self.needs_review
+        return not self.needs_review and not self.automatic_selection_blocks
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,8 +147,10 @@ def prepare_snapshot(
     ).splitlines()]
     annotations = _load_toml(annotations_path, "annotations")
     events = _load_toml(events_path, "events")
-    cutoff = json.loads((snapshot_path / "manifest.json").read_text(encoding="utf-8"))["cutoff"]
-    result = prepare_rows(rows, annotations, events, replay["snapshot_id"], cutoff)
+    manifest = json.loads((snapshot_path / "manifest.json").read_text(encoding="utf-8"))
+    result = prepare_rows(
+        rows, annotations, events, replay["snapshot_id"], manifest["window_start"], manifest["cutoff"]
+    )
     if output_path is not None:
         write_prepared(result, output_path)
     return result
@@ -162,19 +173,25 @@ def prepare_rows(
     annotation_data: dict[str, Any],
     event_data: dict[str, Any],
     snapshot_id: str,
+    window_start: str,
     cutoff: str,
 ) -> PreparationResult:
     if annotation_data.get("snapshot_id") != snapshot_id or event_data.get("snapshot_id") != snapshot_id:
         raise PreparationError("review files do not match the frozen snapshot")
+    if event_data.get("grouping_policy") != EVENT_GROUPING_POLICY:
+        raise PreparationError("event map must require explicit reviewed same-event grouping")
+    parsed_window_start = _parse_utc(window_start, "snapshot window start")
+    parsed_cutoff = _parse_utc(cutoff, "snapshot cutoff")
+    if parsed_cutoff <= parsed_window_start:
+        raise PreparationError("snapshot window must end after it starts")
     row_ids = [row.get("id") for row in rows]
     if any(not isinstance(value, str) or not value for value in row_ids) or len(set(row_ids)) != len(row_ids):
         raise PreparationError("snapshot candidates require unique stable IDs")
 
-    _parse_utc(cutoff, "snapshot cutoff")
     documents: dict[str, PreparedDocument] = {}
     rejections: list[dict[str, str]] = []
     for row in rows:
-        document, reason = _prepare_document(row)
+        document, reason = _prepare_document(row, parsed_window_start, parsed_cutoff)
         if document is None:
             rejections.append({"candidate_id": row["id"], "reason": reason or "unusable_body"})
         else:
@@ -217,6 +234,19 @@ def prepare_rows(
             raise PreparationError(f"story {story_id} requires unique document IDs")
         if representative not in document_ids or not isinstance(reason, str) or not reason.strip():
             raise PreparationError(f"story {story_id} requires an explicit representative document")
+        mapping_kind = event.get("mapping_kind")
+        mapping_reason = event.get("mapping_reason")
+        if len(document_ids) > 1:
+            if (
+                mapping_kind != "reviewed_same_event"
+                or not isinstance(mapping_reason, str)
+                or not mapping_reason.strip()
+            ):
+                raise PreparationError(
+                    f"story {story_id} requires an explicit reviewed same-event mapping"
+                )
+        elif mapping_kind is not None or mapping_reason is not None:
+            raise PreparationError(f"story {story_id} cannot declare same-event grouping for one document")
         assigned.extend(document_ids)
         missing = set(document_ids) - set(row_ids)
         if missing:
@@ -232,7 +262,9 @@ def prepare_rows(
         if len(set(source_identities)) != len(source_identities):
             raise PreparationError(f"story {story_id} contains duplicate source identities")
         stories.append(_prepare_story(
-            story_id, event_documents, representative, reason.strip(), annotation, cutoff
+            story_id, event_documents, representative, reason.strip(),
+            mapping_kind or "single_document", mapping_reason.strip() if mapping_reason else None,
+            annotation, cutoff,
         ))
 
     if Counter(assigned) != Counter(row_ids):
@@ -258,7 +290,9 @@ def prepare_rows(
 
 
 
-def _prepare_document(row: dict[str, Any]) -> tuple[PreparedDocument | None, str | None]:
+def _prepare_document(
+    row: dict[str, Any], window_start: datetime, cutoff: datetime
+) -> tuple[PreparedDocument | None, str | None]:
     body = row.get("body_html")
     if not isinstance(body, str):
         return None, "unusable_body"
@@ -274,9 +308,29 @@ def _prepare_document(row: dict[str, Any]) -> tuple[PreparedDocument | None, str
     required_language = SOURCE_LANGUAGES.get(source_id)
     if required_language and row.get("source_language") != required_language:
         raise PreparationError(f"candidate violates source-language policy: {row.get('id')}")
-    _parse_utc(row.get("published_at"), f"candidate timestamp: {row.get('id')}")
-    if row.get("published_interval_end") is not None:
-        _parse_utc(row["published_interval_end"], f"candidate timestamp interval: {row.get('id')}")
+    published_at = _parse_utc(row.get("published_at"), f"candidate timestamp: {row.get('id')}")
+    precision = row.get("published_precision")
+    interval_end_value = row.get("published_interval_end")
+    membership = row.get("window_membership")
+    if precision == "date":
+        interval_end = _parse_utc(
+            interval_end_value, f"candidate timestamp interval: {row.get('id')}"
+        )
+        if interval_end - published_at != timedelta(days=1):
+            raise PreparationError(f"candidate date interval must span one day: {row.get('id')}")
+        if interval_end <= window_start or published_at > cutoff:
+            raise PreparationError(f"candidate date interval is outside the snapshot window: {row.get('id')}")
+        expected_membership = (
+            "date_overlap_uncertain"
+            if published_at < window_start or interval_end > cutoff
+            else "date_interval_inside"
+        )
+        if membership != expected_membership:
+            raise PreparationError(f"candidate date interval membership mismatch: {row.get('id')}")
+    elif interval_end_value is not None or membership is not None:
+        raise PreparationError(f"exact candidate cannot carry a date interval: {row.get('id')}")
+    elif published_at < window_start or published_at > cutoff:
+        raise PreparationError(f"candidate timestamp is outside the snapshot window: {row.get('id')}")
     words = _word_count(body)
     if words == 0:
         return None, "unusable_body"
@@ -284,6 +338,18 @@ def _prepare_document(row: dict[str, Any]) -> tuple[PreparedDocument | None, str
                 "published_precision", "source_language", "body_kind", "provenance")
     if any(row.get(key) is None for key in required):
         raise PreparationError(f"candidate is missing preserved metadata: {row.get('id')}")
+    usage_constraints = SOURCE_USAGE[source_id]
+    treatment_reasons: list[str] = []
+    if "feed-teaser-only" in usage_constraints:
+        treatment_reasons.append("feed_teaser_only")
+    if words < MIN_STANDARD_WORDS:
+        treatment_reasons.append("under_100_words")
+    if words < MIN_STANDARD_WORDS:
+        length_class = "too_short"
+    elif words > LONG_PUBLICATION_WORDS:
+        length_class = "unusually_long"
+    else:
+        length_class = "typical"
     return PreparedDocument(
         id=row["id"], source_id=source_id, source_name=row["source_name"],
         source_item_id=row.get("source_item_id"), canonical_url=row["canonical_url"],
@@ -295,7 +361,10 @@ def _prepare_document(row: dict[str, Any]) -> tuple[PreparedDocument | None, str
         body_kind=row["body_kind"], publication_text=body,
         publication_text_sha256=row["body_sha256"], word_count=words,
         reading_seconds=max(1, math.ceil(words * 60 / WORDS_PER_MINUTE)),
-        usage_constraints=SOURCE_USAGE[source_id], provenance=dict(row["provenance"]),
+        publication_length_class=length_class,
+        standard_treatment_eligible=not treatment_reasons,
+        standard_treatment_reasons=tuple(treatment_reasons),
+        usage_constraints=usage_constraints, provenance=dict(row["provenance"]),
     ), None
 
 
@@ -305,6 +374,8 @@ def _prepare_story(
     documents: tuple[PreparedDocument, ...],
     representative_id: str,
     representative_reason: str,
+    event_mapping_kind: str,
+    event_mapping_reason: str | None,
     annotation: dict[str, Any],
     cutoff: str,
 ) -> PreparedStory:
@@ -341,6 +412,9 @@ def _prepare_story(
     if not isinstance(evidence, str) or not evidence.strip():
         raise PreparationError(f"story {story_id} requires an evidence note")
     representative = next(document for document in documents if document.id == representative_id)
+    automatic_selection_blocks = list(representative.standard_treatment_reasons)
+    if any(document.window_membership == "date_overlap_uncertain" for document in documents):
+        automatic_selection_blocks.append("date_interval_crosses_window")
     source_items = tuple(_item(document, cutoff) for document in sorted(documents, key=lambda value: value.id))
     model = Story(
         id=story_id, title=representative.title, source_items=source_items,
@@ -361,8 +435,12 @@ def _prepare_story(
         document_ids=tuple(document.id for document in documents),
         representative_document_id=representative_id,
         representative_reason=representative_reason,
+        event_mapping_kind=event_mapping_kind,
+        event_mapping_reason=event_mapping_reason,
         utility_kinds=tuple(annotation["utility_kinds"]),
-        needs_review=tuple(annotation["needs_review"]), evidence_note=evidence.strip(),
+        needs_review=tuple(annotation["needs_review"]),
+        automatic_selection_blocks=tuple(automatic_selection_blocks),
+        evidence_note=evidence.strip(),
     )
 
 
@@ -417,6 +495,7 @@ def _word_count(value: str) -> int:
 def _document_row(document: PreparedDocument) -> dict[str, Any]:
     row = asdict(document)
     row["categories"] = list(document.categories)
+    row["standard_treatment_reasons"] = list(document.standard_treatment_reasons)
     row["usage_constraints"] = list(document.usage_constraints)
     row["kind"] = "document"
     return row
@@ -430,6 +509,8 @@ def _story_row(prepared: PreparedStory) -> dict[str, Any]:
         "document_ids": list(prepared.document_ids),
         "representative_document_id": prepared.representative_document_id,
         "representative_reason": prepared.representative_reason,
+        "event_mapping_kind": prepared.event_mapping_kind,
+        "event_mapping_reason": prepared.event_mapping_reason,
         "topics": list(story.topics), "primary_family": prepared.primary_family,
         "locations": list(story.locations), "scope": story.scope,
         "public_importance": story.public_importance,
@@ -439,7 +520,9 @@ def _story_row(prepared: PreparedStory) -> dict[str, Any]:
         "utility_topics": list(story.utility_topics),
         "utility_locations": list(story.utility_locations),
         "utility_tools": list(story.utility_tools), "context_for": list(story.context_for),
-        "needs_review": list(prepared.needs_review), "selector_ready": prepared.selector_ready,
+        "needs_review": list(prepared.needs_review),
+        "automatic_selection_blocks": list(prepared.automatic_selection_blocks),
+        "selector_ready": prepared.selector_ready,
         "evidence_note": prepared.evidence_note, "reading_seconds": prepared.reading_seconds,
     }
 
@@ -476,6 +559,12 @@ def write_prepared(result: PreparationResult, output_path: Path) -> None:
             "rejection_counts": dict(sorted(Counter(value["reason"] for value in result.rejections).items())),
             "needs_review_count": result.needs_review_count,
             "selector_ready_story_count": sum(value.selector_ready for value in result.stories),
+            "standard_treatment_eligible_document_count": sum(
+                value.standard_treatment_eligible for value in result.documents
+            ),
+            "publication_length_counts": dict(sorted(Counter(
+                value.publication_length_class for value in result.documents
+            ).items())),
             "words_per_minute": WORDS_PER_MINUTE,
             "prepared_sha256": result.prepared_sha256,
             "document_sha256": hashlib.sha256(document_bytes).hexdigest(),
@@ -505,6 +594,12 @@ def _summary(result: PreparationResult) -> str:
         "rejection_counts": dict(sorted(Counter(value["reason"] for value in result.rejections).items())),
         "needs_review_count": result.needs_review_count,
         "selector_ready_story_count": sum(value.selector_ready for value in result.stories),
+        "standard_treatment_eligible_document_count": sum(
+            value.standard_treatment_eligible for value in result.documents
+        ),
+        "publication_length_counts": dict(sorted(Counter(
+            value.publication_length_class for value in result.documents
+        ).items())),
         "prepared_sha256": result.prepared_sha256,
     }, ensure_ascii=False, indent=2, sort_keys=True)
 

@@ -17,12 +17,13 @@ Completed:
 - Phase 2B Step 1 — source-roster audit and freeze
 - Phase 2B Step 2 — frozen real morning snapshot
 - Phase 2B Step 3 — candidate preparation, reviewed annotations, and event mapping
+- Phase 2B review-resolution checkpoint — publication suitability, date intervals, and frozen reviewed event mappings
 
 Current approved phase: **Phase 2B**
 
-Current review gate: **Step 3 is complete; stop before Step 4 editorial selection until explicitly approved.**
+Current review gate: **Step 3 review resolution is complete; stop before Step 4 editorial selection until explicitly approved.**
 
-The frozen roster is in `config/phase-2b-sources.toml`; reviewed truth is in `config/phase-2b-annotations.toml` and `config/phase-2b-events.toml`. Do not inspect primary-profile winners or run editorial selection before Step 4 approval.
+The frozen roster is in `config/phase-2b-sources.toml`; reviewed truth is in `config/phase-2b-annotations.toml` and `config/phase-2b-events.toml`. Teaser-only or under-100-word representatives are blocked from automatic selection, date-only boundary overlaps remain unresolved, and same-event groups must be explicit reviewed mappings. Do not inspect primary-profile winners or run editorial selection before Step 4 approval.
 
 ## Canonical docs
 

@@ -379,11 +379,14 @@ def _normalize_entry(
             return None, {**base, "reason": "before_window"}
         if published_at > cutoff:
             return None, {**base, "reason": "after_cutoff"}
-        if published_at < window_start or interval_end > cutoff:
-            timestamp_details = {
-                "published_interval_end": _iso(interval_end),
-                "window_membership": "date_overlap_uncertain",
-            }
+        timestamp_details = {
+            "published_interval_end": _iso(interval_end),
+            "window_membership": (
+                "date_overlap_uncertain"
+                if published_at < window_start or interval_end > cutoff
+                else "date_interval_inside"
+            ),
+        }
     else:
         if published_at < window_start:
             return None, {**base, "reason": "before_window"}

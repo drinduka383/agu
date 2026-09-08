@@ -26,7 +26,7 @@ The private snapshot contains:
 - deterministic exclusion JSON Lines;
 - a manifest containing boundaries, provenance, counts, response metadata, software versions, and SHA-256 checksums.
 
-Normalization preserves stable identity, source, canonical URL, title, author where available, publication timestamp and precision, feed categories, selected feed body, body hash, and raw-feed provenance. Exact timestamps use the inclusive bounds directly. Date-only values are represented as day intervals; entries whose day overlaps a boundary remain candidates with `date_overlap_uncertain` review metadata. Entries wholly outside the window or without a usable title, URL, timestamp, or feed body are rejected. Exact URL and same-publisher fingerprint duplicates are removed. This step does not prepare linked-page text, group same-event reports, annotate stories, or invoke the editorial selector.
+Normalization preserves stable identity, source, canonical URL, title, author where available, publication timestamp and precision, feed categories, selected feed body, body hash, and raw-feed provenance. Exact timestamps use the inclusive bounds directly. Date-only values are represented as one-day intervals, not asserted publication times. Only an interval wholly inside the window receives `date_interval_inside`; an interval crossing either boundary remains `date_overlap_uncertain` and ineligible for automatic selection. Entries wholly outside the window or without a usable title, URL, timestamp, or feed body are rejected. Exact URL and same-publisher fingerprint duplicates are removed. This step does not prepare linked-page text, group same-event reports, annotate stories, or invoke the editorial selector.
 
 ## Capture result
 
@@ -44,7 +44,7 @@ The fixed window naturally produced 51 candidates. This is above the plan's roug
 | Motorsport Week — Formula 1 | 8 |
 | **Total** | **51** |
 
-The feeds contained 313 entries in total. Of the 262 excluded entries, 261 were wholly before the window and one KALLXO entry was after the fixed cutoff. The six eLife candidates have date-only timestamps: four dated September 7 and two dated September 8 overlap the exact window and are explicitly flagged for review. MIT Robotics and ScienceDaily had no entries inside this particular window. No entry was excluded for malformed identity, missing metadata, unusable body, or exact duplication.
+The feeds contained 313 entries in total. Of the 262 excluded entries, 261 were wholly before the window and one KALLXO entry was after the fixed cutoff. The six eLife candidates have date-only timestamps: four dated September 7 and two dated September 8 cross an exact window boundary and remain explicitly unresolved and ineligible for automatic selection. MIT Robotics and ScienceDaily had no entries inside this particular window. No entry was excluded for malformed identity, missing metadata, unusable body, or exact duplication.
 
 ## Replay verification
 

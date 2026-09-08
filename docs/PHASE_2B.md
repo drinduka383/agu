@@ -187,7 +187,7 @@ Candidate preparation should:
 - prepare actual readable publication text;
 - measure reading cost from that prepared text;
 - construct the existing `Story` abstraction;
-- provide one credible `PresentationOption` per real story initially.
+- preserve the truthful cost of each representative document and record credible Standard-treatment eligibility separately.
 
 Do not assume `source_items[0]` is always the publication document. Use an explicit Story ID → publication-document mapping.
 
@@ -203,7 +203,7 @@ Exact duplicate handling may use:
 
 Same-event different-report grouping should initially use a manually reviewed event-ID mapping.
 
-Similar titles should only flag possible duplicates. Do not automatically merge stories based solely on title similarity.
+Similar titles should only flag possible duplicates. Do not automatically merge stories based solely on title similarity. The two Step 3 multi-document mappings are frozen as explicit `reviewed_same_event` entries; future same-event grouping must use the same reviewed mechanism.
 
 Repeated reports must not:
 
@@ -269,7 +269,7 @@ Do not round each article aggressively before selection. Round only edition-leve
 
 Include captions and a documented image allowance if those materially affect reading time.
 
-Brief/Standard/Deep remain future treatment abstractions. For Phase 2B, initially use one credible Standard treatment per real story, based on the chosen source's cleaned readable text.
+Brief/Standard/Deep remain future treatment abstractions. Phase 2B keeps one exact source-text cost per Story, but Standard-treatment credibility is separate: teaser-only or under-100-word representatives are automatically blocked, while over-1,000-word texts are reported without truncation or hidden cost changes.
 
 Do not invent shorter treatment costs if no shorter transformed text exists. Do not truncate an article and label it a Brief merely to make the budget fit.
 
@@ -433,4 +433,4 @@ Approved intended Phase 2B sequence:
 
 Do not jump ahead merely because later steps seem easy.
 
-**Current stop:** Phase 2B Step 3 is complete. The frozen 51 documents produce 48 reviewed Story candidates with exact publication-text costs and explicit representative mappings, as documented in [`PHASE_2B_PREPARATION.md`](PHASE_2B_PREPARATION.md). Stop for review before Step 4; no primary-profile winner inspection, editorial selection, or personalized EPUB generation has begun.
+**Current stop:** Phase 2B Step 3 and its bounded review-resolution pass are complete. The frozen 51 documents produce 48 reviewed Story candidates with exact publication-text costs and explicit representative mappings, as documented in [`PHASE_2B_PREPARATION.md`](PHASE_2B_PREPARATION.md). Stop for review before Step 4; no primary-profile winner inspection, editorial selection, or personalized EPUB generation has begun.
