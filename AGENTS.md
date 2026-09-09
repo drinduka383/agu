@@ -24,9 +24,9 @@ Completed:
 
 Current approved phase: **Phase 2B**
 
-Current review gate: **The calibrated policy passes review. Step 5 publication-document resolution is next, but has not begun.**
+Current review gate: **Phase 2B Step 5 is complete. The readable development EPUB is ready for physical Kobo review.**
 
-The one-pass Phase 2A.2 calibration used the unchanged snapshot, annotations, event mappings, profiles, costs, and exact 18-Story readiness gate. The deterministic report is in `docs/PHASE_2B_SELECTION.md`; rationale and human review are in `docs/PHASE_2A_2.md`. Do not tune again against this fixture or generate an EPUB without starting the separately approved Step 5 work.
+The bounded publication-preparation correction removes six confirmed KALLXO syndication footers without changing source prose or policy. The corrected fixture has 17 selector-ready Stories. Selection is in `docs/PHASE_2B_SELECTION.md`; publication resolution and validation are in `docs/PHASE_2B_PUBLICATION.md`. Stop before automation or deployment and perform physical Kobo review next.
 
 ## Canonical docs
 
@@ -41,6 +41,7 @@ The one-pass Phase 2A.2 calibration used the unchanged snapshot, annotations, ev
 - [Phase 2B frozen snapshot](docs/PHASE_2B_SNAPSHOT.md)
 - [Phase 2B candidate preparation](docs/PHASE_2B_PREPARATION.md)
 - [Phase 2B editorial selection](docs/PHASE_2B_SELECTION.md)
+- [Phase 2B development publication](docs/PHASE_2B_PUBLICATION.md)
 
 ## Key commands
 

@@ -67,6 +67,22 @@ SOURCE_USAGE = {
     "motorsport-week-f1": ("feed-full-or-substantial", "reuse-rights-unresolved"),
 }
 
+# Bounded publication-preparation corrections approved for the frozen Phase 2B
+# fixture. Stable snapshot IDs ensure no other KALLXO document changes implicitly.
+KALLXO_FOOTER_CORRECTIONS = {
+    "402bf2d86c3fa88d769a68c6e977d3d621ecc74a865c52903301e57233166646": (101, 89),
+    "56377f8cc31dbcfa61024ef5adcf4a9534a08d3e191cc84bcfc9c330650ecde2": (249, 224),
+    "7f64fc5ad8829303e7028e2fa1956d38c5fbf68674d21a42b127c407f0dc7666": (575, 557),
+    "82ba0409d209f591a782d2e09b99ea0490cfe25261388437595ff31eb10c21c2": (1307, 1284),
+    "9d1d4b1c33c808145ed518941b31e6e91c1be187ee52ab9f4dfec6b1e9a976cb": (359, 331),
+    "a0238c73680558e5d33a5590f821a74132e9c977abb89ef31d8ffea30d864117": (924, 897),
+}
+KALLXO_SYNDICATION_FOOTER = re.compile(
+    r'<p>The post <a href="(?P<url>[^"]+)">(?P<title>.*?)</a> appeared first on '
+    r'<a href="https://kallxo\.com">Raporto Korrupsionin! KALLXO\.com</a>\.</p>\s*$',
+    re.DOTALL,
+)
+
 
 class PreparationError(RuntimeError):
     """Frozen Phase 2B candidates or reviewed metadata are inconsistent."""
@@ -298,7 +314,8 @@ def _prepare_document(
         return None, "unusable_body"
     if hashlib.sha256(body.encode()).hexdigest() != row.get("body_sha256"):
         raise PreparationError(f"candidate body checksum mismatch: {row.get('id')}")
-    if not _plain_text(body):
+    publication_text = _publication_text(row, body)
+    if not _plain_text(publication_text):
         return None, "unusable_body"
     source_id = row.get("source_id")
     if source_id not in SOURCE_USAGE:
@@ -331,7 +348,7 @@ def _prepare_document(
         raise PreparationError(f"exact candidate cannot carry a date interval: {row.get('id')}")
     elif published_at < window_start or published_at > cutoff:
         raise PreparationError(f"candidate timestamp is outside the snapshot window: {row.get('id')}")
-    words = _word_count(body)
+    words = _word_count(publication_text)
     if words == 0:
         return None, "unusable_body"
     required = ("id", "source_name", "canonical_url", "title", "published_at",
@@ -358,14 +375,35 @@ def _prepare_document(
         published_interval_end=row.get("published_interval_end"),
         window_membership=row.get("window_membership"), source_language=row["source_language"],
         entry_language=row.get("entry_language"), categories=tuple(row.get("categories") or ()),
-        body_kind=row["body_kind"], publication_text=body,
-        publication_text_sha256=row["body_sha256"], word_count=words,
+        body_kind=row["body_kind"], publication_text=publication_text,
+        publication_text_sha256=hashlib.sha256(publication_text.encode()).hexdigest(), word_count=words,
         reading_seconds=max(1, math.ceil(words * 60 / WORDS_PER_MINUTE)),
         publication_length_class=length_class,
         standard_treatment_eligible=not treatment_reasons,
         standard_treatment_reasons=tuple(treatment_reasons),
         usage_constraints=usage_constraints, provenance=dict(row["provenance"]),
     ), None
+
+
+
+def _publication_text(row: dict[str, Any], body: str) -> str:
+    expected_counts = KALLXO_FOOTER_CORRECTIONS.get(row.get("id"))
+    if expected_counts is None:
+        return body
+    if row.get("source_id") != "kallxo":
+        raise PreparationError(f"approved KALLXO correction has wrong source: {row.get('id')}")
+    match = KALLXO_SYNDICATION_FOOTER.search(body)
+    if match is None:
+        raise PreparationError(f"approved KALLXO syndication footer is missing: {row.get('id')}")
+    if match.group("url") != row.get("canonical_url"):
+        raise PreparationError(f"KALLXO syndication footer URL mismatch: {row.get('id')}")
+    if _plain_text(match.group("title")) != row.get("title"):
+        raise PreparationError(f"KALLXO syndication footer title mismatch: {row.get('id')}")
+    publication_text = body[:match.start()].rstrip()
+    before_words, after_words = expected_counts
+    if _word_count(body) != before_words or _word_count(publication_text) != after_words:
+        raise PreparationError(f"KALLXO syndication footer word-count mismatch: {row.get('id')}")
+    return publication_text
 
 
 

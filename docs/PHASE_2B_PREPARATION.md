@@ -9,7 +9,7 @@ Recorded 2026-09-08. This completes the approved Step 3 pass over the single fro
 - Reviewed annotations: [`config/phase-2b-annotations.toml`](../config/phase-2b-annotations.toml)
 - Reviewed event and representative map: [`config/phase-2b-events.toml`](../config/phase-2b-events.toml)
 - Private prepared output: `var/phase-2b/prepared-2026-09-08T071500Z/`
-- Prepared-set SHA-256: `8232cd31137001dffc2fdc3d2dd3c264b36339266265a8028ff19b117544ceae`
+- Prepared-set SHA-256: `97f5c2e6d4efe4e024affc6c2b6da13e6b2c1c4f450797ef40650d42654cbd2f`
 
 Annotation truth and event mappings were frozen without examining a primary-profile result. The annotation file records topic, primary family, affected location, scope, importance, broader consequences, confidence, utility, explicit context relationships, unresolved fields, and short evidence notes independently of reader preference.
 
@@ -24,9 +24,9 @@ Annotation truth and event mappings were frozen without examining a primary-prof
 | Multi-document Story groups | 2 |
 | Multi-source Story groups | 1 |
 | Stories with `needs_review` | 13 |
-| Documents eligible as credible `standard` treatments | 26 |
-| Automatically selector-ready Stories | 18 |
-| Too-short / typical / unusually-long documents | 25 / 22 / 4 |
+| Documents eligible as credible `standard` treatments | 25 |
+| Automatically selector-ready Stories | 17 |
+| Too-short / typical / unusually-long documents | 26 / 21 / 4 |
 
 There were no body rejections, so there are no rejection reasons in this pass. The preparation path still rejects empty/unusable bodies explicitly and records `unusable_body` rather than inventing publication text.
 
@@ -39,7 +39,7 @@ A separate Bosnia-Serbia embassy-staff withdrawal Story has an explicit context 
 
 ## Publication text and cost
 
-Every prepared document preserves the exact frozen `body_html`, body checksum, source identity, canonical URL, title, author, timestamp and precision, language, feed categories, and feed provenance. No linked page was fetched and no text was translated, summarized, rewritten, padded, or truncated.
+Every prepared document preserves source identity, canonical URL, title, author, timestamp and precision, language, feed categories, and feed provenance. Six explicitly approved KALLXO documents remove only their trailing syndication footer from publication text; the frozen snapshot body and checksum remain unchanged. No linked page was fetched and no text was translated, summarized, rewritten, padded, or truncated.
 
 Each Story retains one costed `standard` option so the measured cost always corresponds to its exact representative text:
 
@@ -64,7 +64,7 @@ Preparation re-verifies the frozen snapshot before loading candidates. The same 
 - `rejections.jsonl`
 - `manifest.json`
 
-Two network-blocked replays produced byte-identical output and prepared-set SHA-256 `8232cd31137001dffc2fdc3d2dd3c264b36339266265a8028ff19b117544ceae`.
+The corrected replay produced deterministic output and prepared-set SHA-256 `97f5c2e6d4efe4e024affc6c2b6da13e6b2c1c4f450797ef40650d42654cbd2f`. The exact six-document correction and before/after costs are recorded in `PHASE_2B_PUBLICATION.md`.
 
 Multi-document provenance remains separate from the chosen publication document. This leaves later work enough source plurality to compare common facts, disputed claims, framing, and omissions without introducing a numeric bias score or exposing internal analysis in the publication.
 

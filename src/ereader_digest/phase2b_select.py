@@ -16,7 +16,7 @@ from .phase2b_prepare import PreparationError, PreparationResult, PreparedStory,
 from .phase2b_snapshot import SnapshotError
 
 EXPECTED_STORY_COUNT = 48
-EXPECTED_SELECTOR_READY_STORY_COUNT = 18
+EXPECTED_SELECTOR_READY_STORY_COUNT = 17
 BUDGETS = (8, 12, 20)
 CANONICAL_PROFILES = (
     ("primary", Path("config/editorial-example.toml")),
@@ -127,9 +127,9 @@ def render_report(selection: SelectionResult) -> str:
         "# Phase 2B calibrated frozen real-source editorial selection",
         "",
         "Recorded from the exact frozen Step 2 snapshot after one bounded Phase 2A.2 "
-        "policy calibration. Only the same 18 reviewed selector-ready Stories enter selection. "
-        "Profiles, annotations, event mappings, publication text, and reading costs are unchanged; "
-        "no EPUB is generated here.",
+        "policy calibration and the bounded KALLXO publication-preparation correction. Only the "
+        "17 reviewed selector-ready Stories enter selection. Profiles, annotations, event mappings, "
+        "sources, and selector policy are unchanged.",
         "",
         "## Frozen input gate",
         "",
@@ -140,7 +140,8 @@ def render_report(selection: SelectionResult) -> str:
         f"- Selector-ready Stories: {len(selection.ready_story_ids)}",
         f"- Excluded before selection: {len(preparation.stories) - len(selection.ready_story_ids)}",
         "",
-        "The 48-Story and exact 18-ready checks run before the first selector call. "
+        f"The 48-Story and exact {EXPECTED_SELECTOR_READY_STORY_COUNT}-ready checks run before "
+        "the first selector call. "
         "A changed count fails the run rather than silently changing the candidate pool.",
         "",
         "## Selection summary",
@@ -235,7 +236,8 @@ def render_report(selection: SelectionResult) -> str:
         "differentiation, and cross-budget continuity for the calibrated policy. Human review and "
         "the gate classification are recorded in `PHASE_2A_2.md`.",
         "",
-        "**Stop:** Calibration and rerun are complete. Do not begin publication-document resolution or EPUB generation in this run.",
+        "Publication-document resolution and the development EPUB are recorded separately in "
+        "`PHASE_2B_PUBLICATION.md`.",
         "",
     ]
     return "\n".join(lines)
@@ -251,7 +253,7 @@ def write_report(selection: SelectionResult, output: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run calibrated Phase 2B selection after the frozen 18-Story readiness gate"
+        description="Run calibrated Phase 2B selection after the corrected 17-Story readiness gate"
     )
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--annotations", type=Path, default=Path("config/phase-2b-annotations.toml"))

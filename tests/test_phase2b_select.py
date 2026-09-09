@@ -16,7 +16,7 @@ from ereader_digest.phase2b_select import (
 def _preparation():
     now, candidates = load_candidates(Path("tests/fixtures/editorial-candidates.toml"))
     ready = []
-    for story in merge_stories(candidates)[:18]:
+    for story in merge_stories(candidates)[:17]:
         ready.append(PreparedStory(
             story=story,
             primary_family="world",
@@ -31,7 +31,7 @@ def _preparation():
             evidence_note="test",
         ))
     blocked = []
-    for index in range(30):
+    for index in range(31):
         value = ready[index % len(ready)]
         blocked.append(replace(
             value,
@@ -52,7 +52,7 @@ def test_canonical_profiles_are_the_frozen_three():
 
 def test_readiness_gate_requires_exact_frozen_population():
     preparation, _ = _preparation()
-    assert len(selector_ready_stories(preparation)) == 18
+    assert len(selector_ready_stories(preparation)) == 17
     with pytest.raises(SelectionError, match="48 frozen Stories"):
         selector_ready_stories(replace(preparation, stories=preparation.stories[:-1]))
 
@@ -69,7 +69,7 @@ def test_readiness_gate_runs_before_selector(monkeypatch):
         raise AssertionError("selector must not run")
 
     monkeypatch.setattr("ereader_digest.phase2b_select.select_edition", forbidden)
-    with pytest.raises(SelectionError, match="exactly 18 selector-ready"):
+    with pytest.raises(SelectionError, match="exactly 17 selector-ready"):
         run_selections(preparation, load_canonical_profiles(), now=now)
     assert not called
 
@@ -79,8 +79,8 @@ def test_runs_all_profiles_and_budgets_after_gate():
     selection = run_selections(preparation, load_canonical_profiles(), now=now)
     assert len(selection.runs) == 9
     assert tuple(run.result.profile.target_reading_minutes for run in selection.runs) == BUDGETS * 3
-    assert all(len(run.result.ranking) == 18 for run in selection.runs)
+    assert all(len(run.result.ranking) == 17 for run in selection.runs)
     report = render_report(selection)
     assert report == render_report(selection)
     assert "Deterministic failure analysis" in report
-    assert "Stop:" in report
+    assert "PHASE_2B_PUBLICATION.md" in report
