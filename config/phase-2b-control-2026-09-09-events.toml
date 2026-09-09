@@ -1,0 +1,310 @@
+# Reviewed Sep 9 Phase 2B control event map.
+version = 1
+snapshot_id = "698d9f01347f1ec9560a2a786174ad56161322bd6c2556eb4b6d13a629e4b638"
+grouping_policy = "explicit_reviewed_only"
+
+[[events]]
+id = "a-simplified-and-highly-efficient-cell-free-protein-synthesis-system-for"
+documents = ["47500410da038cf596b73f96daf59f6658682ad8a560445a8ac415fd7d7c1a74"]
+representative_document = "47500410da038cf596b73f96daf59f6658682ad8a560445a8ac415fd7d7c1a74"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "albanian-port-bars-alleged-russian-linked-shadow-fleet-oil-tanker"
+documents = ["3454156a16115bbb63557c6cad6937662ca6343314f301b7cb171ac61269f050"]
+representative_document = "3454156a16115bbb63557c6cad6937662ca6343314f301b7cb171ac61269f050"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "argentina-to-file-criminal-case-against-oil-company-operating-in-falklan"
+documents = ["06d50ad2da4f364e1b190ad0025c1adb57a6ec501b58aca875124d12468394e2"]
+representative_document = "06d50ad2da4f364e1b190ad0025c1adb57a6ec501b58aca875124d12468394e2"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "arm-chief-ai-cancer-cure-claim"
+documents = ["3ac1c666a0d21799e349d69f3afdb18a9c1c350684242b01425921533e0b76b4"]
+representative_document = "3ac1c666a0d21799e349d69f3afdb18a9c1c350684242b01425921533e0b76b4"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "betaii-spectrin-gaps-and-patches-emerge-from-the-patterned-assembly-of-t"
+documents = ["5ce689bf88f194acbcf67f376f763aadf0e32429e69bf8cf6d572b6dd702a174"]
+representative_document = "5ce689bf88f194acbcf67f376f763aadf0e32429e69bf8cf6d572b6dd702a174"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "british-israeli-relations-at-lowest-ebb-in-decades"
+documents = ["a0c233e7302569b81d3c385dc2c1f018698c8c618d134f9fadfb9295a87108f6"]
+representative_document = "a0c233e7302569b81d3c385dc2c1f018698c8c618d134f9fadfb9295a87108f6"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "british-widow-faces-deportation-from-sweden-after-22-years"
+documents = ["1bfbd4c0fa513995a456eb47b28f9c1abe9cfb21d9084d27cd25be8706240971"]
+representative_document = "1bfbd4c0fa513995a456eb47b28f9c1abe9cfb21d9084d27cd25be8706240971"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "cellular-modifiers-of-tdp-43-phase-transition-and-cytoplasmic-aggregatio"
+documents = ["9c4453ca108af09bb3ac9cf90b91753a61892672882e288cd9a5bbd89c47b921"]
+representative_document = "9c4453ca108af09bb3ac9cf90b91753a61892672882e288cd9a5bbd89c47b921"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "centrosome-migration-and-apical-membrane-formation-during-epithelial-pol"
+documents = ["890a329a8d4701645f90b56492b64fc36f924c0a56cf0a89aa8a20d4f1012d04"]
+representative_document = "890a329a8d4701645f90b56492b64fc36f924c0a56cf0a89aa8a20d4f1012d04"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "constantly-on-my-mind-9-11-agony-endures-for-bereaved-25-years-on"
+documents = ["ac55bb72d5eda0be5c20160b49d07607581c8966c388548cf6f53db66c912838"]
+representative_document = "ac55bb72d5eda0be5c20160b49d07607581c8966c388548cf6f53db66c912838"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "cortical-layer-6b-brain-state-oscillations"
+documents = ["725f009461d93699ef8c8ff898f0d6f4ed20978d5ffe2e2f586c10f48a8079f4"]
+representative_document = "725f009461d93699ef8c8ff898f0d6f4ed20978d5ffe2e2f586c10f48a8079f4"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "disposable-ip-firms-in-serbia-montenegro-obscure-origins-of-russian-cybe"
+documents = ["841ada1e877d481e1236b042e20b5a549f6265c5f66c0eef3e3c383d6a121b77"]
+representative_document = "841ada1e877d481e1236b042e20b5a549f6265c5f66c0eef3e3c383d6a121b77"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "early-statin-use-linked-to-15-lower-dementia-risk"
+documents = ["a3c8bbee725e1dcddf4d79f724f7ca4c55c7e10dd38af0f79826dc5d694ce881"]
+representative_document = "a3c8bbee725e1dcddf4d79f724f7ca4c55c7e10dd38af0f79826dc5d694ce881"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "eu-leaders-condemn-shocking-glorification-of-mladic-at-belgrade-funeral"
+documents = ["02822dc371204b038fa128fc7aa98cddec93b9d76828c0a030db6f18d692e70b"]
+representative_document = "02822dc371204b038fa128fc7aa98cddec93b9d76828c0a030db6f18d692e70b"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "ex-yugoslavias-queer-literary-heroes-tell-tales-to-inspire"
+documents = ["7f8fac1b4f22263cc77bb812ff75e2432825115b30b60bc1f691e1acce37194a"]
+representative_document = "7f8fac1b4f22263cc77bb812ff75e2432825115b30b60bc1f691e1acce37194a"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "fernando-alonso-blasts-monzas-temple-of-speed-moniker-in-modern-f1-taked"
+documents = ["a83114f549cb949b63dec798e2308337a35633ba2c22c5c9d5c51998f7436eb8"]
+representative_document = "a83114f549cb949b63dec798e2308337a35633ba2c22c5c9d5c51998f7436eb8"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "george-russell-given-monza-double-stack-backing-by-ex-f1-star"
+documents = ["4c1fe86295095ca474d4491af6ad1a2b80368e2eef6fc395e371a75484a9f277"]
+representative_document = "4c1fe86295095ca474d4491af6ad1a2b80368e2eef6fc395e371a75484a9f277"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "giant-new-dinosaur-discovered-beneath-construction-site-in-brazil"
+documents = ["6d79205959580b7291c7bb94125115b07f92dabcddbeb1ce5e6b3df352e80f27"]
+representative_document = "6d79205959580b7291c7bb94125115b07f92dabcddbeb1ce5e6b3df352e80f27"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "hegseth-is-shaking-up-the-pentagon-as-the-us-wages-war-but-at-what-cost"
+documents = ["89b79a1304481d2464465bcc6c25dd129eb05bd8475fb2106defda9629fcab73"]
+representative_document = "89b79a1304481d2464465bcc6c25dd129eb05bd8475fb2106defda9629fcab73"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "hong-kongs-first-leader-after-british-handover-dies"
+documents = ["bb04206abb1abb3de5b29dfc1dc279530ff3fd0d8ab88c25fa14168fa36d00b0"]
+representative_document = "bb04206abb1abb3de5b29dfc1dc279530ff3fd0d8ab88c25fa14168fa36d00b0"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "isack-hadjar-wait-for-f1-return-continues-as-red-bull-retains-liam-lawso"
+documents = ["6ceb7039ec4d5a43c4f94530b8984dfeec59666927c3daf827e4b51a17ddb49d"]
+representative_document = "6ceb7039ec4d5a43c4f94530b8984dfeec59666927c3daf827e4b51a17ddb49d"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "kosovo-parliament-to-reconvene-chaos-looms-over-election-of-president"
+documents = ["a5b9d99a37f6610af3f7ca0f8a592a701fbad965914ef993042e4f08603d8159"]
+representative_document = "a5b9d99a37f6610af3f7ca0f8a592a701fbad965914ef993042e4f08603d8159"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "kosovo-pisa-2025-released-science-questions"
+documents = ["1cf7ccf1164303d85ed9876b32d896b95bc927b11846b0a8935c51f463fe55a0"]
+representative_document = "1cf7ccf1164303d85ed9876b32d896b95bc927b11846b0a8935c51f463fe55a0"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "kosovo-planned-power-outages-september-9"
+documents = ["8c2cfccea9ec68f35c9a84e579de7e53798268d40b9e89c5c91fbb39c8643185"]
+representative_document = "8c2cfccea9ec68f35c9a84e579de7e53798268d40b9e89c5c91fbb39c8643185"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "lando-norris-issues-league-of-their-own-admission-of-f1-rivals"
+documents = ["38b01ba177346839b57b3d1e4fe267dc8fcfe39f82721ab2efc42af81979dadb"]
+representative_document = "38b01ba177346839b57b3d1e4fe267dc8fcfe39f82721ab2efc42af81979dadb"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "max-verstappen-hands-red-bull-weakness-assessment-in-untelevised-monza-r"
+documents = ["dd36bcb26539bb0b4f5fdfbae7769830e95fc1b02972fbf7c3750880673b78f8"]
+representative_document = "dd36bcb26539bb0b4f5fdfbae7769830e95fc1b02972fbf7c3750880673b78f8"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "meta-continues-to-run-ads-promoting-child-sexual-abuse-material-in-india"
+documents = ["d2a1188383d44cb5b390c6708237e67edf42f7de894a9c9bed3969eabd78bb09"]
+representative_document = "d2a1188383d44cb5b390c6708237e67edf42f7de894a9c9bed3969eabd78bb09"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "moderate-pika-densities-support-yak-growth"
+documents = ["11fdf16aa373b793fc05f7184e6c2ed67308fd553d305d3e1f0cce9a3eba744f"]
+representative_document = "11fdf16aa373b793fc05f7184e6c2ed67308fd553d305d3e1f0cce9a3eba744f"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "montenegro-prosecutors-open-case-against-bishop-for-praising-mladic"
+documents = ["e6ecd785d5b3109e475bf9ac4657ecd760b8c270562d94a6c918a85075c2dfeb"]
+representative_document = "e6ecd785d5b3109e475bf9ac4657ecd760b8c270562d94a6c918a85075c2dfeb"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "nigeria-national-peace-policy-security-review"
+documents = ["eba62f4256ae8aa388d5e0a9c12a454ca16badaedf6770af176e0a39dedfd482"]
+representative_document = "eba62f4256ae8aa388d5e0a9c12a454ca16badaedf6770af176e0a39dedfd482"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "nim1-related-kinases-regulate-septin-organization-and-cytokinesis-by-mod"
+documents = ["591f0534310eb8c401ad07efa8f997c4b27e421678e445503711207666a20574"]
+representative_document = "591f0534310eb8c401ad07efa8f997c4b27e421678e445503711207666a20574"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "ozempic-and-wegovy-may-have-an-unexpected-mental-health-benefit"
+documents = ["b0e4aaf9b798913c8ec48f250d2a84202518c6feefefdee9822fbf1bd51190af"]
+representative_document = "b0e4aaf9b798913c8ec48f250d2a84202518c6feefefdee9822fbf1bd51190af"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "pal-lekaj-53-million-retrial-verdict-expected"
+documents = ["720a52dcec63b21d2eb5343003d47f9110208f0ba6b1ae880a7addff7bb2ef24"]
+representative_document = "720a52dcec63b21d2eb5343003d47f9110208f0ba6b1ae880a7addff7bb2ef24"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "primordial-cardiomyocytes-orchestrate-myocardial-morphogenesis-and-vascu"
+documents = ["2e94dc2d6c5d8044f334dca7b273f2f8938abc398da1bf84711d2e435be80610"]
+representative_document = "2e94dc2d6c5d8044f334dca7b273f2f8938abc398da1bf84711d2e435be80610"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "radoniq-lake-hotel-restaurant-closed"
+documents = ["832fdd415b5d14235db33bc5362e13c20fc79560538af3a0e56f9d858105f753"]
+representative_document = "832fdd415b5d14235db33bc5362e13c20fc79560538af3a0e56f9d858105f753"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "ratko-mladics-lavish-funeral-was-an-indictment-of-serbias-govt-experts"
+documents = ["242380cb0c327ee67c6e734a4ac9979456fff74c8380265252f2988390d37433"]
+representative_document = "242380cb0c327ee67c6e734a4ac9979456fff74c8380265252f2988390d37433"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "red-bull-offers-hilarious-social-media-response-to-f1-aduo-findings"
+documents = ["c4955e7c00d2c24a49a3a19b0bb9bd3df868ca1dbff6e4e2e23b2f6689a0ee7c"]
+representative_document = "c4955e7c00d2c24a49a3a19b0bb9bd3df868ca1dbff6e4e2e23b2f6689a0ee7c"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "romanians-flock-to-venerate-saint-annes-relics-in-bucharest"
+documents = ["45690c2b909520a30b5e0d4e6ffd6d0a5cbfdd295c71bbf47e5f868563cbcf28"]
+representative_document = "45690c2b909520a30b5e0d4e6ffd6d0a5cbfdd295c71bbf47e5f868563cbcf28"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "scientists-discover-a-powerful-new-antivenom-hidden-in-rattlesnake-blood"
+documents = ["8dd634668b97f074f73a9153a9e5a5854b6894d40d9661c172efbb943f8e8f0a"]
+representative_document = "8dd634668b97f074f73a9153a9e5a5854b6894d40d9661c172efbb943f8e8f0a"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "scientists-observe-einsteins-gravity-in-the-quantum-world-for-the-first-"
+documents = ["41642b4c2b070f9cb2c32188e28a5c47e894043b74425d8cb7d24ba3920a1414"]
+representative_document = "41642b4c2b070f9cb2c32188e28a5c47e894043b74425d8cb7d24ba3920a1414"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "serbia-snap-parliamentary-election-october-25"
+documents = ["53b24568ef6782a153aeb5b1d31b8ad4e8ea682ef3c60955580b43db5eb3bdf8"]
+representative_document = "53b24568ef6782a153aeb5b1d31b8ad4e8ea682ef3c60955580b43db5eb3bdf8"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "serum-cell-free-hpv-human-dna-junction-detection-and-hpv-typing-for-pred"
+documents = ["90dd43ce2eb60e8db1fabdb18589f2c795cb2b94b60518e9d1f8da77fa32c139"]
+representative_document = "90dd43ce2eb60e8db1fabdb18589f2c795cb2b94b60518e9d1f8da77fa32c139"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "slap-restricts-oncogenic-src-family-kinase-signaling-to-maintain-colonic"
+documents = ["3a7590600899c5d798c0f12db46cbba7929aba16a972d5d419235c857d7f46bb"]
+representative_document = "3a7590600899c5d798c0f12db46cbba7929aba16a972d5d419235c857d7f46bb"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "south-park-creators-rename-show-south-america-in-apparent-dig-at-trump"
+documents = ["4d7f2919b29ddefc4397ff00a09017409e139ea9e96eaeb25deeeb2a2425c4cc"]
+representative_document = "4d7f2919b29ddefc4397ff00a09017409e139ea9e96eaeb25deeeb2a2425c4cc"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "the-american-cheetah-wasnt-a-cheetah-at-all"
+documents = ["0666beef9ff6e3ebe9150a716099aa55db3954a86e4d5edc57189be298a9d6e4"]
+representative_document = "0666beef9ff6e3ebe9150a716099aa55db3954a86e4d5edc57189be298a9d6e4"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "turkeys-ruling-party-seizes-back-control-of-important-mayoralty"
+documents = ["5f289d0a4c8f34e788101a86f3273056f64068e1858b0b15c07fe7abab5205b0"]
+representative_document = "5f289d0a4c8f34e788101a86f3273056f64068e1858b0b15c07fe7abab5205b0"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "ukrainian-tv-channel-building-hit-by-russian-drone-as-five-killed-in-kyi"
+documents = ["3fdddcb93d20ba1a7dc5745ac138a8f48a206723b7aaa4c9b0e2028c17c5a898"]
+representative_document = "3fdddcb93d20ba1a7dc5745ac138a8f48a206723b7aaa4c9b0e2028c17c5a898"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "under-new-law-albanias-mountains-risk-same-fate-as-coast-critics-say"
+documents = ["10b445740e5734cfa80c9441cfb4d23660cb4d0ee5565327f56e2e671fe850dd"]
+representative_document = "10b445740e5734cfa80c9441cfb4d23660cb4d0ee5565327f56e2e671fe850dd"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "where-is-israels-proposed-west-bank-settlement-the-uk-opposes"
+documents = ["9dc0eeca49da3285b065c1983462bd8fa3061df3b3af0107eb04d67792adc257"]
+representative_document = "9dc0eeca49da3285b065c1983462bd8fa3061df3b3af0107eb04d67792adc257"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "your-personality-may-be-more-genetic-than-scientists-realized"
+documents = ["be02dfdfa81614782372e33cc280baf1f0e1dee81a051f6e8934c07d68b626cc"]
+representative_document = "be02dfdfa81614782372e33cc280baf1f0e1dee81a051f6e8934c07d68b626cc"
+representative_reason = "Only frozen source document for this reviewed Story."
+
+[[events]]
+id = "youre-not-alone-in-the-darkness-gambia-president-urges-calm-after-violen"
+documents = ["3bb90956a36d37264b0bc66c837aad628d7c4c557c52f76d10ef8d20c4c3da35"]
+representative_document = "3bb90956a36d37264b0bc66c837aad628d7c4c557c52f76d10ef8d20c4c3da35"
+representative_reason = "Only frozen source document for this reviewed Story."

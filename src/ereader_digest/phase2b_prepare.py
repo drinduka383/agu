@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .editorial import family
 from .models import Item, PresentationOption, Story
@@ -76,6 +76,12 @@ KALLXO_FOOTER_CORRECTIONS = {
     "82ba0409d209f591a782d2e09b99ea0490cfe25261388437595ff31eb10c21c2": (1307, 1284),
     "9d1d4b1c33c808145ed518941b31e6e91c1be187ee52ab9f4dfec6b1e9a976cb": (359, 331),
     "a0238c73680558e5d33a5590f821a74132e9c977abb89ef31d8ffea30d864117": (924, 897),
+    # Sep 9 control fixture: the same established KALLXO footer cleanup.
+    "1cf7ccf1164303d85ed9876b32d896b95bc927b11846b0a8935c51f463fe55a0": (624, 604),
+    "53b24568ef6782a153aeb5b1d31b8ad4e8ea682ef3c60955580b43db5eb3bdf8": (285, 263),
+    "720a52dcec63b21d2eb5343003d47f9110208f0ba6b1ae880a7addff7bb2ef24": (672, 648),
+    "832fdd415b5d14235db33bc5362e13c20fc79560538af3a0e56f9d858105f753": (295, 275),
+    "8c2cfccea9ec68f35c9a84e579de7e53798268d40b9e89c5c91fbb39c8643185": (925, 902),
 }
 KALLXO_SYNDICATION_FOOTER = re.compile(
     r'<p>The post <a href="(?P<url>[^"]+)">(?P<title>.*?)</a> appeared first on '
@@ -156,6 +162,7 @@ def prepare_snapshot(
     annotations_path: Path,
     events_path: Path,
     output_path: Path | None = None,
+    publication_cleaner: Callable[[str, str | None], str] | None = None,
 ) -> PreparationResult:
     replay = replay_snapshot(snapshot_path)
     rows = [json.loads(line) for line in (snapshot_path / "candidates.jsonl").read_text(
@@ -165,7 +172,8 @@ def prepare_snapshot(
     events = _load_toml(events_path, "events")
     manifest = json.loads((snapshot_path / "manifest.json").read_text(encoding="utf-8"))
     result = prepare_rows(
-        rows, annotations, events, replay["snapshot_id"], manifest["window_start"], manifest["cutoff"]
+        rows, annotations, events, replay["snapshot_id"], manifest["window_start"], manifest["cutoff"],
+        publication_cleaner=publication_cleaner,
     )
     if output_path is not None:
         write_prepared(result, output_path)
@@ -191,6 +199,8 @@ def prepare_rows(
     snapshot_id: str,
     window_start: str,
     cutoff: str,
+    *,
+    publication_cleaner: Callable[[str, str | None], str] | None = None,
 ) -> PreparationResult:
     if annotation_data.get("snapshot_id") != snapshot_id or event_data.get("snapshot_id") != snapshot_id:
         raise PreparationError("review files do not match the frozen snapshot")
@@ -207,7 +217,9 @@ def prepare_rows(
     documents: dict[str, PreparedDocument] = {}
     rejections: list[dict[str, str]] = []
     for row in rows:
-        document, reason = _prepare_document(row, parsed_window_start, parsed_cutoff)
+        document, reason = _prepare_document(
+            row, parsed_window_start, parsed_cutoff, publication_cleaner
+        )
         if document is None:
             rejections.append({"candidate_id": row["id"], "reason": reason or "unusable_body"})
         else:
@@ -307,7 +319,10 @@ def prepare_rows(
 
 
 def _prepare_document(
-    row: dict[str, Any], window_start: datetime, cutoff: datetime
+    row: dict[str, Any],
+    window_start: datetime,
+    cutoff: datetime,
+    publication_cleaner: Callable[[str, str | None], str] | None = None,
 ) -> tuple[PreparedDocument | None, str | None]:
     body = row.get("body_html")
     if not isinstance(body, str):
@@ -315,6 +330,8 @@ def _prepare_document(
     if hashlib.sha256(body.encode()).hexdigest() != row.get("body_sha256"):
         raise PreparationError(f"candidate body checksum mismatch: {row.get('id')}")
     publication_text = _publication_text(row, body)
+    if publication_cleaner is not None:
+        publication_text = publication_cleaner(publication_text, row.get("canonical_url"))
     if not _plain_text(publication_text):
         return None, "unusable_body"
     source_id = row.get("source_id")

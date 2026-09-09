@@ -61,7 +61,7 @@ applicability; they are not detected from the machine or required profile fields
 Presentation costs and candidate annotations are authored test inputs. The
 experiment allocates brief/standard/deep options but does not rewrite prose or
 produce a personalized EPUB yet. The live build command above is unchanged.
-See [the Phase 2A.1 policy, findings, and limitations](docs/PHASE_2A_1.md). The corrected real-source Phase 2B selection and development EPUB are documented in [the Step 5 publication report](docs/PHASE_2B_PUBLICATION.md).
+See [the Phase 2A.1 policy, findings, and limitations](docs/PHASE_2A_1.md). The corrected real-source Phase 2B selection and development EPUB are documented in [the Step 5 publication report](docs/PHASE_2B_PUBLICATION.md). The unchanged-method Sep 9 replay is documented in [the control-edition report](docs/PHASE_2B_CONTROL_2026-09-09.md).
 
 ## Test and validate
 

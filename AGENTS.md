@@ -21,10 +21,12 @@ Completed:
 - Phase 2B review-resolution checkpoint - publication suitability, date intervals, and frozen reviewed event mappings
 - Phase 2B Step 4 - selector-ready gate and frozen real-source editorial selection
 - Phase 2B policy calibration and exact frozen-fixture rerun
+- Phase 2B Step 5 development publication
+- Sep 9 Phase 2B historical control edition
 
 Current approved phase: **Phase 2B**
 
-Current review gate: **Phase 2B Step 5 is complete. The readable development EPUB is ready for physical Kobo review.**
+Current review gate: **The Sep 9 old-method control edition is complete. Stop before treatment-layer work, automation, or deployment.**
 
 The bounded publication-preparation correction removes six confirmed KALLXO syndication footers without changing source prose or policy. The corrected fixture has 17 selector-ready Stories. Selection is in `docs/PHASE_2B_SELECTION.md`; publication resolution and validation are in `docs/PHASE_2B_PUBLICATION.md`. Stop before automation or deployment and perform physical Kobo review next.
 
@@ -42,6 +44,7 @@ The bounded publication-preparation correction removes six confirmed KALLXO synd
 - [Phase 2B candidate preparation](docs/PHASE_2B_PREPARATION.md)
 - [Phase 2B editorial selection](docs/PHASE_2B_SELECTION.md)
 - [Phase 2B development publication](docs/PHASE_2B_PUBLICATION.md)
+- [Sep 9 Phase 2B control edition](docs/PHASE_2B_CONTROL_2026-09-09.md)
 
 ## Key commands
 
