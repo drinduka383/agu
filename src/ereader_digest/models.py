@@ -118,6 +118,7 @@ class Story:
     options: tuple[PresentationOption, ...]
     broader_consequences: tuple[str, ...] = ()
     utility_level: int = 0
+    utility_kinds: tuple[str, ...] = ()
     utility_topics: tuple[str, ...] = ()
     utility_locations: tuple[str, ...] = ()
     utility_tools: tuple[str, ...] = ()

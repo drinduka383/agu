@@ -1,4 +1,4 @@
-"""Phase 2A.1: admission, reader utility, and marginal editorial assembly."""
+"""Phase 2A.2: calibrated admission, utility, and marginal editorial assembly."""
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
@@ -27,6 +27,8 @@ CONSEQUENCES = {
 DEPTH_VALUE = {"brief": 6, "standard": 10, "deep": 12}
 MIN_MARGINAL = 50
 OVERRUN_MIN_MARGINAL = 100
+REFERENCE_BUDGET_SECONDS = 8 * 60
+UTILITY_KINDS = {"practical", "professional", "intellectual"}
 
 
 def validate_profile(profile: ReaderProfile) -> None:
@@ -126,13 +128,15 @@ def _validate_story(story: Story) -> None:
             or not isinstance(story.title, str) or not story.title.strip() or not story.source_items):
         raise ValueError("story requires an ID, title, and source items")
     for labels in (story.topics, story.locations, story.broader_consequences,
-                   story.utility_topics, story.utility_locations, story.utility_tools, story.context_for):
+                   story.utility_kinds, story.utility_topics, story.utility_locations, story.utility_tools, story.context_for):
         if not isinstance(labels, (tuple, list)) or any(
             not isinstance(label, str) or not label.strip() for label in labels
         ):
             raise ValueError("story annotations must be lists of non-empty labels")
     if set(story.broader_consequences) - CONSEQUENCES:
         raise ValueError("unknown broader-consequence annotation")
+    if set(story.utility_kinds) - UTILITY_KINDS:
+        raise ValueError("unknown utility-kind annotation")
     if story.id in story.context_for:
         raise ValueError("a story cannot provide context for itself")
     if story.scope not in {"local", "regional", "global"}:
@@ -210,9 +214,15 @@ def assess_story(story: Story, profile: ReaderProfile, now: datetime) -> Assessm
     topic_utility = max((min(interests.get(topic, 0), story.utility_level,
                              3 if TOPICS.get(topic, (None, topic, 1))[2] == 3 else 1)
                          for topic in _labels(story.utility_topics)), default=0)
+    location_utility = min(story.utility_level, _geography(story.utility_locations, profile))
+    if "practical" in _labels(story.utility_kinds) and story.utility_level >= 2:
+        location_utility = max(
+            location_utility,
+            min(story.utility_level, _geography(story.locations, profile)),
+        )
     utility = max(
         topic_utility,
-        min(story.utility_level, _geography(story.utility_locations, profile)),
+        location_utility,
         story.utility_level if _labels(story.utility_tools).intersection(_labels(profile.tools)) else 0,
     )
     age = now - story.published_at
@@ -225,7 +235,10 @@ def assess_story(story: Story, profile: ReaderProfile, now: datetime) -> Assessm
     )
     broader = bool(story.broader_consequences)
     important = story.public_importance >= 2 and (broader or geography >= 2)
-    relevant = (signals.topic_relevance >= 6 and utility >= 1) or utility >= 2
+    strong_specific_interest = (
+        signals.personal_interest == 3 and signals.specificity == 3 and story.utility_level >= 1
+    )
+    relevant = strong_specific_interest or (signals.topic_relevance >= 6 and utility >= 1) or utility >= 2
     contextual = bool(story.context_for) and story.utility_level >= 2
     priority = story.public_importance == 3 and (broader or (geography == 3 and utility >= 2))
     admission = "important" if important else "reader-relevant" if relevant else "context-only" if contextual else "rejected"
@@ -246,7 +259,11 @@ def assess_story(story: Story, profile: ReaderProfile, now: datetime) -> Assessm
     return Assessment(story, signals, priority, admission, exclusion)
 
 
-def marginal_actions(row: Assessment, chosen: dict[str, EditionItem]) -> tuple[Marginal, ...]:
+def marginal_actions(
+    row: Assessment,
+    chosen: dict[str, EditionItem],
+    target_seconds: int = REFERENCE_BUDGET_SECONDS,
+) -> tuple[Marginal, ...]:
     """Counterfactual additions/upgrades against the actual current edition."""
     previous = chosen.get(row.story.id)
     old_depth = DEPTH_VALUE[previous.presentation_depth] if previous else 0
@@ -265,17 +282,35 @@ def marginal_actions(row: Assessment, chosen: dict[str, EditionItem]) -> tuple[M
         extra = option.reading_seconds - old_seconds
         result.append(Marginal(
             row.story.id, option.depth, extra, gross,
-            gross // (1 + 2 * same_family) - gross,
+            gross // (1 + same_family) - gross,
             0 if previous else novelty,
             0 if previous or not contextual else 30 * row.story.utility_level,
-            extra * 2 // 5,
+            extra * 2 * REFERENCE_BUDGET_SECONDS**2 // (5 * max(REFERENCE_BUDGET_SECONDS, target_seconds)**2),
             row.public_interest_priority and previous is None,
         ))
     return tuple(result)
 
 
+def marginal_floor(target_seconds: int, used_seconds: int) -> int:
+    """Relax composition only while a larger edition has substantial room."""
+    remaining = max(0, target_seconds - used_seconds)
+    if target_seconds >= 20 * 60 and remaining >= 8 * 60:
+        return 30
+    if target_seconds >= 12 * 60 and remaining >= 4 * 60:
+        return 40
+    return MIN_MARGINAL
+
+
 def _marginal_order(action: Marginal) -> tuple:
     return (-action.priority, -action.value, action.extra_seconds, action.story_id, action.depth)
+
+
+def _reference_value(row: Assessment, chosen: dict[str, EditionItem], action: Marginal) -> int:
+    return next(
+        candidate.value
+        for candidate in marginal_actions(row, chosen, REFERENCE_BUDGET_SECONDS)
+        if candidate.depth == action.depth
+    )
 
 
 def rejection_reason(row: Assessment, result: EditorialResult) -> str:
@@ -284,15 +319,16 @@ def rejection_reason(row: Assessment, result: EditorialResult) -> str:
     chosen = {item.story.id: item for item in result.items}
     if row.admission == "context-only" and not set(row.story.context_for).intersection(chosen):
         return "context target was not selected; context alone cannot start an edition"
-    actions = marginal_actions(row, chosen)
+    actions = marginal_actions(row, chosen, result.profile.target_reading_minutes * 60)
     if row.story.id not in chosen and actions:
         actions = (min(actions, key=lambda action: action.extra_seconds),)
     if not actions:
         return "deepest supplied treatment already selected"
-    if max(action.value for action in actions) < MIN_MARGINAL:
-        return "insufficient marginal contribution after saturation and time cost; no padding"
+    floor = marginal_floor(result.profile.target_reading_minutes * 60, result.used_seconds)
+    if max(action.value for action in actions) < floor:
+        return "insufficient marginal contribution at the remaining-budget quality floor; no padding"
     if all(result.used_seconds + action.extra_seconds > result.ceiling_seconds
-           for action in actions if action.value >= MIN_MARGINAL):
+           for action in actions if action.value >= floor):
         return "remaining treatments exceed the target plus bounded tolerance"
     return "overrun would require a stronger marginal contribution"
 
@@ -300,9 +336,9 @@ def rejection_reason(row: Assessment, result: EditorialResult) -> str:
 def select_edition(
     candidates: tuple[Story, ...], profile: ReaderProfile, *, now: datetime
 ) -> EditorialResult:
-    """Expand a stable editorial agenda; budget affects fit, never story scoring.
+    """Expand a stable editorial agenda with a budget-responsive marginal floor.
 
-    No selected story is evicted. A shorter budget may skip an unaffordable action
+    Base scoring is budget-independent. No selected story is evicted. A shorter budget may skip an unaffordable action
     and take a smaller fallback, so cross-budget continuity is soft, not a subset law.
     """
     validate_profile(profile)
@@ -325,15 +361,16 @@ def select_edition(
         for row in ranking:
             if row.exclusion or (row.admission == "context-only" and not set(row.story.context_for).intersection(chosen)):
                 continue
-            actions = marginal_actions(row, chosen)
+            actions = marginal_actions(row, chosen, target)
             # A new story starts at its least-cost responsible supplied treatment;
             # depth increases then compete with adding another useful dimension.
             if row.story.id not in chosen and actions:
                 actions = (min(actions, key=lambda action: action.extra_seconds),)
             for action in actions:
-                if action.value < MIN_MARGINAL or used + action.extra_seconds > ceiling:
+                if action.value < marginal_floor(target, used) or used + action.extra_seconds > ceiling:
                     continue
-                if used + action.extra_seconds > target and action.value < OVERRUN_MIN_MARGINAL:
+                if (used + action.extra_seconds > target
+                        and _reference_value(row, chosen, action) < OVERRUN_MIN_MARGINAL):
                     continue
                 available.append(action)
         if not available:

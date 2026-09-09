@@ -47,7 +47,7 @@ reader TOML + annotated source-document fixtures
   source-count cap, or persistent reader history.
 - `Story`: stable event ID, title, original `Item` records, topic/location labels,
   scope, public importance, confidence, and costed `PresentationOption` values.
-  Broader-consequence labels and utility applicability (topics, places, tools)
+  Broader-consequence labels, utility kinds, and utility applicability (topics, places, tools)
   distinguish significance/usefulness from topic match. Optional `context_for`
   event IDs let context compete only after a related story earns space.
   Only explicit identical event IDs merge; conflicting annotations are rejected.
@@ -63,14 +63,17 @@ reader TOML + annotated source-document fixtures
   Markdown, independent of argparse/terminal state in the selector itself.
 
 Admission cannot be purchased with freshness or source affinity. A small topic
-table makes broad interest weaker than explicit narrower interest; utility needs
-separately declared applicability. Global scope alone does not establish public
+table makes broad interest weaker than explicit narrower interest; a level-3
+registered narrow interest can establish admission. Utility needs separately
+declared applicability, with a practical affected-location fallback for actionable
+local information. Global scope alone does not establish public
 priority. Greedy marginal assembly discounts repeated broad topic families and
-compares additions with depth upgrades. New stories enter at their least-cost
+compares additions with depth upgrades. Saturation remains soft; time cost and
+the quality floor relax only while larger editions retain substantial spare budget. New stories enter at their least-cost
 supplied responsible treatment. No evictions or fixed category quotas are used.
 The target allows underfill and a quality-gated 5% overrun capped at 60 seconds.
 This favors continuity, not a global numeric optimum or a universal subset rule.
-The policy and observed choices are in [PHASE_2A_1.md](PHASE_2A_1.md).
+The original policy is in [PHASE_2A_1.md](PHASE_2A_1.md); the bounded real-data calibration is in [PHASE_2A_2.md](PHASE_2A_2.md).
 
 Future source adapters can continue producing `Item`; an annotation/grouping
 stage can supply `Story` without changing extraction/storage. Before using this
@@ -88,7 +91,7 @@ plugin framework, additional dependency, or delivery coupling is required now.
 - `models.py`: source, publication, reader-profile, story, and edition-choice dataclasses.
 - `storage.py`: SQLite schema and transactions; source fetch state and item identity/fingerprint.
 - `select.py`: legacy live time window, source priority, stable tie-breaks, deduplication, and a safety limit.
-- `editorial.py` / `editorial_demo.py`: the separate Phase 2A.1 admission/composition experiment and debug/comparison runner.
+- `editorial.py` / `editorial_demo.py`: the separate Phase 2A.2 calibrated admission/composition experiment and debug/comparison runner.
 - `epub.py`: render and package a self-contained EPUB 3.3.
 - `pipeline.py`: callable application orchestration across ingestion, persistence, selection, and publication.
 - `cli.py`: parse arguments/configuration, configure logs, invoke the pipeline, and choose exit status.

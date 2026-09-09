@@ -334,7 +334,7 @@ Use the same candidate pool across synthetic/comparison profiles. Annotation mea
 
 ## Editorial policy freeze
 
-Freeze Phase 2A.1 scoring and admission behavior for the first real-source trial.
+Freeze Phase 2A.1 scoring and admission behavior for the first real-source trial. The first Step 4 run exposed bounded failures; the one-pass Phase 2A.2 calibration is documented in [`PHASE_2A_2.md`](PHASE_2A_2.md).
 
 Do not immediately tune weights because a real story looks surprising. Instead record:
 
@@ -348,7 +348,7 @@ Do not immediately tune weights because a real story looks surprising. Instead r
 - continuity failures;
 - budget pathologies.
 
-Only after reviewing those failures should Phase 2A.1 policy changes be considered.
+Only after reviewing those failures should Phase 2A.1 policy changes be considered. That review produced the single Phase 2A.2 calibration; the frozen source and annotation fixture remained unchanged.
 
 ## Acceptance criteria for Phase 2B
 
@@ -433,4 +433,4 @@ Approved intended Phase 2B sequence:
 
 Do not jump ahead merely because later steps seem easy.
 
-**Current stop:** Phase 2B Step 4 is complete. The unchanged Phase 2A.1 selector ran only after the exact 18-Story readiness gate, for all three canonical profiles at 8, 12, and 20 minutes. See [`PHASE_2B_SELECTION.md`](PHASE_2B_SELECTION.md) for the deterministic choices and failure analysis. Stop for review before Step 5 publication-document resolution; no personalized EPUB has been generated.
+**Current stop:** The bounded Phase 2A.2 calibration and exact frozen-fixture rerun are complete. The policy review gate passes, as documented in [`PHASE_2A_2.md`](PHASE_2A_2.md), and [`PHASE_2B_SELECTION.md`](PHASE_2B_SELECTION.md) contains the updated deterministic choices. Step 5 publication-document resolution is next, but it has not begun and no personalized EPUB has been generated.

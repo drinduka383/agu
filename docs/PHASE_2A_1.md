@@ -1,5 +1,7 @@
 # Phase 2A.1 — admission and marginal editorial composition
 
+This document records the original synthetic-fixture policy. Current calibrated behavior is documented in [Phase 2A.2](PHASE_2A_2.md).
+
 Recorded 2026-09-07. **Phase 2B has not started.** This refines the offline policy,
 not the real publication pipeline. The product remains a programmable personal
 morning edition: enough information for now, not an RSS inbox or generic news dump.

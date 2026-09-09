@@ -119,11 +119,11 @@ and the renderer still support full code. The rebuilt sample estimates 6 minutes
 from its new text. See the [Phase 1.6 report](docs/PHASE_1_6.md) and the historical
 [first Kobo findings](docs/PHASE_1_5.md). Phase 2B has a frozen,
 replay-verified [real morning snapshot](docs/PHASE_2B_SNAPSHOT.md) and a
-[reviewed 48-Story candidate set](docs/PHASE_2B_PREPARATION.md). The exact
-18-Story readiness gate and unchanged selector now have a
-[deterministic 8/12/20-minute report](docs/PHASE_2B_SELECTION.md). It records
-substantial underfill and weak comparison-profile differentiation; publication
-resolution and EPUB generation remain behind the next review gate.
+[reviewed 48-Story candidate set](docs/PHASE_2B_PREPARATION.md). One bounded
+[Phase 2A.2 policy calibration](docs/PHASE_2A_2.md) used the same exact 18-Story
+ready pool, profiles, costs, and budgets. The updated
+[deterministic 8/12/20-minute report](docs/PHASE_2B_SELECTION.md) passes the
+policy-review gate. Publication resolution and EPUB generation have not begun.
 
 Review bundles are named `review/phase-<PHASE>-review.zip`; the developer commands
 above replace the former phase-specific packaging command.

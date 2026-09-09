@@ -124,11 +124,12 @@ def render_report(selection: SelectionResult) -> str:
         value.story.id: value for value in preparation.stories if value.story.id in selection.ready_story_ids
     }
     lines = [
-        "# Phase 2B Step 4 - frozen real-source editorial selection",
+        "# Phase 2B calibrated frozen real-source editorial selection",
         "",
-        "Recorded from the frozen Step 2 snapshot after the Step 3 review gate. "
-        "Only reviewed selector-ready Stories enter the unchanged Phase 2A.1 selector. "
-        "No publication text is rewritten, no policy weight is tuned, and no EPUB is generated here.",
+        "Recorded from the exact frozen Step 2 snapshot after one bounded Phase 2A.2 "
+        "policy calibration. Only the same 18 reviewed selector-ready Stories enter selection. "
+        "Profiles, annotations, event mappings, publication text, and reading costs are unchanged; "
+        "no EPUB is generated here.",
         "",
         "## Frozen input gate",
         "",
@@ -231,10 +232,10 @@ def render_report(selection: SelectionResult) -> str:
         "Cross-profile identical selections: " + ("; ".join(identical) if identical else "none") + ".",
         "",
         "This report exposes underfill, admission rejection, budget-fit rejection, profile "
-        "differentiation, and cross-budget continuity. False-positive and false-negative "
-        "judgments require human editorial review; this run does not convert an outcome into new policy.",
+        "differentiation, and cross-budget continuity for the calibrated policy. Human review and "
+        "the gate classification are recorded in `PHASE_2A_2.md`.",
         "",
-        "**Stop:** Step 4 is complete. Publication-document resolution and EPUB generation belong to later approved steps.",
+        "**Stop:** Calibration and rerun are complete. Do not begin publication-document resolution or EPUB generation in this run.",
         "",
     ]
     return "\n".join(lines)
@@ -250,7 +251,7 @@ def write_report(selection: SelectionResult, output: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run Phase 2B selection after the frozen 18-Story readiness gate"
+        description="Run calibrated Phase 2B selection after the frozen 18-Story readiness gate"
     )
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--annotations", type=Path, default=Path("config/phase-2b-annotations.toml"))

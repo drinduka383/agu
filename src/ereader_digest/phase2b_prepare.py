@@ -423,6 +423,7 @@ def _prepare_story(
         options=(PresentationOption("standard", representative.reading_seconds),),
         broader_consequences=tuple(annotation["broader_consequences"]),
         utility_level=annotation["utility_level"],
+        utility_kinds=tuple(annotation["utility_kinds"]),
         utility_topics=tuple(annotation["utility_topics"]),
         utility_locations=tuple(annotation["utility_locations"]),
         utility_tools=tuple(annotation["utility_tools"]),
