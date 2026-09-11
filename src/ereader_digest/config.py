@@ -6,32 +6,77 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .models import Config, FeedConfig, PublicationConfig, ReaderProfile
+from .models import (Config, FeedConfig, LocalInformationPreferences,
+                     PublicationConfig, ReaderProfile)
+from .profile import compile_reader_profile
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 def load_reader_profile(path: str | Path) -> ReaderProfile:
-    from .editorial import validate_profile
-
+    """Load an agu-owned profile or its compact historical form."""
     with Path(path).open("rb") as file:
         data = tomllib.load(file)
+    modern_fields = {
+        "city", "country_region", "languages", "reading_time", "broad_interests",
+        "specific_interests", "exclusions", "world_news_appetite", "local_information",
+    }
+    if set(data) & modern_fields:
+        allowed = modern_fields | {"preferred_sources", "nearby_regions", "tools"}
+        if set(data) - allowed:
+            raise ValueError("unknown reader profile field")
+        reading = _table(data, "reading_time")
+        local = _table(data, "local_information", default={})
+        target_minutes = _integer(reading, "target_minutes", 12, minimum=1)
+        return compile_reader_profile(
+            city=data.get("city"),
+            country_region=_text(data, "country_region"),
+            languages=tuple(_text_list(data, "languages", required=True)),
+            minimum_reading_minutes=_integer(
+                reading, "minimum_minutes", target_minutes, minimum=1,
+            ),
+            target_reading_minutes=target_minutes,
+            maximum_reading_minutes=_integer(
+                reading, "maximum_minutes", target_minutes, minimum=1,
+            ),
+            broad_interests=_weight_table(data, "broad_interests"),
+            specific_interests=_weight_table(data, "specific_interests"),
+            exclusions=tuple(_text_list(data, "exclusions")),
+            world_news_appetite=_integer(data, "world_news_appetite", 0, minimum=0, maximum=3),
+            local_information=LocalInformationPreferences(
+                appetite=_integer(local, "appetite", 0, minimum=0, maximum=3),
+                policy=_text(local, "policy", "none"),
+                useful_categories=tuple(_text_list(local, "useful_categories")),
+            ),
+            preferred_sources=tuple(_text_list(data, "preferred_sources")),
+            nearby_regions=tuple(_text_list(data, "nearby_regions")),
+            tools=tuple(_text_list(data, "tools")),
+        )
+
     allowed = {"target_reading_minutes", "location", "interests", "preferred_sources", "nearby_regions", "tools"}
     if set(data) - allowed:
         raise ValueError("unknown reader profile field")
-    profile = ReaderProfile(
-        target_reading_minutes=_integer(data, "target_reading_minutes", 12, minimum=1),
-        location=_text(data, "location"),
-        interests=data.get("interests", {}),
-        preferred_sources=data.get("preferred_sources", []),
-        nearby_regions=data.get("nearby_regions", []),
-        tools=data.get("tools", []),
-    )
-    validate_profile(profile)
-    return ReaderProfile(
-        profile.target_reading_minutes, profile.location, profile.interests,
-        tuple(profile.preferred_sources), tuple(profile.nearby_regions),
-        tuple(profile.tools),
+    target = _integer(data, "target_reading_minutes", 12, minimum=1)
+    try:
+        interests = _weight_table(data, "interests", minimum=1)
+    except ValueError as error:
+        raise ValueError("interests must map topic names to importance 1, 2, or 3") from error
+    world = interests.pop("world", 0)
+    return compile_reader_profile(
+        city=None,
+        country_region=_text(data, "location"),
+        languages=("en",),
+        minimum_reading_minutes=target,
+        target_reading_minutes=target,
+        maximum_reading_minutes=target,
+        broad_interests={},
+        specific_interests=interests,
+        exclusions=(),
+        world_news_appetite=world,
+        local_information=LocalInformationPreferences(),
+        preferred_sources=tuple(_text_list(data, "preferred_sources")),
+        nearby_regions=tuple(_text_list(data, "nearby_regions")),
+        tools=tuple(_text_list(data, "tools")),
     )
 
 
@@ -136,3 +181,26 @@ def _path(base: Path, value: object) -> Path:
         raise ValueError("configured paths must be non-empty text")
     path = Path(value).expanduser()
     return (base / path).resolve() if not path.is_absolute() else path.resolve()
+
+
+def _table(values: dict, key: str, default: dict | None = None) -> dict:
+    value = values.get(key, default)
+    if not isinstance(value, dict):
+        raise ValueError(f"{key} must be a table")
+    return value
+
+
+def _weight_table(values: dict, key: str, *, minimum: int = 0) -> dict[str, int]:
+    table = values.get(key, {})
+    if not isinstance(table, dict):
+        raise ValueError(f"{key} must be a table")
+    return {topic: _integer(table, topic, 0, minimum=minimum, maximum=3) for topic in table}
+
+
+def _text_list(values: dict, key: str, *, required: bool = False) -> list[str]:
+    result = values.get(key, [])
+    if not isinstance(result, list) or any(not isinstance(value, str) or not value.strip() for value in result):
+        raise ValueError(f"{key} must be a list of non-empty text")
+    if required and not result:
+        raise ValueError(f"{key} must not be empty")
+    return [value.strip() for value in result]

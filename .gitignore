@@ -31,6 +31,8 @@ secrets.*
 !/config/editorial-example.toml
 !/config/editorial-developer.toml
 !/config/editorial-regional.toml
+!/config/alpha-prishtina.toml
+!/config/alpha-mostar.toml
 !/config/phase-2b-sources.toml
 !/config/phase-2b-annotations.toml
 !/config/phase-2b-events.toml

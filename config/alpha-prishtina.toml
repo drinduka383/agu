@@ -1,0 +1,44 @@
+city = "Prishtina"
+country_region = "Kosovo"
+languages = ["en", "sq", "zh"]
+exclusions = ["influencers", "crime", "drama"]
+world_news_appetite = 2
+nearby_regions = ["Kosovo", "Balkans"]
+
+[reading_time]
+minimum_minutes = 10
+target_minutes = 11
+maximum_minutes = 12
+
+[broad_interests]
+local_community = 0
+national_affairs = 1
+world_affairs = 2
+politics_government = 1
+business_economy = 3
+technology = 3
+science = 3
+health_medicine = 2
+environment_climate = 2
+sports = 0
+culture_arts = 1
+education = 1
+travel = 1
+
+[specific_interests]
+computer_architecture = 3
+risc_v = 3
+fpga = 3
+nvidia = 3
+arm = 3
+apple_silicon = 3
+intel = 3
+semiconductors = 3
+computer_engineering = 3
+artificial_intelligence = 3
+"3d_technology" = 3
+
+[local_information]
+appetite = 0
+policy = "exception_only"
+useful_categories = ["opportunities"]

@@ -5,12 +5,14 @@ import re
 import textwrap
 import zipfile
 from collections import OrderedDict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from .models import Edition, Item, PublicationConfig
+
+_PUBLICATION_TITLE = "agu"
 
 _CSS = """
 body { font-family: serif; line-height: 1.45; margin: 5%; }
@@ -18,6 +20,8 @@ h1, h2 { font-family: sans-serif; line-height: 1.2; }
 h1 { margin-top: 0; }
 article { margin: 0 0 2em; }
 .meta { font-size: 0.85em; font-style: italic; }
+.issue-date { font-style: italic; }
+.section-label { font-weight: 700; }
 .source-link, .code-note { font-size: 0.9em; }
 figure { margin: 1em 0; }
 figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
@@ -43,7 +47,7 @@ def build_epub(
         "META-INF/container.xml": _container().encode(),
         "EPUB/style.css": _CSS.encode(),
         "EPUB/title.xhtml": _title_page(publication, edition).encode(),
-        "EPUB/nav.xhtml": _navigation(publication, sections).encode(),
+        "EPUB/nav.xhtml": _navigation(publication, edition, sections).encode(),
     }
     section_files: list[str] = []
     for index, (source, source_items) in enumerate(sections.items(), start=1):
@@ -81,7 +85,8 @@ def default_output_path(publication: PublicationConfig, generated_at: datetime) 
 def _sections(items: tuple[Item, ...]) -> OrderedDict[str, tuple[Item, ...]]:
     values: OrderedDict[str, list[Item]] = OrderedDict()
     for item in items:
-        values.setdefault(item.source_name, []).append(item)
+        label = item.section.strip() if item.section and item.section.strip() else item.source_name
+        values.setdefault(label, []).append(item)
     return OrderedDict((key, tuple(value)) for key, value in values.items())
 
 
@@ -98,15 +103,16 @@ def _container() -> str:
 def _title_page(publication: PublicationConfig, edition: Edition) -> str:
     return _xhtml(
         publication.language,
-        publication.title,
-        f"<main><h1>{html.escape(publication.title)}</h1>"
-        f"<p class=\"meta\">Issue date: {edition.publication_date}<br/>"
+        _PUBLICATION_TITLE,
+        f"<main><h1>{_PUBLICATION_TITLE}</h1>"
+        f"<p class=\"meta\">Issue date: {_display_date(edition.publication_date)}<br/>"
         f"Estimated reading time: {edition.estimated_reading_minutes} min</p></main>",
     )
 
 
 def _navigation(
     publication: PublicationConfig,
+    edition: Edition,
     sections: OrderedDict[str, tuple[Item, ...]],
 ) -> str:
     entries: list[str] = []
@@ -118,11 +124,12 @@ def _navigation(
             for item in items
         )
         entries.append(
-            f'<li><a href="{target}">{html.escape(source)}</a><ol>{articles}</ol></li>'
+            f'<li><a class="section-label" href="{target}">{html.escape(source)}</a><ol>{articles}</ol></li>'
         )
     if not entries:
         entries.append("<li><span>No articles were published in this issue.</span></li>")
     body = (
+        f'<p class="issue-date">{_display_date(edition.publication_date)}</p>'
         f"<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>"
         f"<ol>{''.join(entries)}</ol></nav>"
     )
@@ -135,7 +142,7 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
         metadata = [
             value
             for value in (
-                item.author,
+                item.source_name,
                 _display_datetime(item.published_at),
                 f"~{item.estimated_reading_minutes} min",
             )
@@ -159,7 +166,7 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
             f'<article id="{_article_id(item)}"><h2>{html.escape(item.title)}</h2>'
             f"{meta}{figure}{item.body_xhtml}{source_link}</article>"
         )
-    return _xhtml(language, source, f"<main><h1>{html.escape(source)}</h1>{''.join(articles)}</main>")
+    return _xhtml(language, source, f'<main><h1 class="section-label">{html.escape(source)}</h1>{"".join(articles)}</main>')
 
 
 def _package(
@@ -190,7 +197,7 @@ def _package(
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="{html.escape(publication.language, quote=True)}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="pub-id">{issue_id}</dc:identifier>
-    <dc:title>{html.escape(publication.title)}</dc:title>
+    <dc:title>{_PUBLICATION_TITLE}</dc:title>
     <dc:language>{html.escape(publication.language)}</dc:language>
     <dc:date>{issue_date}</dc:date>
     <meta property="dcterms:modified">{modified}</meta>
@@ -222,7 +229,15 @@ def _slug(value: str) -> str:
 
 
 def _display_datetime(value: datetime | None) -> str | None:
-    return value.strftime("%Y-%m-%d %H:%M UTC") if value else None
+    return _display_date(value.date()) if value else None
+
+
+def _display_date(value: date) -> str:
+    months = (
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
+    return f"{value.day} {months[value.month - 1]} {value.year}"
 
 
 def _zip_timestamp(value: datetime) -> tuple[int, int, int, int, int, int]:

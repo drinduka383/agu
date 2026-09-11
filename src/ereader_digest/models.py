@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 from datetime import date, datetime
 from pathlib import Path
@@ -69,6 +69,7 @@ class Item:
     has_full_feed_content: bool = False
     estimated_reading_minutes: int = 1
     image: ArticleImage | None = None
+    section: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,14 +86,36 @@ class Edition:
         return sum(item.estimated_reading_minutes for item in self.items)
 
 
+LocalNewsPolicy = Literal["ordinary", "utility_only", "exception_only", "none"]
+
+
+@dataclass(frozen=True, slots=True)
+class LocalInformationPreferences:
+    appetite: int = 0
+    policy: LocalNewsPolicy = "none"
+    useful_categories: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True, slots=True)
 class ReaderProfile:
+    """Agu-owned editorial profile. Delivery configuration belongs elsewhere."""
+
     target_reading_minutes: int
     location: str
     interests: dict[str, int]
     preferred_sources: tuple[str, ...] = ()
     nearby_regions: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
+    city: str | None = None
+    country_region: str | None = None
+    languages: tuple[str, ...] = ()
+    minimum_reading_minutes: int | None = None
+    maximum_reading_minutes: int | None = None
+    broad_interests: dict[str, int] = field(default_factory=dict)
+    specific_interests: dict[str, int] = field(default_factory=dict)
+    exclusions: tuple[str, ...] = ()
+    world_news_appetite: int = 0
+    local_information: LocalInformationPreferences = LocalInformationPreferences()
 
 
 @dataclass(frozen=True, slots=True)

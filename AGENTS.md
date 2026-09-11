@@ -23,12 +23,13 @@ Completed:
 - Phase 2B policy calibration and exact frozen-fixture rerun
 - Phase 2B Step 5 development publication
 - Sep 9 Phase 2B historical control edition
+- deterministic private-alpha ReaderProfile and canonical renderer foundation
 
-Current approved phase: **Phase 2B**
+Current approved phase: **bounded private alpha**
 
-Current review gate: **The Sep 9 old-method control edition is complete. Stop before treatment-layer work, automation, or deployment.**
+Current review gate: **The deterministic ReaderProfile and canonical renderer foundation is complete. Stop before DiscoveryPlan implementation.**
 
-The bounded publication-preparation correction removes six confirmed KALLXO syndication footers without changing source prose or policy. The corrected fixture has 17 selector-ready Stories. Selection is in `docs/PHASE_2B_SELECTION.md`; publication resolution and validation are in `docs/PHASE_2B_PUBLICATION.md`. Stop before automation or deployment and perform physical Kobo review next.
+The frozen Sep 8 development edition and Sep 9 historical control remain experimental controls. The next intended boundary is `ReaderProfile` → deterministic `DiscoveryPlan`; search, treatment, onboarding UI, delivery, and deployment remain out of scope.
 
 ## Canonical docs
 
