@@ -14,6 +14,7 @@ class FeedConfig:
     url: str
     priority: int = 0
     extract_linked_pages: bool = False
+    trusted_image_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

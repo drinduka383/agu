@@ -68,7 +68,9 @@ async def _extract_one(
             item,
             body_xhtml=body_xhtml,
             estimated_reading_minutes=estimate_reading_minutes(body_xhtml),
-            image=select_image(body, item.canonical_url, feed.url),
+            image=item.image or select_image(
+                body, item.canonical_url, feed.url, feed.trusted_image_hosts,
+            ),
         ), 0
     except (httpx.HTTPError, ValueError, OSError) as error:
         logger.warning(

@@ -89,8 +89,12 @@ def test_full_feed_content_retains_publication_structure(tmp_path: Path, monkeyp
                f'<channel><title>Fixtures</title>{entries}</channel></rss>').encode()
     requests = []
     def response(request):
-        requests.append(str(request.url))
-        return httpx.Response(200, content=payload)
+        url = str(request.url)
+        requests.append(url)
+        if url == "https://fixture.test/feed":
+            return httpx.Response(200, content=payload, headers={"content-type": "application/rss+xml"})
+        assert url in {"https://example.test/engine.jpg", "https://example.test/cardputer.jpeg"}
+        return httpx.Response(404)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(response), **kwargs))
     config = Config(
@@ -100,12 +104,17 @@ def test_full_feed_content_retains_publication_structure(tmp_path: Path, monkeyp
     )
     result = run(config, now=NOW)
     assert result.selected_count == 3 and result.article_failures == result.feed_failures == 0
-    assert requests == ["https://fixture.test/feed"]
+    assert requests == [
+        "https://fixture.test/feed",
+        "https://example.test/engine.jpg",
+        "https://example.test/cardputer.jpeg",
+    ]
     with ZipFile(result.output_path) as archive:
         body = archive.read("EPUB/section-001-fixtures.xhtml").decode()
         root = ET.fromstring(body)
         ns = {"h": "http://www.w3.org/1999/xhtml"}
         assert not root.findall(".//h:pre", ns)
+        assert not root.findall(".//h:figure", ns)
         assert "This article includes a code example in the original source." in body
         assert len(root.findall(".//h:ul/h:li", ns)) == 5
         for residue in ("figcaption", "Last Updated", "-end-", "subscribe", "pre-production"):

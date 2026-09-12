@@ -11,6 +11,10 @@ from .models import (Config, FeedConfig, LocalInformationPreferences,
 from .profile import compile_reader_profile
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_HOST_RE = re.compile(
+    r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+)
 
 
 def load_reader_profile(path: str | Path) -> ReaderProfile:
@@ -136,12 +140,23 @@ def _feed(value: object) -> FeedConfig:
     extract = value.get("extract_linked_pages", False)
     if not isinstance(extract, bool):
         raise ValueError(f"feed {feed_id!r} extract_linked_pages must be a boolean")
+    trusted_hosts = value.get("trusted_image_hosts", [])
+    if not isinstance(trusted_hosts, list):
+        raise ValueError(f"feed {feed_id!r} trusted_image_hosts must be a list")
+    normalized_hosts: list[str] = []
+    for host in trusted_hosts:
+        normalized = host.strip().casefold().rstrip(".") if isinstance(host, str) else ""
+        if not _HOST_RE.fullmatch(normalized):
+            raise ValueError(f"feed {feed_id!r} has invalid trusted image host: {host!r}")
+        if normalized not in normalized_hosts:
+            normalized_hosts.append(normalized)
     return FeedConfig(
         id=feed_id,
         name=_text(value, "name"),
         url=url,
         priority=_integer(value, "priority", 0),
         extract_linked_pages=extract,
+        trusted_image_hosts=tuple(normalized_hosts),
     )
 
 

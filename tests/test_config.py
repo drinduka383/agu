@@ -14,6 +14,23 @@ def test_example_config_has_three_safe_feeds() -> None:
     assert not any(feed.extract_linked_pages for feed in config.feeds)
 
 
+def test_feed_trusted_image_hosts_are_normalized_and_source_scoped(tmp_path: Path) -> None:
+    path = tmp_path / "trusted.toml"
+    path.write_text(
+        '''
+[publication]
+title = "Test"
+[[feeds]]
+id = "source"
+name = "Source"
+url = "https://example.test/feed"
+trusted_image_hosts = ["Images.CtfAssets.net", "images.ctfassets.net."]
+'''
+    )
+    config = load_config(path)
+    assert config.feeds[0].trusted_image_hosts == ("images.ctfassets.net",)
+
+
 def test_duplicate_feed_ids_are_rejected(tmp_path: Path) -> None:
     path = tmp_path / "bad.toml"
     path.write_text(
