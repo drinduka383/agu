@@ -27,9 +27,11 @@ Completed:
 
 Current approved phase: **bounded private alpha**
 
-Current review gate: **The deterministic ReaderProfile and canonical renderer foundation is complete. Stop before DiscoveryPlan implementation.**
+Current authorization: **Implement the first coherent bounded discovery/editorial vertical slice**, per the explicit 2026-09-12 user assignment and [Product thesis](docs/PRODUCT_THESIS.md). This supersedes the prior stop-before-DiscoveryPlan gate.
 
-The frozen Sep 8 development edition and Sep 9 historical control remain experimental controls. The next intended boundary is `ReaderProfile` → deterministic `DiscoveryPlan`; search, treatment, onboarding UI, delivery, and deployment remain out of scope.
+Preserve canonical ReaderProfile and Edition/EPUB and the frozen Sep 8/Sep 9 controls. Credential-free heterogeneous discovery, replayable snapshots, deterministic treatment, continuity, diagnostics and optional bounded images are authorized. Delivery, deployment, accounts, onboarding UI and ML remain outside scope.
+
+**Current product source of truth:** [Product thesis](docs/PRODUCT_THESIS.md). Historical Phase 2B documents and fixtures remain frozen experimental controls, not current discovery doctrine.
 
 ## Canonical docs
 
