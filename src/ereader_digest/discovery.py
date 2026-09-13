@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -23,13 +23,15 @@ from .models import ReaderProfile
 
 @dataclass(frozen=True)
 class Budgets:
-    queries: int = 16
+    queries: int = 24
     per_query: int = 20
     candidates: int = 240
     response_bytes: int = 2_000_000
     request_seconds: int = 15
     total_seconds: int = 180
     concurrency: int = 3
+    per_topic_provider: int = 8
+    per_topic: int = 24
 
 
 @dataclass(frozen=True)
@@ -67,47 +69,225 @@ class Signal:
     local: bool = False
     image_url: str | None = None
     date_precision: str = "second"
+    event_date: str | None = None
+    enriched: bool = False
 
 
 # Topic vocabulary is explicit and inspectable, not inferred demographic data.
 TERMS = {
-    "computer_architecture": ("computer architecture", "processor", "cache", "memory architecture"),
+    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy"),
     "risc_v": ("risc-v", "risc v"), "fpga": ("fpga", "field programmable"),
-    "memory_systems": ("memory", "dram", "hbm", "cache"),
-    "computer_engineering": ("hardware", "processor", "circuit"),
-    "semiconductors": ("semiconductor", "chip", "transistor"),
-    "biorobotics": ("biorobotic", "bio-inspired robot", "soft robot"),
-    "prosthetics": ("prosthe", "neuroprosthe", "bionic", "amputee"),
-    "biomechanics": ("biomechanic", "locomotion", "exoskeleton"),
-    "engineering": ("engineering", "mechanism", "robot"),
-    "design": ("design", "fabrication"),
-    "philosophy": ("philosophy", "philosophical", "ethics", "consciousness"),
-    "psychology": ("psychology", "cognitive", "perception", "mind"),
-    "mysticism": ("mysticism", "consciousness"),
-    "mindfulness": ("mindfulness", "meditation"),
+    "memory_systems": ("memory system", "dram", "hbm", "cache", "memory hierarchy"),
+    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "embedded", "accelerator", "system-on-chip"),
+    "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "foundry"),
+    "nvidia": ("nvidia", "nvlink", "cuda"),
+    "arm": ("arm architecture", "arm cpu", "cortex", "neoverse"),
+    "intel": ("intel", "x86", "foundry", "xeon"),
+    "apple_silicon": ("apple silicon", "m-series", "neural engine"),
+    "3d_technology": ("3d technology", "3d printing", "additive manufacturing"),
+    "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "biomimetic robot", "soft robotics"),
+    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "amputee", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "assistive device"),
+    "biomechanics": ("biomechanic", "locomotion", "gait", "musculoskeletal", "exoskeleton"),
+    "engineering": ("mechanical engineering", "engineering design", "mechanism", "robotics"),
+    "design": ("design", "fabrication", "manufactur", "prototype"),
+    "culture_arts": ("culture", "cultural", "arts", "visual art", "fine art", "literature", "book", "books", "poetry", "poem", "music", "film", "theater", "theatre", "exhibition", "museum"),
+    "education": ("education", "educational", "teaching", "learning", "school", "university", "curriculum", "pedagogy"),
+    "biomedical": ("biomedical", "biomedicine", "medical device", "health technology", "medical engineering", "clinical research"),
+    "bioinformatics": ("bioinformatics", "computational biology", "genomics", "genome", "proteomics", "sequence analysis"),
+    "open_source": ("open source", "opensource", "linux", "free software", "public repository", "github"),
+    "philosophy": ("philosophy", "philosophical", "ontology", "epistemology", "metaphysics", "phenomenology", "ethics"),
+    "psychology": ("psychology", "psychological", "cognitive", "perception", "behavior", "mental"),
+    "mysticism": ("mysticism", "mystical", "spirituality", "spiritual", "contemplative", "meditation", "esoteric", "gnostic", "transcendence"),
+    "mindfulness": ("mindfulness", "meditation", "contemplative"),
     "science": ("research", "experiment", "scientific"),
-    "artificial_intelligence": ("artificial intelligence", "machine learning"),
+    "artificial_intelligence": ("artificial intelligence", "machine learning", "neural network", "deep learning"),
 }
 
+GENERIC_TOPICS = frozenset({"science", "technology"})
+BRANDED_TOPICS = frozenset({"nvidia", "arm", "intel", "apple_silicon"})
+BRAND_CONTEXT = {
+    "nvidia": ("nvlink", "cuda", "xpu", "gpu accelerator", "tensor", "hbm", "rack-scale", "data center", "inference"),
+    "arm": ("arm architecture", "arm cpu", "cortex", "neoverse", "instruction set", "processor", "chip", "silicon"),
+    "intel": ("x86", "processor", "cpu", "gpu", "chip", "silicon", "semiconductor", "foundry", "accelerator"),
+    "apple_silicon": ("apple silicon", "m-series", "neural engine", "processor", "gpu", "chip", "architecture"),
+}
+CONSUMER_LURE_TERMS = ("gaming", "video game", "gamescom", "geforce now", "game launch", "gamers", "play games")
+HARDWARE_EVIDENCE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "chip", "silicon", "microarchitecture", "instruction set", "processor", "cpu")
+SPECIALIST_HARDWARE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "microarchitecture", "instruction set")
+BIOMECHANICS_CONTEXT = ("biomechanic", "gait", "locomotion", "kinematic", "kinetic", "force", "motion", "movement", "walking", "running", "swimming", "joint angle", "plantar pressure")
+PSYCHOLOGY_CLINICAL_LURES = ("clinical", "forensic", "sleep apnea", "prevalence", "patient", "disease", "driving", "assessment")
+PSYCHOLOGY_CONCEPT_TERMS = ("psychology", "psychological", "cognitive", "behavior", "perception", "emotion", "memory", "attention", "identity", "social")
+COMPANY_EXPLAINER_LURES = ("explained", "what the company does", "why it matters", "company history", "company overview")
+DESIGN_CONTEXT = ("fabrication", "manufactur", "prototype", "3d print", "mechanical", "structural", "robot", "robotics", "material", "topological", "adhesive", "actuat")
+PHILOSOPHY_CONCEPTS = ("philosophy", "philosophical", "metaphysics", "epistemology", "phenomenology", "ethics", "meaning", "existence", "consciousness", "mind", "value", "normative", "moral", "argument")
+TECHNICAL_ONTOLOGY_LURES = ("domain ontology", "biomedical ontology", "ontology normalization", "retrieval", "data catalog", "magnetic materials")
+SEMICONDUCTOR_CONTEXT = ("chip architecture", "processor", "cpu", "gpu", "accelerator", "integrated circuit", "microelectronics", "fabrication", "foundry", "process node", "lithography", "wafer", "packaging", "memory device")
+EDUCATION_CONTEXT = ("engineering education", "science education", "technology education", "computer science education", "robotics education", "medical education", "biomedical education", "design education", "stem education", "engineering student", "science student", "technical curriculum")
+MINDFULNESS_CONTEXT = ("mindfulness practice", "mindfulness intervention", "mindfulness training", "meditation practice", "meditation intervention", "meditation training", "present-moment awareness", "contemplative practice")
+MINDFULNESS_LURES = ("mediating role", "mediator", "work engagement", "job crafting", "employee engagement")
+PHILOSOPHY_HOUSEKEEPING = ("placement & aos", "mini-heap", "weekly update", "open thread", "job market", "appointments", "site update", "resources update")
+BIOMEDICAL_CONTEXT = ("medical device", "diagnostic", "biosensor", "prosthetic", "implant", "clinical trial", "patient-specific", "biomedical engineering", "medical engineering")
+AUTOMOTIVE_LURES = ("car", "vehicle", "automotive", "prototype drive", "suv", "sedan")
+RELEASE_SUBSTANCE = {
+    "computer_architecture": ("compiler", "backend", "instruction", "optimization", "kernel", "scheduler", "microarchitecture"),
+    "risc_v": ("risc-v", "instruction set", "isa", "cpu", "core", "privileged"),
+    "fpga": ("fpga", "synthesis", "verilog", "vhdl", "lut", "place and route"),
+    "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "process node", "fabrication"),
+    "computer_engineering": ("processor", "cpu", "gpu", "accelerator", "embedded", "hardware", "architecture"),
+    "memory_systems": ("dram", "hbm", "cache", "memory hierarchy", "processing in memory"),
+    "biorobotics": ("robot", "robotics", "simulation", "locomotion", "actuator"),
+    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "bionic limb", "neuroprosthetic", "myoelectric", "prosthetic socket"),
+    "open_source": ("open source", "opensource", "linux", "release", "repository"),
+    "artificial_intelligence": ("artificial intelligence", "machine learning", "neural network", "model", "inference"),
+    "bioinformatics": ("bioinformatics", "genomics", "genome", "proteomics", "sequence"),
+}
+
+
+ORTHOPEDIC_IMPLANT_LURES = ("prosthetic joint", "joint replacement", "knee arthroplasty", "hip replacement", "tibial", "bone defect", "orthopedic reconstruction", "orthopaedic reconstruction", "implant")
+ACADEMIC_METHOD_TERMS = ("study", "research", "method", "methodology", "sample", "participant", "data", "analysis", "result", "finding", "survey", "interview", "experiment", "trial", "review", "meta-analysis", "validation", "model")
+ACADEMIC_FRINGE_MARKERS = ("multiverse", "universal invariant", "meaning-first", "primordial", "dna-preinstalled", "resistance-anchored realism", "archetypal entropy", "energetic neglect", "permanent integration", "cosmological framework")
+
+def has_term(text: str, vocabulary: tuple[str, ...]) -> bool:
+    folded = text.casefold()
+    return any(re.search(r"(?<!\w)" + re.escape(term.casefold()) + r"(?!\w)", folded)
+               for term in vocabulary)
+
 ACADEMIC = {
-    "biorobotics": 'all:"soft robotics" OR all:biorobotics',
-    "prosthetics": 'all:prosthetic OR all:neuroprosthetic',
-    "biomechanics": 'all:biomechanics OR all:exoskeleton',
+    "biorobotics": 'all:"soft robotics" OR all:biorobotics OR all:"bio-inspired robot"',
+    "prosthetics": 'all:"prosthetic hand" OR all:"prosthetic limb" OR all:neuroprosthetic OR all:"bionic limb"',
+    "biomechanics": 'all:biomechanics OR all:exoskeleton OR all:locomotion',
     "engineering": 'cat:cs.RO',
-    "design": 'all:"bio-inspired"',
+    "design": 'all:"bio-inspired" OR all:robotics OR all:design',
+    "education": 'all:education OR all:pedagogy OR all:learning',
+    "biomedical": 'all:biomedical OR all:"medical device" OR all:"health technology"',
+    "bioinformatics": 'all:bioinformatics OR all:"computational biology" OR all:genomics',
+    "open_source": 'all:"open source" OR all:opensource OR all:linux',
+    "artificial_intelligence": 'all:"artificial intelligence" OR all:"machine learning" OR all:"neural network"',
     "computer_architecture": 'cat:cs.AR',
     "risc_v": 'all:"RISC-V"', "fpga": 'all:FPGA',
     "memory_systems": 'all:"memory architecture" OR all:"processing in memory"',
-    "semiconductors": 'all:semiconductor',
+    "semiconductors": 'all:semiconductor OR all:chip',
     "computer_engineering": 'cat:cs.AR',
-    "philosophy": 'all:consciousness OR all:philosophy',
-    "psychology": 'cat:q-bio.NC', "mysticism": 'all:consciousness',
-    "mindfulness": 'all:meditation',
+    "philosophy": 'all:philosophy OR all:ontology OR all:epistemology OR all:metaphysics',
+    "psychology": 'all:psychology OR all:cognitive OR cat:q-bio.NC',
+    "mysticism": 'all:mysticism OR all:spirituality OR all:contemplative OR all:meditation',
+    "mindfulness": 'all:mindfulness OR all:meditation',
+}
+
+
+BREADTH_QUERIES = {
+    "science": "science OR research OR discovery OR experiment",
+    "technology": "technology OR engineering OR computing OR software OR hardware",
+    "culture_arts": "culture OR arts OR design OR literature OR books OR poetry OR music OR exhibition",
+    "education": "education OR university OR school OR teaching OR curriculum",
+}
+FOCUSED_QUERIES = {
+    "biorobotics": '"biorobotics" OR "bio-inspired robotics" OR "soft robotics" OR "robot-assisted rehabilitation"',
+    "prosthetics": '"prosthetic limb" OR neuroprosthetic OR bionic OR myoelectric',
+    "biomechanics": '"gait analysis" OR biomechanics OR locomotion OR "motion capture"',
+    "biomedical": '"biomedical engineering" OR "medical device" OR "clinical engineering"',
+    "bioinformatics": 'bioinformatics OR genomics OR "computational biology"',
+    "engineering": '"engineering education" OR "robotics education" OR "computer engineering"',
+    "philosophy": 'philosophy OR metaphysics OR epistemology OR ethics OR argument',
+    "mysticism": 'mysticism OR spirituality OR contemplative OR meditation',
+    "mindfulness": '"mindfulness practice" OR "meditation practice" OR contemplative',
+    "culture_arts": 'books OR literature OR poetry OR exhibition OR museum OR culture',
 }
 
 
 def terms(topic: str) -> tuple[str, ...]:
     return TERMS.get(topic, (topic.replace("_", " "),))
+
+
+def topic_matches(text: str, topic: str) -> bool:
+    """Match complete topic terms with narrow assistive-prosthetics semantics."""
+    folded = text.casefold()
+    if not has_term(folded, terms(topic)):
+        return False
+    if topic == "prosthetics" and has_term(folded, ORTHOPEDIC_IMPLANT_LURES):
+        return False
+    if topic in BRANDED_TOPICS:
+        return has_term(folded, BRAND_CONTEXT[topic])
+    return True
+
+
+def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bool:
+    """Require profile-topic meaning, not merely a discovery-query keyword."""
+    if title is not None and has_term(title, PHILOSOPHY_HOUSEKEEPING):
+        return False
+    if not topic_matches(text, topic):
+        return False
+    title_text = title or text
+    title_matches = topic_matches(title_text, topic)
+    body_hits = sum(has_term(text, (term,)) for term in terms(topic))
+    if title is not None and not title_matches and body_hits < 2:
+        return False
+    if topic == "education":
+        return has_term(text, EDUCATION_CONTEXT)
+    if topic == "biomedical":
+        if not has_term(text, BIOMEDICAL_CONTEXT):
+            return False
+    if topic == "semiconductors":
+        title_context = has_term(title_text, SEMICONDUCTOR_CONTEXT)
+        context_hits = sum(has_term(text, (term,)) for term in SEMICONDUCTOR_CONTEXT)
+        if not title_context and context_hits < 2:
+            return False
+    if topic == "mindfulness":
+        if has_term(title_text, PHILOSOPHY_HOUSEKEEPING):
+            return False
+        if has_term(text, MINDFULNESS_LURES) and not has_term(text, MINDFULNESS_CONTEXT):
+            return False
+        if not has_term(text, MINDFULNESS_CONTEXT):
+            return False
+    if topic == "philosophy":
+        if has_term(title_text, PHILOSOPHY_HOUSEKEEPING):
+            return False
+        if has_term(text, TECHNICAL_ONTOLOGY_LURES) and not has_term(text, PHILOSOPHY_CONCEPTS):
+            return False
+    if topic == "biomechanics":
+        context_hits = sum(has_term(text, (term,)) for term in BIOMECHANICS_CONTEXT)
+        if not has_term(title_text, BIOMECHANICS_CONTEXT) and context_hits < 2:
+            return False
+    if topic == "psychology" and has_term(text, PSYCHOLOGY_CLINICAL_LURES):
+        if not has_term(title_text, ("psychology", "psychological")):
+            return False
+    if topic == "design":
+        context_hits = sum(has_term(text, (term,)) for term in DESIGN_CONTEXT)
+        if not has_term(title_text, DESIGN_CONTEXT) and context_hits < 2:
+            return False
+        if has_term(text, AUTOMOTIVE_LURES):
+            return False
+    hardware_topics = BRANDED_TOPICS | {"computer_engineering", "computer_architecture", "semiconductors"}
+    if topic in hardware_topics:
+        if has_term(text, COMPANY_EXPLAINER_LURES) and not has_term(text, SPECIALIST_HARDWARE):
+            return False
+        if has_term(text, CONSUMER_LURE_TERMS) and not has_term(text, SPECIALIST_HARDWARE):
+            return False
+    return True
+
+
+def release_has_substance(text: str, topic: str) -> bool:
+    return has_term(text, RELEASE_SUBSTANCE.get(topic, terms(topic)))
+
+
+
+def academic_quality(signal: Signal) -> int:
+    """Score research records for concrete method substance over speculative framing."""
+    if signal.kind not in ("research preprint", "research result"):
+        return 0
+    text = signal.title + " " + signal.text
+    if not signal.text.strip():
+        return -8
+    method_hits = sum(has_term(text, (term,)) for term in ACADEMIC_METHOD_TERMS)
+    fringe_hits = sum(has_term(text, (term,)) for term in ACADEMIC_FRINGE_MARKERS)
+    quality = 2 if method_hits >= 3 else 0
+    if len(signal.text.split()) < 40:
+        quality -= 4
+    if fringe_hits >= 2 and method_hits < 4:
+        quality -= 10
+    elif fringe_hits and method_hits < 2:
+        quality -= 6
+    return quality
 
 
 def plain(value: str) -> str:
@@ -119,6 +299,62 @@ def plain(value: str) -> str:
     for node in tree.xpath(".//p|.//div|.//br|.//li|.//h2|.//h3"):
         node.tail = "\n" + (node.tail or "")
     return "\n".join(" ".join(line.split()) for line in tree.text_content().splitlines() if line.strip())
+
+
+MONTHS = {name: index for index, name in enumerate((
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december"
+), 1)}
+MONTHS.update({name[:3]: index for name, index in list(MONTHS.items()) if len(name) > 3})
+EVENT_MARKERS = ("event", "festival", "concert", "workshop", "exhibition", "lecture", "conference", "opening", "poetry", "book fair")
+
+
+def parse_event_date(value: object) -> str | None:
+    text = str(value or "").casefold()
+    patterns = (
+        r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b",
+        r"\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2})\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        values = tuple(int(value) for value in match.groups())
+        year, month, day = values if values[0] > 1900 else (values[2], values[1], values[0])
+        try:
+            return datetime(year, month, day, tzinfo=UTC).date().isoformat()
+        except ValueError:
+            pass
+    month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+    for pattern, order in (
+        (rf"\b({month_names})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,|\s)+((?:20)\d{{2}})\b", (2, 1, 3)),
+        (rf"\b(\d{{1,2}})\s+({month_names})\s+((?:20)\d{{2}})\b", (1, 2, 3)),
+    ):
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        day = int(match.group(order[0]))
+        month_value = match.group(order[1])
+        year = int(match.group(order[2]))
+        try:
+            return datetime(year, MONTHS[month_value], day, tzinfo=UTC).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def extract_event_date(entry: object, title: str, content: str, request: Request) -> str | None:
+    if not request.local:
+        return None
+    for key in ("event_date", "event_start", "start_date", "startDate", "eventStartDate", "dtstart"):
+        value = entry.get(key) if hasattr(entry, "get") else None
+        parsed = parse_event_date(value)
+        if parsed:
+            return parsed
+    combined = title + " " + content
+    if any(marker in combined.casefold() for marker in EVENT_MARKERS):
+        return parse_event_date(combined)
+    return None
 
 
 def fingerprint(value: object) -> str:
@@ -137,19 +373,28 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
     interests = dict(profile.broad_interests)
     interests.update({topic: max(interests.get(topic, 0), weight)
                       for topic, weight in profile.specific_interests.items()})
-    topics = sorted((topic for topic, weight in interests.items() if weight),
-                    key=lambda topic: (-interests[topic], topic))
+    specific_order = {topic: index for index, topic in enumerate(profile.specific_interests)}
+    specific_topics = [topic for topic, weight in profile.specific_interests.items() if weight]
+    specific_topics.sort(key=lambda topic: (-profile.specific_interests[topic], specific_order[topic]))
+    broad_topics = sorted((topic for topic, weight in profile.broad_interests.items() if weight),
+                          key=lambda topic: (-profile.broad_interests[topic], topic))
+    topics = specific_topics + [topic for topic in broad_topics if topic not in specific_topics]
+    breadth_topics = [topic for topic, weight in profile.broad_interests.items() if weight]
+    focused_topics = [topic for topic in specific_topics if topic not in GENERIC_TOPICS]
 
     requests: list[Request] = []
-    academic_topics = [topic for topic in topics if topic in ACADEMIC][:3]
+    academic_topics = [topic for topic in focused_topics if topic in ACADEMIC]
+    academic_topics.sort(key=lambda topic: (topic == "psychology", specific_order[topic]))
     for topic in academic_topics:
+        requests.append(Request("openalex", "OpenAlex", "https://api.openalex.org/works?" + urlencode({
+            "search": " OR ".join(terms(topic)[:4]),
+            "filter": f"from_publication_date:{start:%Y-%m-%d},to_publication_date:{end:%Y-%m-%d}",
+            "per-page": budgets.per_query, "sort": "publication_date:desc"}), topic, "research result"))
+    for topic in academic_topics[:3]:
         query = f"({ACADEMIC[topic]}) AND submittedDate:[{start:%Y%m%d%H%M} TO {end:%Y%m%d%H%M}]"
         requests.append(Request("arxiv", "arXiv", "https://export.arxiv.org/api/query?" + urlencode({
             "search_query": query, "start": 0, "max_results": budgets.per_query,
             "sortBy": "submittedDate", "sortOrder": "descending"}), topic, "research preprint"))
-        requests.append(Request("openalex", "OpenAlex", "https://api.openalex.org/works?" + urlencode({
-            "search": " ".join(terms(topic)[:3]), "filter": f"from_publication_date:{start:%Y-%m-%d},to_publication_date:{end:%Y-%m-%d}",
-            "per-page": budgets.per_query, "sort": "publication_date:desc"}), topic, "research result"))
 
     repo_catalog = {
         "computer_architecture": ("llvm/llvm-project", "torvalds/linux"),
@@ -159,55 +404,82 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
         "engineering": ("ros2/ros2", "google-deepmind/mujoco"),
         "biorobotics": ("ros2/ros2", "google-deepmind/mujoco"),
         "prosthetics": ("OpenBionics/oblib",),
+        "open_source": ("python/cpython", "rust-lang/rust", "torvalds/linux"),
+        "artificial_intelligence": ("pytorch/pytorch", "huggingface/transformers"),
+        "bioinformatics": ("biopython/biopython", "scverse/scanpy"),
     }
     repositories: list[tuple[str, str]] = []
-    for topic in topics:
+    for topic in focused_topics:
         for repository in repo_catalog.get(topic, ()):
             pair = (repository, topic)
             if pair not in repositories:
                 repositories.append(pair)
-    for repository, topic in repositories[:4]:
+    for repository, topic in repositories:
         requests.append(Request("github", repository, f"https://api.github.com/repos/{repository}/releases?per_page={budgets.per_query}", topic, "release notes"))
 
     rss_catalog = {
         "science": ("ScienceDaily science", "https://www.sciencedaily.com/rss/top/science.xml", "science", "research news"),
         "biorobotics": ("ScienceDaily robotics", "https://www.sciencedaily.com/rss/computers_math/robotics.xml", "biorobotics", "research news"),
         "prosthetics": ("ScienceDaily health", "https://www.sciencedaily.com/rss/health_medicine/medical_devices.xml", "prosthetics", "research news"),
+        "biomechanics": ("ScienceDaily biomechanics", "https://www.sciencedaily.com/rss/health_medicine/medical_devices.xml", "biomechanics", "research news"),
+        "biomedical": ("ScienceDaily biomedical", "https://www.sciencedaily.com/rss/health_medicine/medical_devices.xml", "biomedical", "research news"),
+        "bioinformatics": ("ScienceDaily bioinformatics", "https://www.sciencedaily.com/rss/computers_math/bioinformatics.xml", "bioinformatics", "research news"),
+        "education": ("ScienceDaily education", "https://www.sciencedaily.com/rss/education_learning.xml", "education", "research news"),
+        "culture_arts": ("Literary Hub", "https://lithub.com/feed/", "culture_arts", "journalism"),
         "psychology": ("ScienceDaily psychology", "https://www.sciencedaily.com/rss/mind_brain/psychology.xml", "psychology", "research news"),
         "philosophy": ("Daily Nous", "https://dailynous.com/feed/", "philosophy", "analysis"),
         "mindfulness": ("Aeon", "https://aeon.co/feed.rss", "mindfulness", "essay"),
+        "mysticism": ("Aeon", "https://aeon.co/feed.rss", "mysticism", "essay"),
         "computer_architecture": ("IEEE Spectrum", "https://spectrum.ieee.org/feeds/feed.rss", "computer_architecture", "journalism"),
         "fpga": ("EE Times", "https://www.eetimes.com/feed/", "fpga", "journalism"),
+        "nvidia": ("NVIDIA Blog", "https://blogs.nvidia.com/feed/", "nvidia", "official statement"),
         "semiconductors": ("NVIDIA Blog", "https://blogs.nvidia.com/feed/", "semiconductors", "official statement"),
         "engineering": ("LWN", "https://lwn.net/headlines/newrss", "engineering", "journalism"),
     }
     seen_rss: set[str] = set()
-    for topic in topics:
+    rss_topics = [topic for topic in focused_topics if topic != "psychology"]
+    rss_topics.extend(topic for topic in focused_topics if topic == "psychology")
+    rss_topics.extend(topic for topic in broad_topics if topic not in rss_topics)
+    for topic in rss_topics:
         source = rss_catalog.get(topic)
         if source and source[1] not in seen_rss:
             requests.append(Request("rss", source[0], source[1], source[2], source[3]))
             seen_rss.add(source[1])
-        if len(seen_rss) >= 5:
-            break
 
-    search_topics = topics[:2]
-    for topic in search_topics:
-        query = " OR ".join(terms(topic)[:3])
+    for topic in focused_topics:
+        query = FOCUSED_QUERIES.get(topic, " OR ".join(terms(topic)[:6]))
         requests.append(Request("rss", f"Google News · {topic}", "https://news.google.com/rss/search?" + urlencode({
             "q": f"({query}) when:7d", "hl": "en-US", "gl": "US", "ceid": "US:en"}), topic, "web search"))
 
-    location = profile.location.casefold()
-    if profile.local_information.policy != "none":
-        if "mostar" in location:
-            requests.extend((Request("rss", "Bljesak Mostar", "https://www.bljesak.info/rss", "local", "journalism", True, "hr"),
-                             Request("rss", "Mostar city", "https://www.mostar.ba/feed/", "local", "official statement", True, "hr")))
-        elif "kosovo" in location:
-            requests.extend((Request("rss", "Prishtina Insight", "https://prishtinainsight.com/feed/", "local", "journalism", True),
-                             Request("rss", "Kosovo government", "https://kryeministri.rks-gov.net/en/feed/", "local", "official statement", True)))
+    for topic in breadth_topics:
+        query = BREADTH_QUERIES.get(topic)
+        if query:
+            requests.append(Request("rss", f"Google News · breadth · {topic}", "https://news.google.com/rss/search?" + urlencode({
+                "q": f"({query}) when:7d", "hl": "en-US", "gl": "US", "ceid": "US:en"}), topic, "web search"))
 
-    unique = {request.url: request for request in requests}
-    return DiscoveryPlan(2, end.isoformat(), start.isoformat(), asdict(profile), budgets,
-                         tuple(unique.values())[:budgets.queries])
+    location = profile.location.casefold()
+    if profile.local_information.policy != "none" and profile.local_information.appetite > 0:
+        if "mostar" in location:
+            requests.extend((
+                Request("rss", "Google News · Mostar culture", "https://news.google.com/rss/search?" + urlencode({"q": 'Mostar (knjiga OR book OR poetry OR poezija OR exhibition OR izložba OR festival OR event)', "hl": "en-US", "gl": "BA", "ceid": "BA:en"}), "local", "web search", True),
+                Request("rss", "Google News · Mostar events", "https://news.google.com/rss/search?" + urlencode({"q": 'Mostar (događaj OR event OR izložba OR exhibition OR concert OR workshop)', "hl": "en-US", "gl": "BA", "ceid": "BA:en"}), "local", "web search", True),
+                Request("rss", "Google News · Mostar books and education", "https://news.google.com/rss/search?" + urlencode({"q": 'Mostar (book OR books OR library OR school OR university OR lecture OR poetry)', "hl": "en-US", "gl": "BA", "ceid": "BA:en"}), "local", "web search", True),
+                Request("rss", "Mostar city", "https://www.mostar.ba/feed/", "local", "official statement", True, "hr"),
+                Request("rss", "Bljesak Mostar", "https://www.bljesak.info/rss", "local", "journalism", True, "hr"),
+            ))
+        elif "kosovo" in location:
+            requests.extend((
+                Request("rss", "Google News · Prishtina education and culture", "https://news.google.com/rss/search?" + urlencode({"q": "Prishtina (education OR university OR science OR research OR culture OR design OR art)", "hl": "en-US", "gl": "XK", "ceid": "XK:en"}), "local", "web search", True),
+                Request("rss", "Google News · Kosovo technology", "https://news.google.com/rss/search?" + urlencode({"q": "Kosovo (technology OR open source OR software OR artificial intelligence OR biomedical)", "hl": "en-US", "gl": "XK", "ceid": "XK:en"}), "local", "web search", True),
+                Request("rss", "Google News · Prishtina", "https://news.google.com/rss/search?" + urlencode({"q": "Prishtina OR Kosovo (event OR festival OR exhibition OR lecture OR conference OR opening) when:30d", "hl": "en-US", "gl": "XK", "ceid": "XK:en"}), "local", "web search", True),
+                Request("rss", "Google News · Kosovo opportunities", "https://news.google.com/rss/search?" + urlencode({"q": "Kosovo (scholarship OR application OR outage OR public service) when:30d", "hl": "en-US", "gl": "XK", "ceid": "XK:en"}), "local", "web search", True),
+                Request("rss", "Prishtina Insight", "https://prishtinainsight.com/feed/", "local", "journalism", True),
+                Request("rss", "Kosovo government", "https://kryeministri.rks-gov.net/en/feed/", "local", "official statement", True),
+            ))
+
+    return DiscoveryPlan(6, end.isoformat(), start.isoformat(), asdict(profile), budgets,
+                         round_robin_requests(requests, budgets.queries))
+
 
 
 class Backend(Protocol):
@@ -227,6 +499,9 @@ class FeedBackend:
             if urlsplit(url).scheme not in ("http", "https"):
                 continue
             content = entry.get("content", [{}])[0].get("value") or entry.get("summary", "")
+            title = plain(entry.get("title", "Untitled"))
+            clean_content = plain(content)
+            event_date = extract_event_date(entry, title, clean_content, request)
             image = None
             media = entry.get("media_thumbnail") or entry.get("media_content") or []
             if media:
@@ -234,10 +509,9 @@ class FeedBackend:
             identity = url.split("?")[0].rstrip("/")
             if request.backend == "arxiv":
                 identity = re.sub(r"v\d+$", "", identity.replace("http:", "https:"))
-            result.append(Signal(identity, plain(entry.get("title", "Untitled")), url,
-                                 request.source, published, plain(content), request.kind,
-                                 request.topic, entry.get("language") or request.language,
-                                 request.local, image))
+            result.append(Signal(identity, title, url, request.source, published, clean_content,
+                                 request.kind, request.topic, entry.get("language") or request.language,
+                                 request.local, image, event_date=event_date))
         return result
 
 
@@ -279,6 +553,75 @@ class OpenAlexBackend:
 BACKENDS: dict[str, Backend] = {"arxiv": FeedBackend(), "rss": FeedBackend(), "github": GitHubBackend(), "openalex": OpenAlexBackend()}
 
 
+
+def request_priority(request: Request) -> int:
+    if request.local:
+        return -1
+    if request.backend == "rss" and request.kind != "web search":
+        return 0
+    if request.backend == "github":
+        return 1
+    if request.backend == "openalex":
+        return 2
+    if request.backend == "arxiv":
+        return 3
+    return 4
+
+
+
+def round_robin_requests(requests: list[Request], limit: int) -> tuple[Request, ...]:
+    """Allocate request slots fairly across topics in deterministic passes."""
+    if limit <= 0:
+        return ()
+    queues: dict[str, list[Request]] = {}
+    topic_order: list[str] = []
+    seen_urls: set[str] = set()
+    for request in requests:
+        if request.url in seen_urls:
+            continue
+        seen_urls.add(request.url)
+        if request.topic not in queues:
+            queues[request.topic] = []
+            topic_order.append(request.topic)
+        queues[request.topic].append(request)
+    for queue in queues.values():
+        queue.sort(key=request_priority)
+    selected: list[Request] = []
+    while len(selected) < limit:
+        added = False
+        for topic in topic_order:
+            queue = queues[topic]
+            if not queue:
+                continue
+            selected.append(queue.pop(0))
+            added = True
+            if len(selected) >= limit:
+                break
+        if not added:
+            break
+    return tuple(selected)
+
+
+def bounded_signals(signals: list[Signal], per_topic_provider: int,
+                    per_topic: int, candidates: int) -> list[Signal]:
+    """Bound replay candidates fairly across topic/provider buckets."""
+    buckets: dict[tuple[str, str], list[Signal]] = {}
+    for signal in signals:
+        buckets.setdefault((signal.topic, signal.source), []).append(signal)
+    selected: list[Signal] = []
+    topic_counts: dict[str, int] = {}
+    for offset in range(per_topic_provider):
+        for topic, source in sorted(buckets):
+            bucket = buckets[(topic, source)]
+            if offset >= len(bucket) or topic_counts.get(topic, 0) >= per_topic:
+                continue
+            selected.append(bucket[offset])
+            topic_counts[topic] = topic_counts.get(topic, 0) + 1
+            if len(selected) >= candidates:
+                return selected
+    return selected
+
+
 async def capture(plan: DiscoveryPlan, path: Path) -> dict:
     """Persist each exact successful response and bounded failures before editorial work."""
     budget = plan.budgets
@@ -293,9 +636,22 @@ async def capture(plan: DiscoveryPlan, path: Path) -> dict:
                     data, headers, status = await fetch_bytes(client, semaphore, request.url, budget.response_bytes)
                 # Reject malformed responses at capture time, not only on replay.
                 rows = BACKENDS[request.backend].normalize(data, request, budget.per_query)
+                enrichments = []
+                if request.backend == "rss":
+                    for row in rows[:3]:
+                        if len(row.text.split()) >= 80 or urlsplit(row.url).hostname == "news.google.com":
+                            continue
+                        try:
+                            page, _, page_status = await fetch_bytes(client, semaphore, row.url, min(budget.response_bytes, 750_000))
+                            page_text = plain(page.decode("utf-8", "ignore"))[:12_000]
+                            if len(page_text.split()) > len(row.text.split()) + 20:
+                                enrichments.append({"identity": row.identity, "text": page_text, "status": page_status, "source": row.url})
+                        except (httpx.HTTPError, ValueError, TimeoutError):
+                            continue
                 observation.update(status=status, content_type=headers.get("content-type", ""),
-                                   sha256=hashlib.sha256(data).hexdigest(), body=base64.b64encode(data).decode(),
-                                   normalized_count=len(rows))
+                                 sha256=hashlib.sha256(data).hexdigest(), body=base64.b64encode(data).decode(),
+                                 normalized_count=len(rows), enrichments=enrichments,
+                                 enrichment_count=len(enrichments))
             except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError) as error:
                 observation["error"] = safe_error(error)
             return observation
@@ -324,10 +680,11 @@ def normalize_snapshot(snapshot: dict) -> list[Signal]:
         if len(data) > budget.response_bytes or hashlib.sha256(data).hexdigest() != observation["sha256"]:
             raise ValueError("snapshot response checksum or size mismatch")
         request = Request(**observation["request"])
-        result.extend(BACKENDS[request.backend].normalize(data, request, budget.per_query))
-        if len(result) >= budget.candidates:
-            return result[:budget.candidates]
-    return result
+        rows = BACKENDS[request.backend].normalize(data, request, budget.per_query)
+        enrichment_map = {item["identity"]: item["text"] for item in observation.get("enrichments", [])}
+        result.extend(replace(signal, text=enrichment_map[signal.identity], enriched=True)
+                      if signal.identity in enrichment_map else signal for signal in rows)
+    return bounded_signals(result, budget.per_topic_provider, budget.per_topic, budget.candidates)
 
 
 def write_json(path: Path, value: object) -> None:
