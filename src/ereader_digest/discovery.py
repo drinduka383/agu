@@ -669,14 +669,34 @@ async def capture(plan: DiscoveryPlan, path: Path) -> dict:
                 rows = BACKENDS[request.backend].normalize(data, request, budget.per_query)
                 enrichments = []
                 if request.backend == "rss":
-                    for row in rows[:3]:
-                        if len(row.text.split()) >= 80 or urlsplit(row.url).hostname == "news.google.com":
+                    # Bounded page recovery also follows Google News article links.  The
+                    # feed entry is often only a title and source label, while the
+                    # redirected URL carries the canonical publisher page.
+                    for row in rows[:min(6, budget.per_query)]:
+                        if len(row.text.split()) >= 80:
                             continue
                         try:
-                            page, _, page_status = await fetch_bytes(client, semaphore, row.url, min(budget.response_bytes, 750_000))
-                            page_text = plain(page.decode("utf-8", "ignore"))[:12_000]
-                            if len(page_text.split()) > len(row.text.split()) + 20:
-                                enrichments.append({"identity": row.identity, "text": page_text, "status": page_status, "source": row.url})
+                            targets = [row.url]
+                            page, _, page_status = await fetch_bytes(
+                                client, semaphore, row.url,
+                                min(budget.response_bytes, 750_000))
+                            if urlsplit(row.url).hostname == "news.google.com":
+                                document = html.fromstring(page)
+                                targets.extend(
+                                    href for href in document.xpath("//a/@href")
+                                    if href.startswith(("http://", "https://"))
+                                    and urlsplit(href).hostname != "news.google.com"
+                                )
+                            for target in targets[:3]:
+                                if target != row.url:
+                                    page, _, page_status = await fetch_bytes(
+                                        client, semaphore, target,
+                                        min(budget.response_bytes, 750_000))
+                                page_text = plain(page.decode("utf-8", "ignore"))[:12_000]
+                                if len(page_text.split()) > len(row.text.split()) + 20:
+                                    enrichments.append({"identity": row.identity, "text": page_text,
+                                                        "status": page_status, "source": target})
+                                    break
                         except (httpx.HTTPError, ValueError, TimeoutError):
                             continue
                 observation.update(status=status, content_type=headers.get("content-type", ""),

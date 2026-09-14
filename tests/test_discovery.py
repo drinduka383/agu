@@ -358,6 +358,28 @@ def test_compose_treats_long_selected_evidence():
 
 
 
+def test_compose_withholds_headline_only_source():
+    payload = b'''<?xml version="1.0"?><rss version="2.0"><channel>
+    <item><title>Soft robotics study</title><link>https://source.test/story</link>
+    <pubDate>Sat, 12 Sep 2026 07:00:00 GMT</pubDate>
+    <description>Short summary.</description></item>
+    </channel></rss>'''
+    request = Request("rss", "Robotics", "https://source.test/feed", "biorobotics", "research news")
+    profile = ReaderProfile(target_reading_minutes=2, location="Prishtina", interests={},
+                            languages=("en",), specific_interests={"biorobotics": 3})
+
+    edition, report, _history = compose(profile, _snapshot(request, payload, "Soft robotics study"),
+                                        {"schema": 1, "stories": {}}, "test")
+
+    decision = report["decisions"][0]
+    assert edition.items == ()
+    assert report["selected_titles"] == ["Soft robotics study"]
+    assert report["published_titles"] == []
+    assert decision["publication_status"] == "withheld"
+    assert decision["treatment_ready"] is False
+    assert "source text contains no substantive article content" in decision["publication_reasons"]
+
+
 def _ranking_signal(title: str, text: str) -> Signal:
     return Signal("ranking-id", title, "https://example.test/ranking", "source",
                   "2026-09-12T00:00:00+00:00", text, "analysis", "topic", "en")
