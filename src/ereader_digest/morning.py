@@ -9,10 +9,12 @@ import argparse
 import asyncio
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
+import hashlib
 import json
 import math
 from pathlib import Path
 import re
+import subprocess
 from urllib.parse import urlsplit
 
 from .config import load_reader_profile
@@ -196,6 +198,24 @@ def facts(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
 
 
+def _code_revision() -> str | None:
+    try:
+        result = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def _code_state() -> dict[str, object]:
+    root = Path(__file__).resolve().parents[2]
+    try:
+        status = subprocess.run(["git", "status", "--porcelain=v1", "--untracked-files=no"], cwd=root, capture_output=True, text=True, check=True, timeout=2).stdout
+        diff = subprocess.run(["git", "diff", "HEAD", "--binary", "--no-ext-diff", "--", "src/"], cwd=root, capture_output=True, check=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {"tracked_worktree_dirty": None, "source_state_fingerprint": None, "source_state_scope": "src/"}
+    return {"tracked_worktree_dirty": bool(status), "source_state_fingerprint": hashlib.sha256(diff).hexdigest(), "source_state_scope": "src/"}
+
+
 def clusters(signals: list[Signal]) -> list[list[Signal]]:
     """Conservative union on stable source identity or exact normalized title.
 
@@ -233,12 +253,21 @@ def _apply_treatment(row: dict, result: TreatmentResult) -> None:
     row["treatment_output_words"] = result.treated_words
     row["treatment_selected_sentences"] = result.selected_sentences
     row["treatment_evidence"] = list(result.selected_evidence)
-    row["treatment_ready"] = True
+    row["treatment_ready"] = result.publication_ready
     row["treatment_required"] = False
-    row["treatment_status"] = ("treated" if row.get("treatment_was_required")
-                                else "treatment-ready")
+    row["treatment_status"] = ("withheld" if not result.publication_ready else
+                                ("treated" if row.get("treatment_was_required")
+                                 else "treatment-ready"))
     row["reasons"] = [reason for reason in row["reasons"]
                       if reason not in row["treatment_reasons"]]
+
+
+def _withhold_treatment(row: dict, result: TreatmentResult) -> None:
+    reason = result.publication_reason or "treatment did not produce publishable source material"
+    row["publication_status"] = "withheld"
+    for field in ("publication_reasons", "selection_reasons", "reasons"):
+        if reason not in row[field]:
+            row[field].append(reason)
 
 
 def _edition_item(row: dict, signal: Signal, result: TreatmentResult, end: datetime) -> Item:
@@ -256,6 +285,16 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
     end = datetime.fromisoformat(snapshot["plan"]["end"])
     start = datetime.fromisoformat(snapshot["plan"]["start"])
     signals = normalize_snapshot(snapshot)
+    snapshot_identity = fingerprint(snapshot)
+    profile_identity = fingerprint(asdict(profile))
+    history_identity = fingerprint(history)
+    enrichment_by_identity: dict[str, list[dict]] = {}
+    for observation in snapshot.get("observations", []):
+        for attempt in observation.get("enrichments", []):
+            text = attempt.get("text") or ""
+            record = {key: attempt.get(key) for key in ("source", "status", "error") if key in attempt}
+            record.update({"text_words": len(text.split()), "text_sha256": fingerprint(text)})
+            enrichment_by_identity.setdefault(attempt.get("identity", ""), []).append(record)
     rows = []
     prepared = {}
     prior = history.get("stories", {})
@@ -264,6 +303,9 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         signal = sorted(group, key=lambda s: (s.kind not in ("research preprint", "release notes", "official statement"),
                                               -len(s.text), s.identity))[0]
         identity = min(s.identity for s in group)
+        cluster_members = sorted(s.identity for s in group)
+        cluster_id = fingerprint({"members": cluster_members})
+        candidate_id = fingerprint({"cluster_id": cluster_id, "signal_id": signal.identity})
         previous = prior.get(identity)
         unique_reports = {(s.identity, s.source) for s in group}
         text = signal.title + " " + signal.text
@@ -351,9 +393,13 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         treatment_required = source_text_words > 1400
         treatment_reasons = (["source text exceeds bounded whole-text treatment; extraction or summarization required"]
                              if treatment_required else [])
-        row = {"id": identity, "title": signal.title, "source": signal.source, "url": signal.url,
+        row = {"id": identity, "signal_id": signal.identity, "candidate_id": candidate_id,
+               "story_id": cluster_id, "cluster_id": cluster_id, "cluster_members": cluster_members,
+               "snapshot_id": snapshot_identity, "profile_id": profile_identity, "history_id": history_identity,
+               "title": signal.title, "source": signal.source, "url": signal.url,
                "published": signal.published, "event_date": signal.event_date, "date_basis": date_basis,
                "kind": signal.kind, "provenance": [asdict(s) for s in group],
+               "enrichment_attempts": enrichment_by_identity.get(signal.identity, []),
                "credibility": credibility, "credibility_basis": "direct provenance" if credibility == 3 else "publisher provenance; claims unverified",
                "specific_matches": specific, "focused_specific_matches": focused_specific,
                "generic_specific_matches": generic_specific, "broad_matches": broad,
@@ -433,6 +479,9 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         if row["treatment_required"]:
             result = treat_signal(signal, facts(signal.text) if row["history"] == "textual update" else None)
             _apply_treatment(row, result)
+            if not result.publication_ready:
+                _withhold_treatment(row, result)
+                continue
             row["publication_status"] = "selected; treated"
             items.append(_edition_item(row, signal, result, end))
             row["published_to_edition"] = True
@@ -444,6 +493,9 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
 
         result = treat_signal(signal, facts(signal.text) if row["history"] == "textual update" else None)
         _apply_treatment(row, result)
+        if not result.publication_ready:
+            _withhold_treatment(row, result)
+            continue
         row["publication_status"] = "selected; treatment-ready"
         items.append(_edition_item(row, signal, result, end))
         used += row["cost_seconds"]
@@ -519,7 +571,31 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
     selected_titles = [row["title"] for row in rows if row["selected"]]
     published_titles = [item.title for item in items]
     selected_rows = [row for row in rows if row["selected"]]
+    for row in rows:
+        row["stage_decisions"] = {
+            "admission": {"admitted": row["editorially_admissible"], "reasons": list(row["editorial_reasons"])},
+            "ranking": {"score": row["ranking_score"], "matched_interests": row["specific_matches"], "specific_scores": row["specific_match_scores"], "broad_scores": row["broad_match_scores"]},
+            "shortlist": {"selected": row["selected"], "reasons": list(row["selection_reasons"])},
+            "treatment": {"status": row["treatment_status"], "required": row["treatment_required"], "reasons": list(row["treatment_reasons"])},
+            "composition": {"score": row["composition_score"], "penalty": row["composition_penalty"], "selected": row["selected"], "reasons": list(row["selection_reasons"])},
+            "publication": {"status": row["publication_status"], "published": row["published_to_edition"], "reasons": list(row["publication_reasons"])},
+        }
+    code_state = _code_state()
+    run_manifest = {
+        "schema": 1,
+        "run_id": fingerprint({"snapshot": snapshot_identity, "profile": profile_identity, "history": history_identity, "end": end.isoformat()}),
+        "discovery_window": {"start": start.isoformat(), "end": end.isoformat()},
+        "plan_version": snapshot.get("plan", {}).get("version"),
+        "snapshot_identity": snapshot_identity,
+        "profile_identity": profile_identity,
+        "history_identity": history_identity,
+        "code_revision": _code_revision(),
+        "tracked_worktree_dirty": code_state["tracked_worktree_dirty"],
+        "source_state_fingerprint": code_state["source_state_fingerprint"],
+        "source_state_scope": code_state["source_state_scope"],
+    }
     report = {"schema": 1, "profile": name, "window": {"start": start.isoformat(), "end": end.isoformat()},
+              "run_manifest": run_manifest,
               "plan": snapshot["plan"], "history_input": history,
               "providers": [{key: value for key, value in o.items() if key != "body"} for o in snapshot["observations"]],
               "normalized_signals": len(signals), "clusters": len(rows), "used_seconds": used,
@@ -588,9 +664,8 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     plan = compile_plan(profile, end, hours)
     if replay:
         snapshot = json.loads(replay.read_text())
-        # Replay must use exactly the original plan/profile/window.
-        if fingerprint(snapshot["plan"]) != fingerprint(asdict(plan)):
-            raise ValueError("replay plan differs from profile, window or strategy")
+        # Replay consumes the frozen plan embedded in the snapshot.
+        # The snapshot is the authority for its original window and strategy.
         write_json(output / "snapshot.json", snapshot)
     else:
         snapshot = await capture(plan, output / "snapshot.json")
@@ -600,6 +675,8 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     report["images"] = {"enabled": images, "attempted": 0, "embedded": 0, "packaged_bytes": 0,
                         "max_images": 2, "max_download_bytes_each": 512_000, "max_packaged_bytes": 256_000}
     write_json(output / "history-input.json", history)
+    write_json(output / "run-manifest.json", report["run_manifest"])
+    write_json(output / "decision-trace.json", {"schema": 1, "run_manifest": report["run_manifest"], "decisions": report["decisions"]})
     publication = PublicationConfig("agu", profile.languages[0], "UTC", hours, 30, output,
                                     output / "unused.sqlite", 3, 5, 15, 2_000_000)
     if images and edition.items:
@@ -607,7 +684,7 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     report["epub"] = str(output / f"agu-{name}-{end.date()}.epub") if edition.items else None
     write_json(output / "diagnostics.json", report)
     shortlist = [row for row in report["decisions"] if row["selected"]]
-    lines = [f"# {name}: {end.date()}", "", f"Window: {plan.start} to {plan.end}",
+    lines = [f"# {name}: {end.date()}", "", f"Window: {snapshot["plan"]["start"]} to {snapshot["plan"]["end"]}",
              f"Reading: {report['used_seconds'] // 60}/{profile.target_reading_minutes} minutes",
              f"Editorially admissible: {report['editorially_admissible']}",
              f"Editorial shortlist: {len(shortlist)}; treated: {report['treatment_summary']['treated']}; treatment-ready: {report['treatment_summary']['ready']}",
