@@ -108,7 +108,7 @@ def test_compile_plan_includes_explicit_breadth_requests_and_new_strategy_versio
 
     plan = compile_plan(profile, datetime(2026, 9, 13, 8, tzinfo=UTC), budgets=Budgets(queries=12))
 
-    assert plan.version == 6
+    assert plan.version == 7
     assert {request.topic for request in plan.requests} >= {"science", "technology", "culture_arts"}
     assert any(request.source == "Google News · breadth · science" for request in plan.requests)
     assert len(plan.requests) <= 12
@@ -116,6 +116,43 @@ def test_compile_plan_includes_explicit_breadth_requests_and_new_strategy_versio
 
 
 
+
+
+def test_drins_plan_adds_domain_sources_and_domain_queries():
+    profile = ReaderProfile(
+        target_reading_minutes=12,
+        location="Prishtina, Kosovo",
+        interests={},
+        languages=("en",),
+        broad_interests={"science": 3, "technology": 2},
+        specific_interests={
+            "biorobotics": 3, "prosthetics": 3, "biomechanics": 3,
+            "engineering": 3, "design": 2, "biomedical": 2,
+        },
+    )
+
+    plan = compile_plan(profile, datetime(2026, 9, 14, 8, tzinfo=UTC), budgets=Budgets(queries=50))
+    sources = {request.source for request in plan.requests}
+
+    assert {"MIT News Robotics", "The Robot Report", "eLife"} <= sources
+    query_by_topic = {request.topic: request.url for request in plan.requests if request.source.startswith("Google News")}
+    assert "robot-assisted+rehabilitation" in query_by_topic["biorobotics"]
+    assert "sensory+feedback" in query_by_topic["prosthetics"]
+
+
+def test_profile_matching_accepts_specific_biomedical_engineering_vocabulary():
+    assert profile_topic_matches(
+        "A wearable robot provides robot-assisted rehabilitation for human-robot interaction studies.",
+        "biorobotics", "Wearable robot for robot-assisted rehabilitation",
+    )
+    assert profile_topic_matches(
+        "A myoelectric upper-limb prosthesis adds sensory feedback for amputee users.",
+        "prosthetics", "Myoelectric upper-limb prosthesis with sensory feedback",
+    )
+    assert profile_topic_matches(
+        "Motion capture and force plate measurements quantify neuromechanics and motor control.",
+        "biomechanics", "Motion capture and force plate biomechanics",
+    )
 def test_profile_matching_uses_complete_terms_and_topic_context():
     assert not profile_topic_matches(
         "Artificial intelligence hardware uses a field-effect transistor for urease sensing.",
@@ -156,6 +193,40 @@ def test_profile_matching_rejects_broad_professional_keyword_leaks():
         "Placement & AOS weekly update",
     )
 
+
+
+def test_profile_matching_requires_specialist_domain_context():
+    assert not profile_topic_matches(
+        "Robotics companies announce revenue growth and a new market strategy.",
+        "engineering", "Robotics company growth and strategy",
+    )
+    assert profile_topic_matches(
+        "A robotics controller uses an actuator and sensor for motion control in a prototype.",
+        "engineering", "Robotics controller with actuator and sensor",
+    )
+    assert not profile_topic_matches(
+        "Clinical research reports disease prevalence and patient outcomes.",
+        "biomedical", "Clinical research reports disease prevalence",
+    )
+    assert profile_topic_matches(
+        "Biomedical engineering develops a patient-specific medical device with a biosensor.",
+        "biomedical", "Biomedical engineering medical device",
+    )
+
+
+def test_profile_matching_rejects_domain_ontology_and_generic_research_as_philosophy_or_education():
+    assert not profile_topic_matches(
+        "OrthoGather supports orthology-based proteome comparison and Gene Ontology enrichment.",
+        "philosophy", "OrthoGather: Gene Ontology enrichment",
+    )
+    assert not profile_topic_matches(
+        "Researchers at the University of Sydney report findings from the Faculty of Medicine.",
+        "education", "Scientists discover the human heart can regrow muscle",
+    )
+    assert profile_topic_matches(
+        "Inquiry-based pedagogy supports student learning through a groundwater curriculum.",
+        "education", "Inquiry-Based Pedagogy and Groundwater Education",
+    )
 
 
 def test_parse_event_date_accepts_numeric_and_named_dates():

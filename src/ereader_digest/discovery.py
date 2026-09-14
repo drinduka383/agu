@@ -85,14 +85,14 @@ TERMS = {
     "intel": ("intel", "x86", "foundry", "xeon"),
     "apple_silicon": ("apple silicon", "m-series", "neural engine"),
     "3d_technology": ("3d technology", "3d printing", "additive manufacturing"),
-    "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "biomimetic robot", "soft robotics"),
-    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "amputee", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "assistive device"),
-    "biomechanics": ("biomechanic", "locomotion", "gait", "musculoskeletal", "exoskeleton"),
-    "engineering": ("mechanical engineering", "engineering design", "mechanism", "robotics"),
-    "design": ("design", "fabrication", "manufactur", "prototype"),
+    "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "biomimetic robot", "soft robotics", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "biohybrid robot"),
+    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "amputee", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "assistive device", "sensory feedback", "tactile feedback", "osseointegration"),
+    "biomechanics": ("biomechanic", "locomotion", "gait", "musculoskeletal", "exoskeleton", "kinematic", "kinetic", "motion capture", "force plate", "neuromechanics", "motor control", "joint angle", "plantar pressure"),
+    "engineering": ("mechanical engineering", "engineering design", "mechanism", "robotics", "rehabilitation engineering", "assistive technology"),
+    "design": ("design", "fabrication", "manufactur", "prototype", "bio-inspired design", "assistive design", "human-centered design"),
     "culture_arts": ("culture", "cultural", "arts", "visual art", "fine art", "literature", "book", "books", "poetry", "poem", "music", "film", "theater", "theatre", "exhibition", "museum"),
     "education": ("education", "educational", "teaching", "learning", "school", "university", "curriculum", "pedagogy"),
-    "biomedical": ("biomedical", "biomedicine", "medical device", "health technology", "medical engineering", "clinical research"),
+    "biomedical": ("biomedical", "biomedicine", "medical device", "health technology", "medical engineering", "clinical research", "rehabilitation engineering", "assistive technology", "medical robotics"),
     "bioinformatics": ("bioinformatics", "computational biology", "genomics", "genome", "proteomics", "sequence analysis"),
     "open_source": ("open source", "opensource", "linux", "free software", "public repository", "github"),
     "philosophy": ("philosophy", "philosophical", "ontology", "epistemology", "metaphysics", "phenomenology", "ethics"),
@@ -115,14 +115,19 @@ CONSUMER_LURE_TERMS = ("gaming", "video game", "gamescom", "geforce now", "game 
 HARDWARE_EVIDENCE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "chip", "silicon", "microarchitecture", "instruction set", "processor", "cpu")
 SPECIALIST_HARDWARE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "microarchitecture", "instruction set")
 BIOMECHANICS_CONTEXT = ("biomechanic", "gait", "locomotion", "kinematic", "kinetic", "force", "motion", "movement", "walking", "running", "swimming", "joint angle", "plantar pressure")
+BIOMECHANICS_CORE_CONTEXT = ("biomechanic", "gait", "gait training", "locomotion", "kinematic", "kinetic", "motion capture", "force plate", "neuromechanics", "motor control", "joint angle", "joint kinematics", "plantar pressure", "movement analysis", "walking function", "walking speed", "stride length", "cadence", "neuromuscular control", "range of motion", "balance", "musculoskeletal", "exoskeleton")
+BIOROBOTICS_CONTEXT = ("soft robotics", "bio-inspired", "biohybrid", "biomimetic", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "prosthetic", "exoskeleton", "human-robot interaction")
+PROSTHETICS_CONTEXT = ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "sensory feedback", "tactile feedback", "osseointegration", "amputee")
+ENGINEERING_CONTEXT = ("mechanical engineering", "engineering design", "mechanism", "actuator", "automation", "control system", "controller", "motion control", "manipulator", "end effector", "robot arm", "sensor", "navigation", "localization", "motor", "torque", "force", "prototype", "fabrication", "manufacturing", "construction", "assembly", "industrial robot", "robot deployment", "robot setup", "software-defined", "hardware-enabled", "system integration", "embedded system", "engine", "simulation", "performance test", "rehabilitation engineering", "assistive technology")
+BIOMEDICAL_ENGINEERING_CONTEXT = ("biomedical engineering", "medical engineering", "medical device", "clinical engineering", "diagnostic device", "biosensor", "implant", "prosthetic", "rehabilitation engineering", "assistive technology", "medical robotics", "patient-specific device")
 PSYCHOLOGY_CLINICAL_LURES = ("clinical", "forensic", "sleep apnea", "prevalence", "patient", "disease", "driving", "assessment")
 PSYCHOLOGY_CONCEPT_TERMS = ("psychology", "psychological", "cognitive", "behavior", "perception", "emotion", "memory", "attention", "identity", "social")
 COMPANY_EXPLAINER_LURES = ("explained", "what the company does", "why it matters", "company history", "company overview")
 DESIGN_CONTEXT = ("fabrication", "manufactur", "prototype", "3d print", "mechanical", "structural", "robot", "robotics", "material", "topological", "adhesive", "actuat")
 PHILOSOPHY_CONCEPTS = ("philosophy", "philosophical", "metaphysics", "epistemology", "phenomenology", "ethics", "meaning", "existence", "consciousness", "mind", "value", "normative", "moral", "argument")
-TECHNICAL_ONTOLOGY_LURES = ("domain ontology", "biomedical ontology", "ontology normalization", "retrieval", "data catalog", "magnetic materials")
+TECHNICAL_ONTOLOGY_LURES = ("domain ontology", "biomedical ontology", "gene ontology", "gene ontology enrichment", "ontology enrichment", "ontology annotation", "ontology-based", "ontology normalization", "retrieval", "data catalog", "magnetic materials")
 SEMICONDUCTOR_CONTEXT = ("chip architecture", "processor", "cpu", "gpu", "accelerator", "integrated circuit", "microelectronics", "fabrication", "foundry", "process node", "lithography", "wafer", "packaging", "memory device")
-EDUCATION_CONTEXT = ("engineering education", "science education", "technology education", "computer science education", "robotics education", "medical education", "biomedical education", "design education", "stem education", "engineering student", "science student", "technical curriculum")
+EDUCATION_CONTEXT = ("engineering education", "science education", "technology education", "computer science education", "robotics education", "medical education", "biomedical education", "design education", "stem education", "engineering student", "science student", "technical curriculum", "student agency", "academic model", "academic models", "academic opportunity", "academic opportunities", "curriculum design", "pedagogy", "teaching method", "learning system", "instructional design", "course design", "classroom teaching", "student learning", "educational program", "degree program", "coursework")
 MINDFULNESS_CONTEXT = ("mindfulness practice", "mindfulness intervention", "mindfulness training", "meditation practice", "meditation intervention", "meditation training", "present-moment awareness", "contemplative practice")
 MINDFULNESS_LURES = ("mediating role", "mediator", "work engagement", "job crafting", "employee engagement")
 PHILOSOPHY_HOUSEKEEPING = ("placement & aos", "mini-heap", "weekly update", "open thread", "job market", "appointments", "site update", "resources update")
@@ -135,8 +140,11 @@ RELEASE_SUBSTANCE = {
     "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "process node", "fabrication"),
     "computer_engineering": ("processor", "cpu", "gpu", "accelerator", "embedded", "hardware", "architecture"),
     "memory_systems": ("dram", "hbm", "cache", "memory hierarchy", "processing in memory"),
-    "biorobotics": ("robot", "robotics", "simulation", "locomotion", "actuator"),
-    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "bionic limb", "neuroprosthetic", "myoelectric", "prosthetic socket"),
+    "biorobotics": ("robot", "robotics", "simulation", "locomotion", "actuator", "rehabilitation", "wearable robot", "assistive robotics"),
+    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "bionic limb", "neuroprosthetic", "myoelectric", "prosthetic socket", "sensory feedback", "tactile feedback"),
+    "biomechanics": ("biomechanic", "gait", "locomotion", "kinematic", "kinetic", "motion capture", "force plate", "motor control"),
+    "engineering": ("engineering", "mechanism", "robotics", "rehabilitation engineering", "assistive technology"),
+    "design": ("design", "fabrication", "prototype", "bio-inspired design", "assistive design"),
     "open_source": ("open source", "opensource", "linux", "release", "repository"),
     "artificial_intelligence": ("artificial intelligence", "machine learning", "neural network", "model", "inference"),
     "bioinformatics": ("bioinformatics", "genomics", "genome", "proteomics", "sequence"),
@@ -153,13 +161,13 @@ def has_term(text: str, vocabulary: tuple[str, ...]) -> bool:
                for term in vocabulary)
 
 ACADEMIC = {
-    "biorobotics": 'all:"soft robotics" OR all:biorobotics OR all:"bio-inspired robot"',
-    "prosthetics": 'all:"prosthetic hand" OR all:"prosthetic limb" OR all:neuroprosthetic OR all:"bionic limb"',
-    "biomechanics": 'all:biomechanics OR all:exoskeleton OR all:locomotion',
+    "biorobotics": 'all:"soft robotics" OR all:biorobotics OR all:"bio-inspired robot" OR all:"robot-assisted rehabilitation"',
+    "prosthetics": 'all:"prosthetic hand" OR all:"prosthetic limb" OR all:neuroprosthetic OR all:"bionic limb" OR all:myoelectric',
+    "biomechanics": 'all:biomechanics OR all:exoskeleton OR all:locomotion OR all:"motion capture" OR all:neuromechanics',
     "engineering": 'cat:cs.RO',
     "design": 'all:"bio-inspired" OR all:robotics OR all:design',
     "education": 'all:education OR all:pedagogy OR all:learning',
-    "biomedical": 'all:biomedical OR all:"medical device" OR all:"health technology"',
+    "biomedical": 'all:biomedical OR all:"medical device" OR all:"health technology" OR all:"rehabilitation engineering" OR all:"medical robotics"',
     "bioinformatics": 'all:bioinformatics OR all:"computational biology" OR all:genomics',
     "open_source": 'all:"open source" OR all:opensource OR all:linux',
     "artificial_intelligence": 'all:"artificial intelligence" OR all:"machine learning" OR all:"neural network"',
@@ -182,12 +190,13 @@ BREADTH_QUERIES = {
     "education": "education OR university OR school OR teaching OR curriculum",
 }
 FOCUSED_QUERIES = {
-    "biorobotics": '"biorobotics" OR "bio-inspired robotics" OR "soft robotics" OR "robot-assisted rehabilitation"',
-    "prosthetics": '"prosthetic limb" OR neuroprosthetic OR bionic OR myoelectric',
-    "biomechanics": '"gait analysis" OR biomechanics OR locomotion OR "motion capture"',
-    "biomedical": '"biomedical engineering" OR "medical device" OR "clinical engineering"',
+    "biorobotics": '"biorobotics" OR "bio-inspired robotics" OR "soft robotics" OR "robot-assisted rehabilitation" OR "rehabilitation robotics" OR "wearable robot"',
+    "prosthetics": '"prosthetic limb" OR neuroprosthetic OR bionic OR myoelectric OR "prosthetic socket" OR "sensory feedback"',
+    "biomechanics": '"gait analysis" OR biomechanics OR locomotion OR "motion capture" OR neuromechanics OR "force plate"',
+    "biomedical": '"biomedical engineering" OR "medical device" OR "clinical engineering" OR "rehabilitation engineering" OR "medical robotics"',
     "bioinformatics": 'bioinformatics OR genomics OR "computational biology"',
-    "engineering": '"engineering education" OR "robotics education" OR "computer engineering"',
+    "engineering": '"engineering education" OR "robotics education" OR "computer engineering" OR "rehabilitation engineering"',
+    "design": '"bio-inspired design" OR "assistive design" OR "human-centered design" OR robotics OR fabrication',
     "philosophy": 'philosophy OR metaphysics OR epistemology OR ethics OR argument',
     "mysticism": 'mysticism OR spirituality OR contemplative OR meditation',
     "mindfulness": '"mindfulness practice" OR "meditation practice" OR contemplative',
@@ -225,8 +234,23 @@ def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bo
     if topic == "education":
         return has_term(text, EDUCATION_CONTEXT)
     if topic == "biomedical":
-        if not has_term(text, BIOMEDICAL_CONTEXT):
+        if not has_term(text, BIOMEDICAL_ENGINEERING_CONTEXT):
             return False
+    if topic == "biorobotics":
+        if not has_term(text, BIOROBOTICS_CONTEXT):
+            return False
+    if topic == "prosthetics":
+        if not has_term(text, PROSTHETICS_CONTEXT):
+            return False
+    if topic == "engineering":
+        if not has_term(text, ENGINEERING_CONTEXT):
+            return False
+    if topic == "psychology":
+        if not has_term(text, PSYCHOLOGY_CONCEPT_TERMS):
+            return False
+        if has_term(text, PSYCHOLOGY_CLINICAL_LURES):
+            if not has_term(title_text, ("psychology", "psychological")):
+                return False
     if topic == "semiconductors":
         title_context = has_term(title_text, SEMICONDUCTOR_CONTEXT)
         context_hits = sum(has_term(text, (term,)) for term in SEMICONDUCTOR_CONTEXT)
@@ -245,18 +269,15 @@ def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bo
         if has_term(text, TECHNICAL_ONTOLOGY_LURES) and not has_term(text, PHILOSOPHY_CONCEPTS):
             return False
     if topic == "biomechanics":
-        context_hits = sum(has_term(text, (term,)) for term in BIOMECHANICS_CONTEXT)
-        if not has_term(title_text, BIOMECHANICS_CONTEXT) and context_hits < 2:
-            return False
-    if topic == "psychology" and has_term(text, PSYCHOLOGY_CLINICAL_LURES):
-        if not has_term(title_text, ("psychology", "psychological")):
+        context_hits = sum(has_term(text, (term,)) for term in BIOMECHANICS_CORE_CONTEXT)
+        if not has_term(title_text, BIOMECHANICS_CORE_CONTEXT) and context_hits < 2:
             return False
     if topic == "design":
         context_hits = sum(has_term(text, (term,)) for term in DESIGN_CONTEXT)
         if not has_term(title_text, DESIGN_CONTEXT) and context_hits < 2:
             return False
-        if has_term(text, AUTOMOTIVE_LURES):
-            return False
+    if has_term(text, AUTOMOTIVE_LURES):
+        return False
     hardware_topics = BRANDED_TOPICS | {"computer_engineering", "computer_architecture", "semiconductors"}
     if topic in hardware_topics:
         if has_term(text, COMPANY_EXPLAINER_LURES) and not has_term(text, SPECIALIST_HARDWARE):
@@ -436,6 +457,11 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
         "semiconductors": ("NVIDIA Blog", "https://blogs.nvidia.com/feed/", "semiconductors", "official statement"),
         "engineering": ("LWN", "https://lwn.net/headlines/newrss", "engineering", "journalism"),
     }
+    domain_rss_catalog = {
+        "biorobotics": ("MIT News Robotics", "https://news.mit.edu/topic/mitrobotics-rss.xml", "biorobotics", "research news"),
+        "engineering": ("The Robot Report", "https://www.therobotreport.com/feed/", "engineering", "journalism"),
+        "biomedical": ("eLife", "https://elifesciences.org/rss/recent.xml", "biomedical", "research result"),
+    }
     seen_rss: set[str] = set()
     rss_topics = [topic for topic in focused_topics if topic != "psychology"]
     rss_topics.extend(topic for topic in focused_topics if topic == "psychology")
@@ -446,6 +472,11 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
             requests.append(Request("rss", source[0], source[1], source[2], source[3]))
             seen_rss.add(source[1])
 
+    for topic in focused_topics:
+        source = domain_rss_catalog.get(topic)
+        if source and source[1] not in seen_rss:
+            requests.append(Request("rss", source[0], source[1], source[2], source[3]))
+            seen_rss.add(source[1])
     for topic in focused_topics:
         query = FOCUSED_QUERIES.get(topic, " OR ".join(terms(topic)[:6]))
         requests.append(Request("rss", f"Google News · {topic}", "https://news.google.com/rss/search?" + urlencode({
@@ -477,8 +508,8 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
                 Request("rss", "Kosovo government", "https://kryeministri.rks-gov.net/en/feed/", "local", "official statement", True),
             ))
 
-    return DiscoveryPlan(6, end.isoformat(), start.isoformat(), asdict(profile), budgets,
-                         round_robin_requests(requests, budgets.queries))
+    return DiscoveryPlan(7, end.isoformat(), start.isoformat(), asdict(profile), budgets,
+                          round_robin_requests(requests, budgets.queries))
 
 
 
