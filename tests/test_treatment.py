@@ -2,13 +2,59 @@ from ereader_digest.discovery import Signal
 from ereader_digest.treatment import treat_signal
 
 
-def _signal(kind: str, topic: str, text: str, *, local: bool = False) -> Signal:
-    return Signal("treatment-id", "Treatment subject", "https://source.test/story", "Source",
+def _signal(kind: str, topic: str, text: str, *, local: bool = False,
+            title: str = "Treatment subject") -> Signal:
+    return Signal("treatment-id", title, "https://source.test/story", "Source",
                   "2026-09-12T00:00:00+00:00", text, kind, topic, "en", local)
 
 
 def _long(*paragraphs: str) -> str:
     return "\n".join((*paragraphs, "filler " * 1401))
+
+
+def test_source_text_filters_podcast_navigation_and_promotion():
+    result = treat_signal(_signal(
+        "journalism", "biorobotics", """Treatment subject
+Salar al Khafaji, founder and CEO of Monumental.
+
+In Episode 261, we learn about Walls as a Service and the construction opportunity for robotics.
+
+Our guest is Salar al Khafaji, founder and CEO of Monumental. He is focused on bringing scalable automation to construction.
+
+Be sure to catch our prior coverage this week of Monumental.
+
+Show timeline
+7:05 – News of the week
+Agility Robotics reports $1.8M revenue ahead of a humanoid SPAC
+Sponsors
+Thanks to our sponsors who make this content possible.
+""", title="Treatment subject"))
+
+    assert result.publication_ready
+    assert "Walls as a Service" in result.body
+    assert "Agility Robotics" not in result.body
+    assert "Sponsors" not in result.body
+
+
+def test_source_text_filters_repeated_headline_with_source_suffix():
+    title = "Researchers build a wearable robot for safer rehabilitation after spinal injury"
+    result = treat_signal(_signal(
+        "journalism", "biorobotics", f"""{title}
+{title} - Source
+
+The prototype uses force sensors to adapt assistance during walking trials.""",
+        title=title))
+
+    assert f"{title} - Source" not in result.body
+    assert "force sensors" in result.body
+
+
+def test_headline_only_source_is_not_publication_ready():
+    result = treat_signal(_signal(
+        "web search", "psychology", "Treatment subject", title="Treatment subject"))
+
+    assert not result.publication_ready
+    assert result.publication_reason == "source text contains no substantive article content"
 
 
 def test_research_treatment_keeps_method_result_and_limitation():

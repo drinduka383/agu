@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import html
 import math
 import re
+import unicodedata
 
 from .discovery import Signal
 
@@ -22,6 +23,8 @@ class TreatmentResult:
     treated_words: int
     selected_sentences: int
     selected_evidence: tuple[str, ...] = ()
+    publication_ready: bool = True
+    publication_reason: str | None = None
 
 
 _KIND_LABELS = {
@@ -58,6 +61,23 @@ _NOISE_PREFIXES = (
     "skip to ", "follow:", "subscribe", "sign up", "share on ", "share this",
     "advertisement", "advertising", "keyword:", "about this site", "privacy policy",
 )
+
+
+_SOURCE_STOP_LINES = frozenset({
+    "show timeline", "timeline", "news of the week", "sponsors", "sponsor content",
+})
+
+_SOURCE_NOISE_PREFIXES = (
+    "be sure to catch", "thanks to our sponsors", "to learn how you can sponsor",
+    "would you like to be a guest", "register now and help us celebrate",
+    "the post ", "sponsored by",
+)
+
+
+_SOURCE_SUFFIX_MARKERS = frozenset({
+    "com", "daily", "herald", "journal", "magazine", "media", "net", "news",
+    "org", "post", "press", "review", "times", "tribune", "wire",
+})
 
 _RESEARCH_METHOD = (
     "study", "research", "researchers", "survey", "participants", "sample", "tested",
@@ -171,17 +191,23 @@ def _is_noise(line: str) -> bool:
 def _content_lines(signal: Signal) -> list[str]:
     raw = [_normalise(line) for line in signal.text.splitlines()]
     raw = [line for line in raw if line]
-    title = _normalise(signal.title).casefold()
+    title_text = _normalise(signal.title)
+    title = title_text.casefold()
     title_index = next((i for i, line in enumerate(raw)
                         if line.casefold() == title or line.casefold().startswith(title)), None)
 
     # Analysis and essays often put a useful study abstract before the title.
     # Other linked-page enrichments have long navigation headers, so begin at
-    # their article title.
-    if title_index is not None and signal.kind not in {"analysis", "essay"}:
-        raw = raw[title_index + 1:]
-    elif title_index is not None:
-        raw = raw[:title_index] + raw[title_index + 1:]
+    # their article title while retaining any summary joined to that title.
+    if title_index is not None:
+        title_line = raw[title_index]
+        remainder = title_line[len(title_text):].lstrip(" -:|–—")
+        if signal.kind not in {"analysis", "essay"}:
+            raw = raw[title_index + 1:]
+            if remainder:
+                raw.insert(0, remainder)
+        else:
+            raw = raw[:title_index] + ([remainder] if remainder else []) + raw[title_index + 1:]
 
     lines: list[str] = []
     skip_metadata_value = False
@@ -224,7 +250,83 @@ def _content_lines(signal: Signal) -> list[str]:
     return lines
 
 
-_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])(?:[\"”']*)\s+(?=[A-Z0-9“\"'])")
+def _canonical_tokens(value: str) -> tuple[str, ...]:
+    value = unicodedata.normalize("NFKC", value).casefold().replace("&", " and ")
+    return tuple(re.findall(r"[^\W_]+", value))
+
+
+def _source_suffixes(signal: Signal) -> tuple[tuple[str, ...], ...]:
+    candidates: list[tuple[str, ...]] = []
+    values = [signal.source]
+    if signal.url:
+        values.append(signal.url.split("//", 1)[-1].split("/", 1)[0])
+    for value in values:
+        for part in re.split(r"\s*[·|/]\s*", value):
+            tokens = _canonical_tokens(part)
+            if tokens:
+                candidates.append(tokens)
+
+    title_parts = re.split(r"\s+(?:[-–—|·:])\s+", _normalise(signal.title))
+    if len(title_parts) > 1:
+        suffix = title_parts[-1]
+        tokens = _canonical_tokens(suffix)
+        folded = suffix.casefold()
+        if (tokens and (re.search(r"(?:https?://|www\.|\.com\b|\.org\b|\.net\b|\.io\b)", folded)
+                        or any(marker in tokens for marker in _SOURCE_SUFFIX_MARKERS))):
+            candidates.append(tokens)
+
+    unique: list[tuple[str, ...]] = []
+    for candidate in sorted(candidates, key=len, reverse=True):
+        if candidate not in unique:
+            unique.append(candidate)
+    return tuple(unique)
+
+
+def _headline_variants(tokens: tuple[str, ...], suffixes: tuple[tuple[str, ...], ...]) -> set[tuple[str, ...]]:
+    variants = {tokens}
+    changed = True
+    while changed:
+        changed = False
+        for current in tuple(variants):
+            for suffix in suffixes:
+                if len(current) > len(suffix) and current[-len(suffix):] == suffix:
+                    shortened = current[:-len(suffix)]
+                    if shortened not in variants:
+                        variants.add(shortened)
+                        changed = True
+    return variants
+
+
+def _headline_equivalent(signal: Signal, line: str) -> bool:
+    suffixes = _source_suffixes(signal)
+    title = _canonical_tokens(signal.title)
+    body = _canonical_tokens(line)
+    return bool(_headline_variants(title, suffixes) & _headline_variants(body, suffixes))
+
+
+def _source_lines(signal: Signal) -> list[str]:
+    """Keep article text while dropping common feed and page-promotion residue."""
+    lines: list[str] = []
+    for line in _content_lines(signal):
+        lower = line.casefold()
+        if lower in _SOURCE_STOP_LINES or lower.startswith(("show timeline", "sponsors", "the post ")):
+            break
+        if lower.startswith("the robot report podcast"):
+            continue
+        if re.fullmatch(r"\d{1,2}:\d{2}\s*[-–]\s*.+", line):
+            continue
+        if any(lower.startswith(prefix) for prefix in _SOURCE_NOISE_PREFIXES):
+            continue
+        if _is_noise(line):
+            continue
+        if (not re.search(r"[.!?][\"”']*$", line)
+                and _word_count(line) < 12):
+            continue
+        lines.append(line)
+    return [line for line in lines if not _headline_equivalent(signal, line)]
+
+
+_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])(?:[\"”']*)\s+(?=[A-Za-z0-9“\"'])")
 
 
 def _sentences(signal: Signal) -> list[_Sentence]:
@@ -431,14 +533,15 @@ def _render(result_type: str, signal: Signal, evidence: list[str], new_facts: li
     return body, max(1, math.ceil(words / 200))
 
 
-def _verbatim(signal: Signal, new_facts: list[str]) -> tuple[str, int]:
+def _verbatim(signal: Signal, new_facts: list[str], source_lines: list[str] | None = None) -> tuple[str, int]:
     kind_label = _KIND_LABELS.get(signal.kind, signal.kind.title())
     paragraphs = [f"<p><em>{html.escape(kind_label)}</em></p>"]
     if new_facts:
         paragraphs.append("<p><strong>Update</strong></p>")
         paragraphs.extend(f"<p>{html.escape(sentence)}</p>" for sentence in new_facts)
         paragraphs.append("<p><strong>Source context</strong></p>")
-    paragraphs.extend(f"<p>{html.escape(part)}</p>" for part in signal.text.splitlines() if part.strip())
+    paragraphs.extend(f"<p>{html.escape(part)}</p>"
+                      for part in (source_lines if source_lines is not None else _source_lines(signal)))
     paragraphs.append(f'<p>Source: <a href="{html.escape(signal.url, quote=True)}">{html.escape(signal.source)}</a></p>')
     body = "\n".join(paragraphs)
     words = _word_count(signal.title + " " + re.sub(r"<[^>]+>", " ", html.unescape(body))
@@ -447,17 +550,24 @@ def _verbatim(signal: Signal, new_facts: list[str]) -> tuple[str, int]:
 
 
 def treat_signal(signal: Signal, new_facts: list[str] | None = None) -> TreatmentResult:
-    """Treat supplied source material without inventing or silently rejecting it."""
+    """Treat supplied source material without inventing or silently rewriting it."""
     updates = tuple(new_facts or ())
     source_words = _word_count(signal.text)
     if source_words <= 1400:
-        body, minutes = _verbatim(signal, list(updates))
+        source_lines = _source_lines(signal)
+        body, minutes = _verbatim(signal, list(updates), source_lines)
+        publication_ready = bool(source_lines)
+        reason = (None if publication_ready
+                  else "source text contains no substantive article content")
         return TreatmentResult(body, minutes, "source-text", source_words,
-                               _word_count(body), 0, ())
+                               _word_count(body), 0, (), publication_ready, reason)
 
     treatment_type = _treatment_type(signal)
     selected = _select(_sentences(signal), treatment_type)
     evidence = tuple(sentence.text for sentence in selected)
     body, minutes = _render(treatment_type, signal, list(evidence), list(updates))
+    publication_ready = bool(evidence)
+    reason = None if publication_ready else "treatment produced no substantive source evidence"
     return TreatmentResult(body, minutes, treatment_type, source_words,
-                           _word_count(body), len(evidence), evidence)
+                           _word_count(body), len(evidence), evidence,
+                           publication_ready, reason)
