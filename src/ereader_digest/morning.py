@@ -9,7 +9,6 @@ import argparse
 import asyncio
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
-import html
 import json
 import math
 from pathlib import Path
@@ -18,9 +17,10 @@ from urllib.parse import urlsplit
 
 from .config import load_reader_profile
 from .discovery import (GENERIC_TOPICS, Signal, academic_quality, capture, compile_plan, fingerprint,
-                         has_term, normalize_snapshot, plain, profile_topic_matches, release_has_substance, terms, topic_matches, write_json)
+                         has_term, normalize_snapshot, profile_topic_matches, release_has_substance, terms, topic_matches, write_json)
 from .epub import build_epub
 from .models import ArticleImage, Edition, FeedConfig, Item, PublicationConfig, ReaderProfile
+from .treatment import TreatmentResult, treat_signal
 
 
 UTILITY = ("exhibition", "festival", "concert", "workshop", "application", "deadline",
@@ -220,28 +220,36 @@ def clusters(signals: list[Signal]) -> list[list[Signal]]:
 
 
 def treatment(signal: Signal, new_facts: list[str] | None = None) -> tuple[str, int]:
-    """Whole available source text, with explicit scope; no abstract compression."""
-    label = {"research preprint": "Research preprint · author abstract; not peer-review verification",
-             "research result": "Research result · OpenAlex metadata and abstract",
-             "research news": "Research news · publisher feed text",
-             "release notes": "Release · maintainer notes",
-             "official statement": "Official statement · issuing body's account",
-             "analysis": "Analysis · publisher feed text",
-             "essay": "Essay · publisher feed text",
-             "web search": "Web search · syndicated feed text",
-             "journalism": "Reporting · publisher feed text"}[signal.kind]
-    paragraphs = [f"<p><em>{html.escape(label)}</em></p>"]
-    if new_facts:
-        paragraphs.append("<p><strong>Update</strong></p>")
-        paragraphs.extend(f"<p>{html.escape(sentence)}</p>" for sentence in new_facts)
-        paragraphs.append("<p><strong>Source context</strong></p>")
-    paragraphs.extend(f"<p>{html.escape(part)}</p>" for part in signal.text.splitlines() if part.strip())
-    paragraphs.append(f'<p>Source: <a href="{html.escape(signal.url, quote=True)}">{html.escape(signal.source)}</a></p>')
-    body = "\n".join(paragraphs)
-    # Canonical renderer displays title and source/date metadata, charged too.
-    words = len((signal.title + " " + plain(body) + " " + signal.source + " " + (signal.published or "")).split())
-    minutes = max(1, math.ceil(words / 200))
-    return body, minutes
+    result = treat_signal(signal, new_facts)
+    return result.body, result.minutes
+
+
+def _apply_treatment(row: dict, result: TreatmentResult) -> None:
+    row["treatment_cost_seconds"] = result.minutes * 60
+    row["cost_seconds"] = result.minutes * 60
+    row["treatment_type"] = result.treatment_type
+    row["treatment"] = result.treatment_type
+    row["treatment_source_words"] = result.source_words
+    row["treatment_output_words"] = result.treated_words
+    row["treatment_selected_sentences"] = result.selected_sentences
+    row["treatment_evidence"] = list(result.selected_evidence)
+    row["treatment_ready"] = True
+    row["treatment_required"] = False
+    row["treatment_status"] = ("treated" if row.get("treatment_was_required")
+                                else "treatment-ready")
+    row["reasons"] = [reason for reason in row["reasons"]
+                      if reason not in row["treatment_reasons"]]
+
+
+def _edition_item(row: dict, signal: Signal, result: TreatmentResult, end: datetime) -> Item:
+    section = ("Research" if signal.kind == "research preprint" else
+               "Releases" if signal.kind == "release notes" else
+               "Local" if signal.local else "Reading")
+    published_value = signal.event_date + "T00:00:00+00:00" if signal.event_date else signal.published
+    return Item(fingerprint(row["id"]), fingerprint(row["publisher"])[:12],
+                row["publisher"], 0, signal.identity, signal.url, signal.title, None,
+                datetime.fromisoformat(published_value.replace("Z", "+00:00")), end,
+                result.body, True, result.minutes, None, section)
 
 
 def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) -> tuple[Edition, dict, dict]:
@@ -358,9 +366,13 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
                "specific_match_scores": specific_scores, "specific_match_details": specific_score_details,
                "broad_match_scores": broad_scores, "editorial_reasons": editorial_reasons,
                "editorially_admissible": not editorial_reasons, "selection_reasons": [], "selected": False,
-               "treatment_required": treatment_required, "treatment_ready": not treatment_required,
+               "treatment_required": treatment_required, "treatment_was_required": treatment_required,
+               "treatment_ready": not treatment_required,
                "treatment_status": "treatment-required" if treatment_required else "treatment-ready",
-               "treatment_reasons": treatment_reasons, "treatment": "extraction or summarization required" if treatment_required else "whole available source text",
+               "treatment_type": "pending" if treatment_required else "source-text",
+               "treatment_reasons": treatment_reasons, "treatment": "extraction or summarization required" if treatment_required else "source-text",
+               "treatment_source_words": source_text_words, "treatment_output_words": None,
+               "treatment_selected_sentences": 0, "treatment_evidence": [],
                "treatment_cost_seconds": None, "cost_seconds": None, "publication_reasons": [],
                "publication_status": "not selected", "published_to_edition": False,
                "reasons": list(editorial_reasons)}
@@ -419,22 +431,21 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         row["composition_penalty"] = penalty
         signal = prepared[row["id"]]
         if row["treatment_required"]:
-            row["publication_status"] = "selected; treatment required"
-            row["reasons"].extend(row["treatment_reasons"])
+            result = treat_signal(signal, facts(signal.text) if row["history"] == "textual update" else None)
+            _apply_treatment(row, result)
+            row["publication_status"] = "selected; treated"
+            items.append(_edition_item(row, signal, result, end))
+            row["published_to_edition"] = True
+            row["publication_status"] = "published"
+            next_history["stories"][row["id"]] = {
+                "facts": facts(signal.text), "published_in": end.isoformat(), "title": signal.title,
+            }
             continue
 
-        body, minutes = treatment(signal, facts(signal.text) if row["history"] == "textual update" else None)
-        row["treatment_cost_seconds"] = minutes * 60
-        row["cost_seconds"] = minutes * 60
+        result = treat_signal(signal, facts(signal.text) if row["history"] == "textual update" else None)
+        _apply_treatment(row, result)
         row["publication_status"] = "selected; treatment-ready"
-        section = ("Research" if signal.kind == "research preprint" else
-                   "Releases" if signal.kind == "release notes" else
-                   "Local" if signal.local else "Reading")
-        published_value = signal.event_date + "T00:00:00+00:00" if signal.event_date else signal.published
-        items.append(Item(fingerprint(row["id"]), fingerprint(row["publisher"])[:12],
-                          row["publisher"], 0, signal.identity, signal.url, signal.title, None,
-                          datetime.fromisoformat(published_value.replace("Z", "+00:00")), end,
-                          body, True, minutes, None, section))
+        items.append(_edition_item(row, signal, result, end))
         used += row["cost_seconds"]
         for key, value in dimensions.items():
             if value is not None:
@@ -445,6 +456,7 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
             "facts": facts(signal.text), "published_in": end.isoformat(), "title": signal.title,
         }
 
+    used = sum(item.estimated_reading_minutes * 60 for item in items)
     for row in rows:
         if not row["editorially_admissible"] or row["selected"]:
             continue
@@ -524,6 +536,7 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
                                 "company_mix": company_mix, "kind_mix": kind_mix},
               "treatment_summary": {"selected": len(selected_rows),
                                     "required": sum(row["treatment_required"] for row in selected_rows),
+                                    "treated": sum(row["treatment_was_required"] for row in selected_rows),
                                     "ready": sum(row["treatment_ready"] for row in selected_rows),
                                     "published": sum(row["published_to_edition"] for row in selected_rows)},
               "enrichment": {"attempted": sum(o.get("enrichment_count", 0) for o in snapshot["observations"]),
@@ -531,9 +544,9 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
                              "selected_enriched": sum(r["selected"] and any(p.get("enriched") for p in r.get("provenance", [])) for r in rows)},
               "decisions": rows, "limitations": ["Exact-identity/title clustering; semantic paraphrases may remain separate.",
               "Textual additions are update evidence, not verified material changes in the world.",
-              "Research treatment preserves entire supplied abstract, not full paper or independent peer-review assessment.",
+              "Research treatment preserves supplied evidence from the source, not the full paper or independent peer-review assessment.",
               "Feed text can lack mechanism or event details; no linked-page extraction or fabricated completion.",
-              "Editorial selection is separate from current whole-text treatment; selected stories may require extraction or summarization.",
+              "Long selected sources receive deterministic content-aware extractive treatment; no AI service is required.",
               "No inferred world-event importance; generic headlines do not bypass specific attention admission."]}
     return edition, report, next_history
 
@@ -597,7 +610,7 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     lines = [f"# {name}: {end.date()}", "", f"Window: {plan.start} to {plan.end}",
              f"Reading: {report['used_seconds'] // 60}/{profile.target_reading_minutes} minutes",
              f"Editorially admissible: {report['editorially_admissible']}",
-             f"Editorial shortlist: {len(shortlist)}; treatment required: {report['treatment_summary']['required']}; treatment-ready: {report['treatment_summary']['ready']}",
+             f"Editorial shortlist: {len(shortlist)}; treated: {report['treatment_summary']['treated']}; treatment-ready: {report['treatment_summary']['ready']}",
              "", "## Editorial shortlist"]
     lines.extend(f"- {row['title']} [{row['publication_status']}]" for row in shortlist)
     lines.extend(["", "## Published"])
@@ -605,7 +618,7 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     lines.extend(["", "## Provider observations"])
     lines.extend(f"- {o['request']['source']} / {o['request']['topic']}: {o.get('error', str(o.get('normalized_count', 0)) + ' candidates')}" for o in snapshot["observations"])
     lines.extend(["", "## Decisions"])
-    lines.extend(f"- {r['title']}: editorially_admissible={r['editorially_admissible']}; selected={r['selected']}; treatment={r['treatment_status']}; status={r['publication_status']}; why={'; '.join(r['reasons']) or 'none'}; attention={r['attention']}, specificity={r['specificity']}, credibility={r['credibility']}, familiarity={r['familiarity']}, history={r['history']}, cost={r['cost_seconds']}s" for r in report["decisions"])
+    lines.extend(f"- {r['title']}: editorially_admissible={r['editorially_admissible']}; selected={r['selected']}; treatment={r['treatment_status']} ({r.get('treatment_type', 'unknown')}); status={r['publication_status']}; why={'; '.join(r['reasons']) or 'none'}; attention={r['attention']}, specificity={r['specificity']}, credibility={r['credibility']}, familiarity={r['familiarity']}, history={r['history']}, cost={r['cost_seconds']}s" for r in report["decisions"])
     lines.extend(["", "## Limits", *["- " + value for value in report["limitations"]]])
     (output / "diagnostics.md").write_text("\n".join(lines) + "\n")
     if not edition.items and not report["selected_titles"]:

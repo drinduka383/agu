@@ -255,7 +255,7 @@ def test_compose_reports_and_selects_enriched_story():
 
 
 
-def test_compose_shortlists_long_evidence_and_defers_treatment():
+def test_compose_treats_long_selected_evidence():
     payload = b'''<?xml version="1.0"?><rss version="2.0"><channel>
     <item><title>Soft robotics study</title><link>https://source.test/story</link>
     <pubDate>Sat, 12 Sep 2026 07:00:00 GMT</pubDate>
@@ -272,14 +272,18 @@ def test_compose_shortlists_long_evidence_and_defers_treatment():
 
     decision = report["decisions"][0]
     assert report["selected_titles"] == ["Soft robotics study"]
-    assert report["published_titles"] == []
-    assert report["treatment_summary"] == {"selected": 1, "required": 1, "ready": 0, "published": 0}
+    assert report["published_titles"] == ["Soft robotics study"]
+    assert report["treatment_summary"] == {"selected": 1, "required": 0, "treated": 1, "ready": 1, "published": 1}
+    assert report["used_seconds"] == 60
     assert decision["editorially_admissible"] is True
     assert decision["selected"] is True
-    assert decision["treatment_required"] is True
-    assert decision["treatment_ready"] is False
-    assert decision["publication_status"] == "selected; treatment required"
-    assert edition.items == ()
+    assert decision["treatment_was_required"] is True
+    assert decision["treatment_required"] is False
+    assert decision["treatment_ready"] is True
+    assert decision["treatment_status"] == "treated"
+    assert decision["treatment_type"] == "extractive-research"
+    assert decision["publication_status"] == "published"
+    assert edition.items[0].estimated_reading_minutes == 1
 
 
 
