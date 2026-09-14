@@ -75,14 +75,14 @@ class Signal:
 
 # Topic vocabulary is explicit and inspectable, not inferred demographic data.
 TERMS = {
-    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy"),
-    "risc_v": ("risc-v", "risc v"), "fpga": ("fpga", "field programmable"),
+    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy", "chip design", "hardware architecture", "eda", "asic", "verification"),
+    "risc_v": ("risc-v", "risc v"), "fpga": ("fpga", "field programmable", "synthesis", "verilog", "vhdl", "place and route"),
     "memory_systems": ("memory system", "dram", "hbm", "cache", "memory hierarchy"),
-    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "embedded", "accelerator", "system-on-chip"),
-    "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "foundry"),
+    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "embedded", "accelerator", "system-on-chip", "chip design", "hardware design", "asic", "eda", "verification", "silicon"),
+    "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "foundry", "chip design", "asic", "eda", "lithography", "wafer", "euv", "photomask", "tsmc"),
     "nvidia": ("nvidia", "nvlink", "cuda"),
     "arm": ("arm architecture", "arm cpu", "cortex", "neoverse"),
-    "intel": ("intel", "x86", "foundry", "xeon"),
+    "intel": ("intel", "x86", "foundry", "xeon", "high-na euv", "euv", "lithography", "wafer", "photomask", "semiconductor manufacturing"),
     "apple_silicon": ("apple silicon", "m-series", "neural engine"),
     "3d_technology": ("3d technology", "3d printing", "additive manufacturing"),
     "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "biomimetic robot", "soft robotics", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "biohybrid robot"),
@@ -108,7 +108,7 @@ BRANDED_TOPICS = frozenset({"nvidia", "arm", "intel", "apple_silicon"})
 BRAND_CONTEXT = {
     "nvidia": ("nvlink", "cuda", "xpu", "gpu accelerator", "tensor", "hbm", "rack-scale", "data center", "inference"),
     "arm": ("arm architecture", "arm cpu", "cortex", "neoverse", "instruction set", "processor", "chip", "silicon"),
-    "intel": ("x86", "processor", "cpu", "gpu", "chip", "silicon", "semiconductor", "foundry", "accelerator"),
+    "intel": ("x86", "processor", "cpu", "gpu", "chip", "silicon", "semiconductor", "foundry", "accelerator", "high-na euv", "euv", "lithography", "wafer", "photomask", "semiconductor manufacturing"),
     "apple_silicon": ("apple silicon", "m-series", "neural engine", "processor", "gpu", "chip", "architecture"),
 }
 CONSUMER_LURE_TERMS = ("gaming", "video game", "gamescom", "geforce now", "game launch", "gamers", "play games")
@@ -127,6 +127,16 @@ DESIGN_CONTEXT = ("fabrication", "manufactur", "prototype", "3d print", "mechani
 PHILOSOPHY_CONCEPTS = ("philosophy", "philosophical", "metaphysics", "epistemology", "phenomenology", "ethics", "meaning", "existence", "consciousness", "mind", "value", "normative", "moral", "argument")
 TECHNICAL_ONTOLOGY_LURES = ("domain ontology", "biomedical ontology", "gene ontology", "gene ontology enrichment", "ontology enrichment", "ontology annotation", "ontology-based", "ontology normalization", "retrieval", "data catalog", "magnetic materials")
 SEMICONDUCTOR_CONTEXT = ("chip architecture", "processor", "cpu", "gpu", "accelerator", "integrated circuit", "microelectronics", "fabrication", "foundry", "process node", "lithography", "wafer", "packaging", "memory device")
+
+
+# Shared low-level hardware vocabulary for semantic matching across profiles.
+HARDWARE_DESIGN_CONTEXT = (
+    "chip design", "hardware design", "asic", "fpga", "eda",
+    "electronic design automation", "design automation", "rtl", "verilog", "vhdl",
+    "synthesis", "place and route", "verification", "formal verification", "silicon",
+    "tsmc", "wafer", "mask set", "lithography", "high-na euv", "euv",
+    "photomask", "process node", "packaging", "microarchitecture",
+)
 EDUCATION_CONTEXT = ("engineering education", "science education", "technology education", "computer science education", "robotics education", "medical education", "biomedical education", "design education", "stem education", "engineering student", "science student", "technical curriculum", "student agency", "academic model", "academic models", "academic opportunity", "academic opportunities", "curriculum design", "pedagogy", "teaching method", "learning system", "instructional design", "course design", "classroom teaching", "student learning", "educational program", "degree program", "coursework")
 MINDFULNESS_CONTEXT = ("mindfulness practice", "mindfulness intervention", "mindfulness training", "meditation practice", "meditation intervention", "meditation training", "present-moment awareness", "contemplative practice")
 MINDFULNESS_LURES = ("mediating role", "mediator", "work engagement", "job crafting", "employee engagement")
@@ -251,9 +261,10 @@ def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bo
         if has_term(text, PSYCHOLOGY_CLINICAL_LURES):
             if not has_term(title_text, ("psychology", "psychological")):
                 return False
-    if topic == "semiconductors":
-        title_context = has_term(title_text, SEMICONDUCTOR_CONTEXT)
-        context_hits = sum(has_term(text, (term,)) for term in SEMICONDUCTOR_CONTEXT)
+    if topic in {"semiconductors", "computer_architecture", "computer_engineering", "fpga"}:
+        context_vocabulary = SEMICONDUCTOR_CONTEXT + HARDWARE_DESIGN_CONTEXT
+        title_context = has_term(title_text, context_vocabulary)
+        context_hits = sum(has_term(text, (term,)) for term in context_vocabulary)
         if not title_context and context_hits < 2:
             return False
     if topic == "mindfulness":
@@ -276,13 +287,13 @@ def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bo
         context_hits = sum(has_term(text, (term,)) for term in DESIGN_CONTEXT)
         if not has_term(title_text, DESIGN_CONTEXT) and context_hits < 2:
             return False
-    if has_term(text, AUTOMOTIVE_LURES):
+    if has_term(text, AUTOMOTIVE_LURES) and not has_term(text, HARDWARE_DESIGN_CONTEXT):
         return False
     hardware_topics = BRANDED_TOPICS | {"computer_engineering", "computer_architecture", "semiconductors"}
     if topic in hardware_topics:
-        if has_term(text, COMPANY_EXPLAINER_LURES) and not has_term(text, SPECIALIST_HARDWARE):
+        if has_term(text, COMPANY_EXPLAINER_LURES) and not (has_term(text, SPECIALIST_HARDWARE) or has_term(text, HARDWARE_DESIGN_CONTEXT)):
             return False
-        if has_term(text, CONSUMER_LURE_TERMS) and not has_term(text, SPECIALIST_HARDWARE):
+        if has_term(text, CONSUMER_LURE_TERMS) and not (has_term(text, SPECIALIST_HARDWARE) or has_term(text, HARDWARE_DESIGN_CONTEXT)):
             return False
     return True
 
