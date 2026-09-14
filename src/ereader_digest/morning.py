@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from .config import load_reader_profile
 from .discovery import (GENERIC_TOPICS, Signal, academic_quality, capture, compile_plan, fingerprint,
-                        normalize_snapshot, plain, profile_topic_matches, release_has_substance, topic_matches, write_json)
+                         has_term, normalize_snapshot, plain, profile_topic_matches, release_has_substance, terms, topic_matches, write_json)
 from .epub import build_epub
 from .models import ArticleImage, Edition, FeedConfig, Item, PublicationConfig, ReaderProfile
 
@@ -28,6 +28,75 @@ UTILITY = ("exhibition", "festival", "concert", "workshop", "application", "dead
            "isključen", "vode", "struje", "promet", "poez", "knjig", "teatr")
 EXCEPTION = ("evacuation", "emergency", "earthquake", "flood warning", "scholarship",
              "application deadline", "evaku", "poplav")
+
+
+# Ranking uses title anchors and bounded body evidence. Admission remains unchanged.
+RANK_ANCHORS = {
+    "biorobotics": ("biorobotics", "biorobotic", "bio-inspired robot", "soft robotics", "robot-assisted rehabilitation", "robotics", "actuator"),
+    "prosthetics": ("prosthetic", "neuroprosthetic", "bionic", "myoelectric", "amputee", "assistive device"),
+    "biomechanics": ("biomechanics", "gait", "locomotion", "kinematic", "kinetic", "joint", "motion capture"),
+    "engineering": ("mechanical engineering", "engineering design", "mechanism", "robotics", "actuator", "fabrication", "prototype", "computer memory", "memory hierarchy", "processor", "chip"),
+    "design": ("design", "fabrication", "prototype", "additive manufacturing", "material", "structural"),
+    "philosophy": ("philosophy", "philosopher", "philosophers", "philosophical", "metaphysics", "epistemology", "ethics", "argument", "meaning", "existence"),
+    "psychology": ("psychology", "psychological", "cognitive", "perception", "behavior", "emotion", "identity"),
+    "mysticism": ("mysticism", "mystical", "spirituality", "spiritual", "contemplative", "esoteric", "gnostic", "transcendence"),
+    "mindfulness": ("mindfulness", "meditation", "meditative", "contemplative", "present-moment"),
+    "culture_arts": ("culture", "cultural", "arts", "visual art", "literature", "book", "books", "poetry", "music", "film", "theater", "exhibition", "museum"),
+    "education": ("education", "educational", "teaching", "learning", "school", "university", "curriculum", "pedagogy"),
+    "biomedical": ("biomedical", "medical device", "biomedical engineering", "clinical research"),
+    "bioinformatics": ("bioinformatics", "computational biology", "genomics", "genome", "proteomics"),
+    "open_source": ("open source", "linux", "repository", "github", "release"),
+    "artificial_intelligence": ("artificial intelligence", "machine learning", "neural network", "deep learning", "inference", "model"),
+    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy"),
+    "risc_v": ("risc-v", "instruction set", "isa"),
+    "fpga": ("fpga", "synthesis", "verilog", "vhdl", "place and route"),
+    "memory_systems": ("memory system", "dram", "hbm", "cache", "memory hierarchy"),
+    "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "foundry", "process node", "lithography", "wafer", "packaging"),
+    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "accelerator", "embedded", "system-on-chip", "microarchitecture", "instruction set"),
+    "nvidia": ("nvidia", "nvlink", "cuda", "data center", "inference", "accelerator"),
+    "arm": ("arm architecture", "cortex", "neoverse", "instruction set", "processor", "cpu"),
+    "intel": ("intel", "x86", "foundry", "processor", "process node"),
+    "apple_silicon": ("apple silicon", "m-series", "neural engine", "unified memory", "processor"),
+    "3d_technology": ("3d", "3d printing", "additive manufacturing", "fabrication", "manufacturing", "prototype"),
+}
+RANK_LURES = {
+    "psychology": ("mental health", "therapy", "hospital", "patient", "disease", "drug", "ozempic", "lawyer", "teens"),
+    "philosophy": ("ethics board", "ethics investigation", "compliance", "lobbying", "city attorney", "disclosure", "complaints"),
+    "3d_technology": ("raises", "million", "funding", "network", "ghana", "market", "business", "expands"),
+    "computer_engineering": ("gains", "shares", "stock", "investor", "investment", "market", "demand", "should it be", "gaming", "games"),
+    "arm": ("gains", "shares", "stock", "investor", "investment", "market", "demand", "gaming", "games"),
+    "apple_silicon": ("gaming", "games", "consumer", "phone", "laptop", "review"),
+    "nvidia": ("gaming", "games", "geforce now", "stock", "shares", "investor"),
+    "semiconductors": ("supply chain", "market", "investor", "stock"),
+}
+
+
+def _term_count(text: str, vocabulary: tuple[str, ...]) -> int:
+    return sum(has_term(text, (term,)) for term in vocabulary)
+
+
+def story_topic_score(signal: Signal, topic: str, weight: int) -> tuple[int, dict]:
+    """Score concrete story-topic evidence for ranking without changing admission."""
+    title = signal.title
+    body = signal.text
+    vocabulary = terms(topic)
+    anchors = RANK_ANCHORS.get(topic, vocabulary)
+    lures = RANK_LURES.get(topic, ())
+    title_anchor_hits = _term_count(title, anchors)
+    title_term_hits = _term_count(title, vocabulary)
+    body_anchor_hits = _term_count(body, anchors)
+    body_term_hits = _term_count(body, vocabulary)
+    lure_hits = _term_count(title, lures)
+    raw = (30 * min(title_anchor_hits, 2) + 5 * min(title_term_hits, 4)
+           + 3 * min(body_anchor_hits, 4) + min(body_term_hits, 6))
+    lure_penalty = 5 * min(lure_hits, 3)
+    if not title_anchor_hits:
+        lure_penalty += 3 * min(lure_hits, 2)
+    score = weight * max(0, raw - lure_penalty)
+    return score, {"weight": weight, "title_anchor_hits": title_anchor_hits,
+                   "title_term_hits": title_term_hits, "body_anchor_hits": body_anchor_hits,
+                   "body_term_hits": body_term_hits, "lure_hits": lure_hits,
+                   "lure_penalty": weight * lure_penalty, "score": score}
 
 
 def lexical(text: str, topic: str, title: str | None = None) -> bool:
@@ -60,6 +129,67 @@ def obvious_duplicate(left: Signal, right: Signal) -> bool:
     anchors = event_tokens(left.title) & event_tokens(right.title)
     return len(anchors) >= 2 and any(any(character.isdigit() for character in token) or "-" in token
                                      for token in anchors)
+
+
+COMPOSITION_MINIMUM_SCORE = 30
+COMPOSITION_TOPIC_PENALTY = 65
+COMPOSITION_PUBLISHER_PENALTY = 30
+COMPOSITION_COMPANY_PENALTY = 45
+COMPOSITION_KIND_PENALTY = 8
+COMPOSITION_NOVELTY_BONUS = 20
+COMPOSITION_BRANDS = ("nvidia", "arm", "intel", "apple_silicon")
+
+
+def _publisher(signal: Signal) -> str | None:
+    """Return the actual publisher, not a discovery backend label."""
+    source = signal.source.strip()
+    if source.startswith("Google News"):
+        if " - " in signal.title:
+            publisher = signal.title.rsplit(" - ", 1)[1].strip()
+            if publisher:
+                return publisher
+        return None
+    if source.startswith("ScienceDaily "):
+        return "ScienceDaily"
+    return source or None
+
+
+def _composition_topic(row: dict, signal: Signal) -> str:
+    scores = row["specific_match_scores"]
+    return min(scores, key=lambda topic: (-scores[topic], topic)) if scores else signal.topic
+
+
+def _composition_company(row: dict, signal: Signal) -> str | None:
+    scores = row["specific_match_scores"]
+    branded = [topic for topic in COMPOSITION_BRANDS if topic in scores]
+    if branded:
+        return min(branded, key=lambda topic: (-scores[topic], topic))
+    title = signal.title.casefold()
+    for company, vocabulary in (("nvidia", ("nvidia",)), ("arm", ("arm",)),
+                                ("intel", ("intel",)), ("apple_silicon", ("apple", "iphone"))):
+        if has_term(title, vocabulary):
+            return company
+    return None
+
+
+def _composition_dimensions(row: dict, signal: Signal) -> dict[str, str | None]:
+    return {"topic": _composition_topic(row, signal), "publisher": _publisher(signal),
+            "company": _composition_company(row, signal), "kind": signal.kind}
+
+
+def _composition_penalty(dimensions: dict[str, str | None], exposure: dict[str, dict[str, int]]) -> int:
+    penalty = sum((COMPOSITION_TOPIC_PENALTY, COMPOSITION_PUBLISHER_PENALTY,
+                   COMPOSITION_COMPANY_PENALTY, COMPOSITION_KIND_PENALTY)[index]
+                  * exposure[key].get(value, 0)
+                  for index, key in enumerate(("topic", "publisher", "company", "kind"))
+                  if (value := dimensions[key]) is not None)
+    return penalty
+
+
+def _estimated_cost_seconds(signal: Signal) -> int:
+    words = len((signal.title + " " + signal.text + " " + signal.source + " "
+                 + (signal.published or "")).split())
+    return max(1, math.ceil(words / 200)) * 60
 
 
 def facts(text: str) -> list[str]:
@@ -159,9 +289,22 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         familiarity = max(0, len(unique_reports) - 1) + (2 if previous else 0)
         credibility = 3 if signal.kind in ("research preprint", "release notes", "official statement") else 2
         research_quality = academic_quality(signal)
-        # Broad interests guide discovery and diagnostics; specific interests drive admission.
-        attention = specificity * 12 + generic_specificity * 2 + research_quality + (8 if local_utility else 0)
-        attention -= min(familiarity, 4)
+        specific_scores = {}
+        specific_score_details = {}
+        for topic, weight in specific.items():
+            score, detail = story_topic_score(signal, topic, weight)
+            specific_scores[topic] = score
+            specific_score_details[topic] = detail
+        broad_scores = {topic: story_topic_score(signal, topic, weight)[0]
+                        for topic, weight in broad.items()}
+        ordered_scores = sorted(specific_scores.values(), reverse=True)
+        primary_specific_score = ordered_scores[0] if ordered_scores else 0
+        secondary_specific_score = ordered_scores[1] if len(ordered_scores) > 1 else 0
+        broad_score = max(broad_scores.values(), default=0)
+        ranking_score = (primary_specific_score + min(secondary_specific_score // 6, 12)
+                         + min(broad_score // 12, 6) + research_quality
+                         + (8 if local_utility else 0) - min(familiarity, 4))
+        attention = ranking_score
         editorial_reasons = []
         date_basis = signal.event_date if signal.local and signal.event_date else signal.published
         if not date_basis:
@@ -211,7 +354,9 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
                "distinct_reports": len(unique_reports), "local_utility": local_utility,
                "academic_quality": research_quality, "history": history_status, "new_fact_count": len(new),
                "source_text_words": source_text_words, "enrichment_candidate": source_text_words < 35,
-               "attention": attention, "editorial_reasons": editorial_reasons,
+               "attention": attention, "ranking_score": ranking_score, "specificity_score": primary_specific_score,
+               "specific_match_scores": specific_scores, "specific_match_details": specific_score_details,
+               "broad_match_scores": broad_scores, "editorial_reasons": editorial_reasons,
                "editorially_admissible": not editorial_reasons, "selection_reasons": [], "selected": False,
                "treatment_required": treatment_required, "treatment_ready": not treatment_required,
                "treatment_status": "treatment-required" if treatment_required else "treatment-ready",
@@ -223,63 +368,107 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         prepared[identity] = signal
 
     rows.sort(key=lambda row: (-row["attention"], -row["specificity"], row["id"]))
+    admissible_rows = [row for row in rows if row["editorially_admissible"]]
+    composition_floor = max(COMPOSITION_MINIMUM_SCORE,
+                            max((row["ranking_score"] for row in admissible_rows), default=0) // 3)
+    target_seconds = profile.target_reading_minutes * 60
+    maximum_minutes = profile.maximum_reading_minutes or profile.target_reading_minutes
+    maximum_seconds = max(profile.target_reading_minutes, maximum_minutes) * 60
+    for row in rows:
+        signal = prepared[row["id"]]
+        row["publisher"] = _publisher(signal) or "unresolved publisher"
+        row["composition_topic"] = _composition_topic(row, signal)
+        row["company"] = _composition_company(row, signal)
+        row["estimated_cost_seconds"] = _estimated_cost_seconds(signal)
+        row["composition_penalty"] = 0
+        row["composition_score"] = row["ranking_score"]
+
     used = 0
     items = []
     next_history = {"schema": 1, "stories": dict(prior)}
-    slate_cap = max(3, math.ceil(profile.target_reading_minutes / 4))
-    shortlist_cap = max(1, profile.target_reading_minutes)
-    shortlisted = 0
-    selected_topics: dict[str, int] = {}
-    selected_sources: dict[str, int] = {}
-    for row in rows:
-        if not row["editorially_admissible"]:
-            continue
-        if shortlisted >= shortlist_cap:
-            row["selection_reasons"].append("editorial shortlist cap")
-            row["reasons"].append("editorial shortlist cap")
-            continue
-        signal = prepared[row["id"]]
-        if selected_topics.get(signal.topic, 0) >= slate_cap:
-            row["selection_reasons"].append("topic diversity cap")
-        if selected_sources.get(signal.source, 0) >= slate_cap:
-            row["selection_reasons"].append("source diversity cap")
-        if row["selection_reasons"]:
-            row["reasons"].extend(row["selection_reasons"])
-            continue
-
+    exposure: dict[str, dict[str, int]] = {"topic": {}, "publisher": {}, "company": {}, "kind": {}}
+    while True:
+        choices = []
+        for row in rows:
+            if not row["editorially_admissible"] or row["selected"]:
+                continue
+            signal = prepared[row["id"]]
+            dimensions = _composition_dimensions(row, signal)
+            dimensions["publisher"] = row["publisher"]
+            penalty = _composition_penalty(dimensions, exposure)
+            novelty = (COMPOSITION_NOVELTY_BONUS
+                       if not exposure["topic"].get(dimensions["topic"], 0) else 0)
+            score = row["ranking_score"] - penalty + novelty
+            row["composition_penalty"] = penalty
+            row["composition_score"] = score
+            if score < composition_floor:
+                continue
+            if (not row["treatment_required"]
+                    and used + row["estimated_cost_seconds"] > maximum_seconds):
+                continue
+            choices.append((score, row, dimensions, penalty))
+        if not choices:
+            break
+        score, row, dimensions, penalty = min(
+            choices,
+            key=lambda choice: (-choice[0], -choice[1]["ranking_score"],
+                                choice[1]["estimated_cost_seconds"], choice[1]["id"]),
+        )
         row["selected"] = True
-        shortlisted += 1
+        row["composition_score"] = score
+        row["composition_penalty"] = penalty
+        signal = prepared[row["id"]]
         if row["treatment_required"]:
             row["publication_status"] = "selected; treatment required"
             row["reasons"].extend(row["treatment_reasons"])
-            selected_topics[signal.topic] = selected_topics.get(signal.topic, 0) + 1
-            selected_sources[signal.source] = selected_sources.get(signal.source, 0) + 1
             continue
 
         body, minutes = treatment(signal, facts(signal.text) if row["history"] == "textual update" else None)
         row["treatment_cost_seconds"] = minutes * 60
         row["cost_seconds"] = minutes * 60
         row["publication_status"] = "selected; treatment-ready"
-        if used + row["cost_seconds"] > profile.target_reading_minutes * 60:
-            row["publication_reasons"].append("attention budget")
-            row["reasons"].append("attention budget")
-            row["publication_status"] = "selected; treatment-ready; publication budget exceeded"
-            selected_topics[signal.topic] = selected_topics.get(signal.topic, 0) + 1
-            selected_sources[signal.source] = selected_sources.get(signal.source, 0) + 1
-            continue
-
-        section = "Research" if signal.kind == "research preprint" else "Releases" if signal.kind == "release notes" else "Local" if signal.local else "Reading"
+        section = ("Research" if signal.kind == "research preprint" else
+                   "Releases" if signal.kind == "release notes" else
+                   "Local" if signal.local else "Reading")
         published_value = signal.event_date + "T00:00:00+00:00" if signal.event_date else signal.published
-        items.append(Item(fingerprint(row["id"]), fingerprint(signal.source)[:12], signal.source, 0,
-                          signal.identity, signal.url, signal.title, None,
+        items.append(Item(fingerprint(row["id"]), fingerprint(row["publisher"])[:12],
+                          row["publisher"], 0, signal.identity, signal.url, signal.title, None,
                           datetime.fromisoformat(published_value.replace("Z", "+00:00")), end,
                           body, True, minutes, None, section))
         used += row["cost_seconds"]
-        selected_topics[signal.topic] = selected_topics.get(signal.topic, 0) + 1
-        selected_sources[signal.source] = selected_sources.get(signal.source, 0) + 1
+        for key, value in dimensions.items():
+            if value is not None:
+                exposure[key][value] = exposure[key].get(value, 0) + 1
         row["published_to_edition"] = True
         row["publication_status"] = "published"
-        next_history["stories"][row["id"]] = {"facts": facts(signal.text), "published_in": end.isoformat(), "title": signal.title}
+        next_history["stories"][row["id"]] = {
+            "facts": facts(signal.text), "published_in": end.isoformat(), "title": signal.title,
+        }
+
+    for row in rows:
+        if not row["editorially_admissible"] or row["selected"]:
+            continue
+        signal = prepared[row["id"]]
+        dimensions = _composition_dimensions(row, signal)
+        dimensions["publisher"] = row["publisher"]
+        penalty = _composition_penalty(dimensions, exposure)
+        novelty = (COMPOSITION_NOVELTY_BONUS
+                   if not exposure["topic"].get(dimensions["topic"], 0) else 0)
+        score = row["ranking_score"] - penalty + novelty
+        row["composition_penalty"] = penalty
+        row["composition_score"] = score
+        reasons = []
+        if row["treatment_required"]:
+            reasons.append("treatment required before publication")
+        if (not row["treatment_required"]
+                and used + row["estimated_cost_seconds"] > maximum_seconds):
+            reasons.append("exceeds maximum edition window")
+        if score < composition_floor:
+            reasons.append("below composition quality floor after concentration adjustment")
+        if not reasons:
+            reasons.append("not selected after stronger composition alternatives")
+        row["selection_reasons"].extend(reasons)
+        row["reasons"].extend(reasons)
 
     # Bounded local continuity ledger; deterministic newest-first retention.
     next_history["stories"] = dict(sorted(next_history["stories"].items(),
@@ -301,6 +490,20 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
             "selected_candidates": sum(row["selected"] for row in matched_rows),
             "published_candidates": sum(row["published_to_edition"] for row in matched_rows),
             "sources": sorted({signal.source for signal in topic_signals})}
+    published_rows = [row for row in rows if row["published_to_edition"]]
+    discovery_source_mix: dict[str, int] = {}
+    publisher_mix: dict[str, int] = {}
+    topic_mix: dict[str, int] = {}
+    company_mix: dict[str, int] = {}
+    kind_mix: dict[str, int] = {}
+    for row in published_rows:
+        signal = prepared[row["id"]]
+        discovery_source_mix[signal.source] = discovery_source_mix.get(signal.source, 0) + 1
+        publisher_mix[row["publisher"]] = publisher_mix.get(row["publisher"], 0) + 1
+        topic_mix[row["composition_topic"]] = topic_mix.get(row["composition_topic"], 0) + 1
+        if row["company"]:
+            company_mix[row["company"]] = company_mix.get(row["company"], 0) + 1
+        kind_mix[row["kind"]] = kind_mix.get(row["kind"], 0) + 1
     selected_titles = [row["title"] for row in rows if row["selected"]]
     published_titles = [item.title for item in items]
     selected_rows = [row for row in rows if row["selected"]]
@@ -308,10 +511,17 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
               "plan": snapshot["plan"], "history_input": history,
               "providers": [{key: value for key, value in o.items() if key != "body"} for o in snapshot["observations"]],
               "normalized_signals": len(signals), "clusters": len(rows), "used_seconds": used,
-              "budget_seconds": profile.target_reading_minutes * 60, "shortlist_cap": shortlist_cap,
+                "budget_seconds": target_seconds, "maximum_seconds": maximum_seconds,
+                "underfill_seconds": max(0, target_seconds - used), "shortlist_cap": None,
+                "composition_floor": composition_floor,
               "editorially_admissible": sum(row["editorially_admissible"] for row in rows),
               "selected_titles": selected_titles, "published_titles": published_titles,
               "attention_areas": attention_areas,
+                "composition": {"target_seconds": target_seconds, "maximum_seconds": maximum_seconds,
+                                "underfill_seconds": max(0, target_seconds - used),
+                                "floor": composition_floor, "discovery_source_mix": discovery_source_mix,
+                                "publisher_mix": publisher_mix, "topic_mix": topic_mix,
+                                "company_mix": company_mix, "kind_mix": kind_mix},
               "treatment_summary": {"selected": len(selected_rows),
                                     "required": sum(row["treatment_required"] for row in selected_rows),
                                     "ready": sum(row["treatment_ready"] for row in selected_rows),

@@ -19,7 +19,7 @@ from ereader_digest.discovery import (
     round_robin_requests,
 )
 from ereader_digest.models import ReaderProfile
-from ereader_digest.morning import compose
+from ereader_digest.morning import _publisher, compose, story_topic_score
 
 
 def _signal(topic: str, source: str, number: int) -> Signal:
@@ -249,6 +249,9 @@ def test_compose_reports_and_selects_enriched_story():
     assert [item.title for item in edition.items] == ["Soft robotics study"]
     assert report["selected_titles"] == ["Soft robotics study"]
     assert report["enrichment"] == {"attempted": 1, "enriched_decisions": 1, "selected_enriched": 1}
+    assert report["used_seconds"] < report["budget_seconds"]
+    assert report["shortlist_cap"] is None
+    assert report["composition"]["publisher_mix"] == {"Robotics": 1}
 
 
 
@@ -277,3 +280,32 @@ def test_compose_shortlists_long_evidence_and_defers_treatment():
     assert decision["treatment_ready"] is False
     assert decision["publication_status"] == "selected; treatment required"
     assert edition.items == ()
+
+
+
+def _ranking_signal(title: str, text: str) -> Signal:
+    return Signal("ranking-id", title, "https://example.test/ranking", "source",
+                  "2026-09-12T00:00:00+00:00", text, "analysis", "topic", "en")
+
+
+def test_story_topic_score_prefers_explicit_concepts_over_generic_psychology_news():
+    explicit = _ranking_signal("Psychological perception and identity", "A psychology study examines perception and identity.")
+    generic = _ranking_signal("Mental health therapy clinic opens", "A hospital offers therapy for patients.")
+
+    assert story_topic_score(explicit, "psychology", 3)[0] > story_topic_score(generic, "psychology", 3)[0]
+
+
+def test_story_topic_score_downranks_superficial_hardware_business_angle():
+    technical = _ranking_signal("Arm Neoverse CPU architecture", "The Neoverse CPU architecture adds new instruction set features.")
+    business = _ranking_signal("Rising CPU Demand Positions Arm Holdings for Gains", "Arm shares may benefit from processor demand.")
+
+    assert story_topic_score(technical, "arm", 3)[0] > story_topic_score(business, "arm", 3)[0]
+
+
+
+def test_google_news_backend_is_not_reported_as_the_publisher():
+    signal = Signal("id", "A study - Actual Publisher", "https://news.google.com/rss/articles/id",
+                    "Google News · philosophy", "2026-09-12T00:00:00+00:00", "philosophy text",
+                    "web search", "philosophy", "en")
+
+    assert _publisher(signal) == "Actual Publisher"
