@@ -290,11 +290,18 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
     history_identity = fingerprint(history)
     enrichment_by_identity: dict[str, list[dict]] = {}
     for observation in snapshot.get("observations", []):
-        for attempt in observation.get("enrichments", []):
-            text = attempt.get("text") or ""
-            record = {key: attempt.get(key) for key in ("source", "status", "error") if key in attempt}
-            record.update({"text_words": len(text.split()), "text_sha256": fingerprint(text)})
-            enrichment_by_identity.setdefault(attempt.get("identity", ""), []).append(record)
+        attempts = observation.get("enrichment_attempts")
+        if attempts:
+            for attempt in attempts:
+                candidate = attempt.get("candidate_id")
+                if candidate:
+                    enrichment_by_identity.setdefault(candidate, []).append(dict(attempt))
+        else:
+            for attempt in observation.get("enrichments", []):
+                text = attempt.get("text") or ""
+                record = {key: attempt.get(key) for key in ("source", "status", "error") if key in attempt}
+                record.update({"outcome": "success", "text_words": len(text.split()), "text_sha256": fingerprint(text)})
+                enrichment_by_identity.setdefault(attempt.get("identity", ""), []).append(record)
     rows = []
     prepared = {}
     prior = history.get("stories", {})

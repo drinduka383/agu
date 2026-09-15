@@ -10,6 +10,11 @@ from ereader_digest.discovery import (
     FeedBackend,
     Request,
     Signal,
+    _enrichment_roster,
+    _event_group_key,
+    _event_group_keys,
+    _pre_enrichment_priority,
+    _source_directness,
     bounded_signals,
     capture,
     compile_plan,
@@ -406,3 +411,84 @@ def test_google_news_backend_is_not_reported_as_the_publisher():
                     "web search", "philosophy", "en")
 
     assert _publisher(signal) == "Actual Publisher"
+
+
+
+def _roster_plan(signals: list[Signal]) -> tuple[DiscoveryPlan, list[tuple[dict, list[Signal]]]]:
+    requests = tuple(Request("rss", f"source-{index}", signal.url, signal.topic, "analysis")
+                     for index, signal in enumerate(signals))
+    plan = DiscoveryPlan(1, "2026-09-13T08:00:00+00:00", "2026-09-06T08:00:00+00:00",
+                         {}, Budgets(queries=len(requests)), requests)
+    fetched = [({"request": asdict(request)}, [signal])
+               for request, signal in zip(requests, signals)]
+    return plan, fetched
+
+
+def test_enrichment_attempt_cap_counts_distinct_event_attempts_not_successes():
+    signals = [
+        Signal("arm-a", "Arm announces Neoverse N4", "https://example.test/arm/a", "source-a",
+               "2026-09-12T00:00:00+00:00", "Arm Neoverse N4 architecture details", "analysis", "arm", "en"),
+        Signal("arm-b", "Neoverse N4 platform details", "https://example.test/arm/b", "source-b",
+               "2026-09-12T00:00:00+00:00", "Arm Neoverse N4 architecture details", "analysis", "arm", "en"),
+    ] + [Signal(f"event-{index}", f"Distinct event {index}", f"https://example.test/{index}", "source",
+                "2026-09-12T00:00:00+00:00", f"Technical event {index} architecture details", "analysis", "computer_architecture", "en")
+         for index in range(23)]
+    plan, fetched = _roster_plan(signals)
+    roster = _enrichment_roster(plan, fetched, signals)
+    all_groups = _event_group_keys(signals)
+    groups = _event_group_keys([signal for _, signal in roster])
+    assert len(roster) == 24
+    assert len(set(all_groups.values())) == 24
+    assert len(groups) == len(set(groups.values()))
+    assert any(signal.title == "Distinct event 22" for _, signal in roster)
+
+
+def test_substantive_architect_labs_evidence_gets_no_enrichment_slot():
+    substantive = "Architect Labs " + "substantive recovered evidence " * 30
+    signals = [Signal("architect", "Architect Labs prototype", "https://example.test/architect", "source",
+                       "2026-09-12T00:00:00+00:00", substantive, "analysis", "computer_architecture", "en")]
+    plan, fetched = _roster_plan(signals)
+    assert _enrichment_roster(plan, fetched, signals) == []
+
+
+def test_failed_enrichment_preserves_thin_evidence():
+    request = Request("rss", "test", "https://example.test/feed", "science", "analysis")
+    payload = b'''<?xml version="1.0"?><rss version="2.0"><channel><item><title>Thin study</title><link>https://example.test/story</link><description>Thin evidence.</description></item></channel></rss>'''
+    snapshot = _snapshot(request, payload)
+    row = FeedBackend().normalize(payload, request, 20)[0]
+    snapshot["observations"][0]["enrichment_attempts"] = [{"candidate_id": row.identity, "outcome": "failure"}]
+    replayed = normalize_snapshot(snapshot)
+    assert replayed[0].text == row.text
+
+
+def test_source_directness_uses_underlying_publisher_semantics():
+    ee_times = Signal("ee", "N4 architecture", "https://www.eetimes.com/n4", "EE Times",
+                      "2026-09-12T00:00:00+00:00", "Neoverse N4 processor architecture", "journalism", "computer_architecture", "en")
+    intel_primary = Signal("intel", "Intel Foundry and ASML Collaborate on High-NA EUV - Intel",
+                           "https://news.google.com/rss/articles/intel", "Google News · intel",
+                           "2026-09-12T00:00:00+00:00", "Intel Foundry and ASML collaborate on High-NA EUV", "web search", "intel", "en")
+    specialist = Signal("specialist", "Arm Neoverse N4 - Tom's Hardware",
+                        "https://news.google.com/rss/articles/specialist", "Google News · arm",
+                        "2026-09-12T00:00:00+00:00", "Arm Neoverse N4", "web search", "arm", "en")
+    generic = Signal("generic", "Intel overview - Britannica",
+                     "https://news.google.com/rss/articles/generic", "Google News · intel",
+                     "2026-09-12T00:00:00+00:00", "Intel overview", "web search", "intel", "en")
+    unresolved = Signal("unresolved", "A study", "https://news.google.com/rss/articles/unresolved",
+                        "Google News · science", "2026-09-12T00:00:00+00:00", "Study", "web search", "science", "en")
+    assert _source_directness(ee_times) == 2
+    assert _source_directness(intel_primary) == 3
+    assert _source_directness(specialist) == 2
+    assert _source_directness(generic) == 1
+    assert _source_directness(unresolved) == 0
+
+
+def test_event_grouping_generalizes_to_unseen_hardware_event_wording():
+    first = Signal("future-a", "Acme unveils X900 accelerator - Acme Labs", "https://example.test/a", "source",
+                   "2026-09-12T00:00:00+00:00", "X900 accelerator", "analysis", "computer_architecture", "en")
+    second = Signal("future-b", "X900 enters production for Acme systems - Hardware Journal", "https://example.test/b", "source",
+                    "2026-09-12T00:00:00+00:00", "X900 accelerator", "analysis", "computer_architecture", "en")
+    unrelated = Signal("future-c", "Acme unveils X901 accelerator - Acme Labs", "https://example.test/c", "source",
+                       "2026-09-12T00:00:00+00:00", "X901 accelerator", "analysis", "computer_architecture", "en")
+    groups = _event_group_keys([first, second, unrelated])
+    assert groups[first.identity] == groups[second.identity]
+    assert groups[first.identity] != groups[unrelated.identity]

@@ -754,3 +754,311 @@ def write_json(path: Path, value: object) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
     temporary.replace(path)
+
+# Versioned capture path: thin-pool priority, globally bounded attempts, and
+# durable failure records.  This intentionally leaves editorial stages untouched.
+ENRICHMENT_ATTEMPT_BUDGET = 24
+
+
+def _pre_enrichment_priority(signal: Signal, plan: DiscoveryPlan, all_signals: list[Signal]) -> tuple[int, int, int, int, str]:
+    profile = plan.profile
+    text = f"{signal.title} {signal.text}".casefold()
+    specific = max((weight for topic, weight in profile.get("specific_interests", {}).items()
+                    if weight and profile_topic_matches(text, topic, signal.title)), default=0)
+    broad = max((weight for topic, weight in profile.get("broad_interests", {}).items()
+                 if weight and profile_topic_matches(text, topic, signal.title)), default=0)
+    directness = 2 if signal.source and "google news" not in signal.source.casefold() else 1
+    corroboration = sum(1 for other in all_signals if other.identity != signal.identity and
+                        (other.title.casefold() == signal.title.casefold()))
+    lure_terms = ("stock", "shares", "gains", "funding", "raises", "million", "gaming", "games")
+    lure_penalty = sum(term in text for term in lure_terms)
+    insufficiency = max(0, 80 - len(signal.text.split()))
+    return (specific * 100 + broad * 20 + directness * 10 + corroboration * 15
+            + insufficiency - lure_penalty * 12, specific, directness, corroboration, signal.identity)
+
+
+async def capture(plan: DiscoveryPlan, path: Path) -> dict:
+    """Capture feeds, then enrich a globally bounded pre-enrichment priority roster."""
+    budget = plan.budgets
+    semaphore = asyncio.Semaphore(budget.concurrency)
+    started = time.monotonic()
+    async with httpx.AsyncClient(timeout=budget.request_seconds, follow_redirects=True,
+                                max_redirects=3, headers={"User-Agent": "agu/0.1 personal morning edition"}) as client:
+        async def fetch_one(request: Request) -> tuple[dict, list[Signal]]:
+            observation = {"request": asdict(request)}
+            try:
+                async with asyncio.timeout(budget.request_seconds):
+                    data, headers, status = await fetch_bytes(client, semaphore, request.url, budget.response_bytes)
+                rows = BACKENDS[request.backend].normalize(data, request, budget.per_query)
+                observation.update(status=status, content_type=headers.get("content-type", ""),
+                                   sha256=hashlib.sha256(data).hexdigest(), body=base64.b64encode(data).decode(),
+                                   normalized_count=len(rows), enrichments=[], enrichment_attempts=[],
+                                   enrichment_count=0, enrichment_attempt_count=0)
+                return observation, rows
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError) as error:
+                observation["error"] = safe_error(error)
+                return observation, []
+
+        tasks = [asyncio.create_task(fetch_one(request)) for request in plan.requests]
+        done, pending = await asyncio.wait(tasks, timeout=budget.total_seconds)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        fetched = [task.result() if task in done else ({"request": asdict(request), "error": "total deadline"}, [])
+                   for task, request in zip(tasks, plan.requests)]
+        all_signals = [signal for _, rows in fetched for signal in rows]
+        selected = _enrichment_roster(plan, fetched, all_signals)
+        selected_event_groups = _event_group_keys([signal for _, signal in selected])
+        selected_ids = {signal.identity for _, signal in selected}
+        for index, signal in selected:
+            observation = fetched[index][0]
+            request = plan.requests[index]
+            record = {"candidate_id": signal.identity,
+                      "event_group": selected_event_groups[signal.identity],
+                      "story_id": fingerprint({"title": re.sub(r"\W+", " ", signal.title.casefold()).strip()}),
+                      "requested_url": signal.url, "requested_source": request.source,
+                      "outcome": "failure", "status": None, "canonical_url": None,
+                      "failure_category": None, "bytes_recovered": 0, "text_words": 0}
+            try:
+                page, _, page_status = await fetch_bytes(client, semaphore, signal.url,
+                                                         min(budget.response_bytes, 750_000))
+                targets = [signal.url]
+                if urlsplit(signal.url).hostname == "news.google.com":
+                    document = html.fromstring(page)
+                    targets.extend(href for href in document.xpath("//a/@href")
+                                   if href.startswith(("http://", "https://")) and
+                                   urlsplit(href).hostname != "news.google.com")
+                for target in targets[:3]:
+                    if target != signal.url:
+                        page, _, page_status = await fetch_bytes(client, semaphore, target,
+                                                                 min(budget.response_bytes, 750_000))
+                    page_text = plain(page.decode("utf-8", "ignore"))[:12_000]
+                    words = len(page_text.split())
+                    if words > len(signal.text.split()) + 20:
+                        record.update(outcome="success", status=page_status, canonical_url=target,
+                                      bytes_recovered=len(page), text_words=words,
+                                      text_sha256=hashlib.sha256(page_text.encode()).hexdigest())
+                        observation["enrichments"].append({"identity": signal.identity, "text": page_text,
+                                                           "status": page_status, "source": target})
+                        break
+                else:
+                    record.update(status=page_status, canonical_url=targets[0],
+                                  failure_category="extraction_insufficient")
+            except httpx.HTTPStatusError as error:
+                record.update(status=error.response.status_code, failure_category="http_status")
+            except httpx.HTTPError:
+                record["failure_category"] = "network"
+            except TimeoutError:
+                record["failure_category"] = "timeout"
+            except ValueError:
+                record["failure_category"] = "invalid_or_oversize_response"
+            except Exception:
+                record["failure_category"] = "extraction_error"
+            observation["enrichment_attempts"].append(record)
+            observation["enrichment_attempt_count"] += 1
+            observation["enrichment_count"] = len(observation["enrichments"])
+        for observation, rows in fetched:
+            observation.pop("_rows", None)
+    snapshot = {"schema": 1, "plan": asdict(plan), "captured_at": datetime.now(UTC).isoformat(),
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "enrichment_budget": ENRICHMENT_ATTEMPT_BUDGET,
+                "enrichment_roster": [signal.identity for _, signal in selected],
+                "enrichment_event_roster": [selected_event_groups[signal.identity] for _, signal in selected],
+                "observations": [observation for observation, _ in fetched]}
+    write_json(path, snapshot)
+    return snapshot
+
+
+def _pre_enrichment_priority(signal: Signal, plan: DiscoveryPlan, all_signals: list[Signal]) -> tuple:
+    """Rank only thin, relevant candidates before any page retrieval."""
+    profile = plan.profile
+    text = f"{signal.title} {signal.text}".casefold()
+    specific = max((weight for topic, weight in profile.get("specific_interests", {}).items()
+                    if weight and profile_topic_matches(text, topic, signal.title)), default=0)
+    broad = max((weight for topic, weight in profile.get("broad_interests", {}).items()
+                 if weight and profile_topic_matches(text, topic, signal.title)), default=0)
+    technical_terms = ("architecture", "processor", "cpu", "gpu", "chip", "semiconductor", "foundry",
+                       "euv", "lithography", "wafer", "memory", "neural", "nvlink", "n4", "platform",
+                       "infrastructure", "printing", "manufacturing", "fabrication", "research", "study",
+                       "design", "system", "pulses", "inference", "accelerator")
+    technical = sum(term in text for term in technical_terms)
+    directness = 3 if "google news" not in signal.source.casefold() else 1
+    corroboration = sum(1 for other in all_signals
+                        if other.identity != signal.identity and
+                        other.title.casefold() == signal.title.casefold())
+    lure_terms = ("britannica", "how to", "driver", "stock", "shares", "gains", "finance", "gaming",
+                  "games", "benchmark", "list", "history", "overview", "million", "raises", "funding")
+    lure_penalty = sum(term in text for term in lure_terms)
+    try:
+        freshness = max(0, 30 - (datetime.fromisoformat(plan.end) -
+                                 datetime.fromisoformat(signal.published or plan.start)).days)
+    except (TypeError, ValueError):
+        freshness = 0
+    # Insufficiency is an eligibility gate, never a positive score component.
+    score = specific * 100 + broad * 15 + technical * 35 + directness * 20
+    score += corroboration * 30 + freshness - lure_penalty * 80
+    return (score, specific, technical, directness, corroboration, freshness, -lure_penalty, signal.identity)
+
+
+def _underlying_source_key(signal: Signal) -> str:
+    host = urlsplit(signal.url).hostname
+    if host and host != "news.google.com":
+        return host.casefold()
+    # A radar label is never direct source quality. The publisher suffix is
+    # retained only as a distinct-evidence key when no domain is available.
+    return signal.title.rsplit(" - ", 1)[-1].casefold().strip() if " - " in signal.title else "unknown"
+
+
+def _story_key(signal: Signal) -> str:
+    title = signal.title.casefold().replace("’", "'")
+    title = re.sub(r"\s+-\s+[^-]+$", "", title)
+    tokens = [token for token in re.findall(r"[a-z0-9]+", title)
+              if token not in {"the", "a", "an", "and", "of", "for", "with", "in", "to", "from", "on", "is", "at"}]
+    return " ".join(sorted(set(tokens)))
+
+
+# Event grouping is structural, not a list of known stories.  Reports join when
+# their titles share at least two informative event tokens, or one distinctive
+# product/event token such as a model code or hyphenated technical name.
+EVENT_GROUP_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "by", "for", "from", "has", "in", "is", "it", "its", "of", "on", "or", "the", "to", "with",
+    "new", "first", "next", "officially", "brings", "open", "hardware", "board", "system", "systems", "report", "study",
+    "announces", "announce", "expands", "expand", "expanded", "launches", "launch", "debuts", "debut", "collaborate", "collaboration",
+    "accelerate", "accelerated", "industry", "generation", "platform", "infrastructure", "technology", "technical", "chip", "chips",
+    "cpu", "gpu", "processor", "processors", "ai", "artificial", "intelligence", "memory", "engine", "neural", "manufacturing",
+    "design", "supply", "chain", "expertise", "token", "event", "details", "accelerator", "distinct", "unveils", "3d", "printing", "additive", "inside", "what", "how", "why",
+})
+SOURCE_AGGREGATOR_HOSTS = frozenset({"news.google.com"})
+GENERIC_PUBLICATION_MARKERS = ("britannica", "wion", "yahoo", "msn", "wikipedia", "daily mail", "daily express")
+PRIMARY_PUBLISHER_MARKERS = ("newsroom", "developer", "official", "press", "global news")
+
+
+def _event_title_tokens(signal: Signal) -> set[str]:
+    title = signal.title.casefold().replace("’", "'")
+    title = re.sub(r"\s+-\s+[^-]+$", "", title)
+    return {token for token in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", title)
+            if token not in EVENT_GROUP_STOPWORDS}
+
+
+def _distinctive_event_token(token: str) -> bool:
+    if token.isdigit() or re.fullmatch(r"(?:19|20)\d{2}", token):
+        return False
+    return any(character.isdigit() for character in token) or "-" in token
+
+
+def _same_underlying_event(left: Signal, right: Signal) -> bool:
+    if _story_key(left) == _story_key(right):
+        return True
+    left_tokens = _event_title_tokens(left)
+    right_tokens = _event_title_tokens(right)
+    shared = left_tokens & right_tokens
+    distinctive = {token for token in shared if _distinctive_event_token(token)}
+    if distinctive:
+        return True
+    return len(shared) >= 2 and len(shared) / min(len(left_tokens), len(right_tokens)) >= 0.5
+
+
+def _event_groups(signals: list[Signal]) -> list[list[Signal]]:
+    groups: list[list[Signal]] = []
+    for signal in sorted(signals, key=lambda item: (item.identity, item.source, item.title)):
+        matching = [group for group in groups
+                    if any(_same_underlying_event(signal, other) for other in group)]
+        if matching:
+            merged = [signal]
+            for group in matching:
+                merged.extend(group)
+                groups.remove(group)
+            groups.append(merged)
+        else:
+            groups.append([signal])
+    return groups
+
+
+def _event_group_keys(signals: list[Signal]) -> dict[str, str]:
+    keys: dict[str, str] = {}
+    for group in _event_groups(signals):
+        canonical = min((_story_key(signal) or signal.identity) for signal in group)
+        for signal in group:
+            keys[signal.identity] = "event:" + canonical
+    return keys
+
+
+def _event_group_key(signal: Signal, peers: list[Signal] | None = None) -> str:
+    return _event_group_keys(peers or [signal])[signal.identity]
+
+
+def _publisher_label(signal: Signal) -> str | None:
+    host = (urlsplit(signal.url).hostname or "").casefold()
+    if host in SOURCE_AGGREGATOR_HOSTS:
+        if " - " in signal.title:
+            return signal.title.rsplit(" - ", 1)[-1].strip() or None
+        return None
+    return host or signal.source.strip() or None
+
+
+def _source_directness(signal: Signal) -> int:
+    """Classify the underlying publisher, not the discovery transport."""
+    publisher = _publisher_label(signal)
+    if not publisher:
+        return 0
+    label = publisher.casefold()
+    if any(marker in label for marker in GENERIC_PUBLICATION_MARKERS):
+        return 1
+    if signal.kind in ("official statement", "release notes"):
+        return 3
+    if any(marker in label for marker in PRIMARY_PUBLISHER_MARKERS):
+        return 3
+    title = re.sub(r"\s+-\s+[^-]+$", "", signal.title.casefold())
+    publisher_tokens = [token for token in re.findall(r"[a-z0-9]+", label)
+                        if token not in {"www", "com", "org", "net", "news", "blog", "developer", "global"}]
+    if any(len(token) >= 4 and token in title for token in publisher_tokens):
+        return 3
+    return 2
+
+
+def _enrichment_roster(plan: DiscoveryPlan, fetched: list[tuple[dict, list[Signal]]],
+                       all_signals: list[Signal]) -> list[tuple[int, Signal]]:
+    candidates = [(index, signal) for index, (_, rows) in enumerate(fetched)
+                  for signal in rows if plan.requests[index].backend == "rss"
+                  and not signal.enriched and len(signal.text.split()) < 80
+                  and (not plan.profile or _pre_enrichment_priority(signal, plan, all_signals)[1] > 0)]
+    group_keys = _event_group_keys([signal for _, signal in candidates])
+    representatives = {}
+    for pair in candidates:
+        key = group_keys[pair[1].identity]
+        previous = representatives.get(key)
+        if previous is None or _pre_enrichment_priority(pair[1], plan, all_signals) > _pre_enrichment_priority(previous[1], plan, all_signals):
+            representatives[key] = pair
+    candidates = sorted(representatives.values(),
+                        key=lambda pair: tuple(-value if isinstance(value, int) else value
+                                               for value in _pre_enrichment_priority(pair[1], plan, all_signals)))
+    return candidates[:min(ENRICHMENT_ATTEMPT_BUDGET, len(candidates))]
+
+
+def _pre_enrichment_priority(signal: Signal, plan: DiscoveryPlan, all_signals: list[Signal]) -> tuple:
+    profile = plan.profile
+    text = f"{signal.title} {signal.text}".casefold()
+    specific = max((weight for topic, weight in profile.get("specific_interests", {}).items()
+                    if weight and profile_topic_matches(text, topic, signal.title)), default=0)
+    broad = max((weight for topic, weight in profile.get("broad_interests", {}).items()
+                 if weight and profile_topic_matches(text, topic, signal.title)), default=0)
+    technical_terms = ("architecture", "processor", "cpu", "gpu", "chip", "semiconductor", "foundry",
+                       "euv", "lithography", "wafer", "memory", "neural", "nvlink", "n4", "platform",
+                       "infrastructure", "printing", "manufacturing", "fabrication", "research", "study",
+                       "design", "system", "pulses", "inference", "accelerator")
+    technical = sum(term in text for term in technical_terms)
+    directness = _source_directness(signal)
+    event = _story_key(signal)
+    corroboration = len({_underlying_source_key(other) for other in all_signals
+                          if _story_key(other) == event}) - 1
+    lure_terms = ("britannica", "how to", "driver", "stock", "shares", "gains", "finance", "gaming",
+                  "games", "benchmark", "list", "history", "overview", "million", "raises", "funding")
+    lure_penalty = sum(term in text for term in lure_terms)
+    try:
+        freshness = max(0, 30 - (datetime.fromisoformat(plan.end) -
+                                 datetime.fromisoformat(signal.published or plan.start)).days)
+    except (TypeError, ValueError):
+        freshness = 0
+    score = specific * 100 + broad * 15 + technical * 35 + directness * 20
+    score += max(0, corroboration) * 30 + freshness - lure_penalty * 100
+    return (score, specific, technical, directness, max(0, corroboration), freshness, -lure_penalty, signal.identity)
