@@ -438,7 +438,7 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
                             max((row["ranking_score"] for row in admissible_rows), default=0) // 3)
     target_seconds = profile.target_reading_minutes * 60
     maximum_minutes = profile.maximum_reading_minutes or profile.target_reading_minutes
-    maximum_seconds = max(profile.target_reading_minutes, maximum_minutes) * 60
+    maximum_seconds = maximum_minutes * 60
     for row in rows:
         signal = prepared[row["id"]]
         row["publisher"] = _publisher(signal) or "unresolved publisher"
@@ -452,6 +452,15 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
     items = []
     next_history = {"schema": 1, "stories": dict(prior)}
     exposure: dict[str, dict[str, int]] = {"topic": {}, "publisher": {}, "company": {}, "kind": {}}
+    treatment_results: dict[str, TreatmentResult] = {}
+
+    def treatment_result(row: dict, signal: Signal) -> TreatmentResult:
+        result = treatment_results.get(row["id"])
+        if result is None:
+            result = treat_signal(signal, facts(signal.text) if row["history"] == "textual update" else None)
+            treatment_results[row["id"]] = result
+        return result
+
     while True:
         choices = []
         for row in rows:
@@ -468,51 +477,38 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
             row["composition_score"] = score
             if score < composition_floor:
                 continue
-            if (not row["treatment_required"]
-                    and used + row["estimated_cost_seconds"] > maximum_seconds):
+            result = treatment_result(row, signal)
+            actual_cost_seconds = result.minutes * 60
+            if used + actual_cost_seconds > maximum_seconds:
                 continue
-            choices.append((score, row, dimensions, penalty))
+            choices.append((score, row, dimensions, penalty, result, actual_cost_seconds))
         if not choices:
             break
-        score, row, dimensions, penalty = min(
+        score, row, dimensions, penalty, result, actual_cost_seconds = min(
             choices,
             key=lambda choice: (-choice[0], -choice[1]["ranking_score"],
-                                choice[1]["estimated_cost_seconds"], choice[1]["id"]),
+                                choice[5], choice[1]["id"]),
         )
         row["selected"] = True
         row["composition_score"] = score
         row["composition_penalty"] = penalty
-        signal = prepared[row["id"]]
-        if row["treatment_required"]:
-            result = treat_signal(signal, facts(signal.text) if row["history"] == "textual update" else None)
-            _apply_treatment(row, result)
-            if not result.publication_ready:
-                _withhold_treatment(row, result)
-                continue
-            row["publication_status"] = "selected; treated"
-            items.append(_edition_item(row, signal, result, end))
-            row["published_to_edition"] = True
-            row["publication_status"] = "published"
-            next_history["stories"][row["id"]] = {
-                "facts": facts(signal.text), "published_in": end.isoformat(), "title": signal.title,
-            }
-            continue
-
-        result = treat_signal(signal, facts(signal.text) if row["history"] == "textual update" else None)
         _apply_treatment(row, result)
         if not result.publication_ready:
             _withhold_treatment(row, result)
             continue
-        row["publication_status"] = "selected; treatment-ready"
-        items.append(_edition_item(row, signal, result, end))
-        used += row["cost_seconds"]
+        row["publication_status"] = ("selected; treated"
+                                      if row["treatment_was_required"]
+                                      else "selected; treatment-ready")
+        items.append(_edition_item(row, prepared[row["id"]], result, end))
+        used += actual_cost_seconds
         for key, value in dimensions.items():
             if value is not None:
                 exposure[key][value] = exposure[key].get(value, 0) + 1
         row["published_to_edition"] = True
         row["publication_status"] = "published"
         next_history["stories"][row["id"]] = {
-            "facts": facts(signal.text), "published_in": end.isoformat(), "title": signal.title,
+            "facts": facts(prepared[row["id"]].text),
+            "published_in": end.isoformat(), "title": prepared[row["id"]].title,
         }
 
     used = sum(item.estimated_reading_minutes * 60 for item in items)
@@ -529,10 +525,11 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         row["composition_penalty"] = penalty
         row["composition_score"] = score
         reasons = []
-        if row["treatment_required"]:
-            reasons.append("treatment required before publication")
-        if (not row["treatment_required"]
-                and used + row["estimated_cost_seconds"] > maximum_seconds):
+        candidate_result = treatment_results.get(row["id"])
+        candidate_cost_seconds = (candidate_result.minutes * 60
+                                  if candidate_result is not None
+                                  else row["estimated_cost_seconds"])
+        if used + candidate_cost_seconds > maximum_seconds:
             reasons.append("exceeds maximum edition window")
         if score < composition_floor:
             reasons.append("below composition quality floor after concentration adjustment")
