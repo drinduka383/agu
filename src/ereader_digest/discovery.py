@@ -3,19 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
 import hashlib
 import json
 from pathlib import Path
 import re
 import time
 from typing import Protocol
-from urllib.parse import urlencode, urlsplit
+import unicodedata
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
 
 import feedparser
 import httpx
-from lxml import html
+from lxml import etree, html
 
 from .http_client import fetch_bytes, safe_error
 from .models import ReaderProfile
@@ -71,6 +73,8 @@ class Signal:
     date_precision: str = "second"
     event_date: str | None = None
     enriched: bool = False
+    publisher_name: str | None = None
+    publisher_url: str | None = None
 
 
 # Topic vocabulary is explicit and inspectable, not inferred demographic data.
@@ -548,12 +552,16 @@ class FeedBackend:
             media = entry.get("media_thumbnail") or entry.get("media_content") or []
             if media:
                 image = media[0].get("url")
+            source = entry.get("source") or {}
+            publisher_name = source.get("title") or None
+            publisher_url = _http_url(source.get("href")) if source.get("href") else None
             identity = url.split("?")[0].rstrip("/")
             if request.backend == "arxiv":
                 identity = re.sub(r"v\d+$", "", identity.replace("http:", "https:"))
             result.append(Signal(identity, title, url, request.source, published, clean_content,
-                                 request.kind, request.topic, entry.get("language") or request.language,
-                                 request.local, image, event_date=event_date))
+                                  request.kind, request.topic, entry.get("language") or request.language,
+                                  request.local, image, event_date=event_date,
+                                  publisher_name=publisher_name, publisher_url=publisher_url))
         return result
 
 
@@ -664,70 +672,6 @@ def bounded_signals(signals: list[Signal], per_topic_provider: int,
     return selected
 
 
-async def capture(plan: DiscoveryPlan, path: Path) -> dict:
-    """Persist each exact successful response and bounded failures before editorial work."""
-    budget = plan.budgets
-    semaphore = asyncio.Semaphore(budget.concurrency)
-    started = time.monotonic()
-    async with httpx.AsyncClient(timeout=budget.request_seconds, follow_redirects=True,
-                                max_redirects=3, headers={"User-Agent": "agu/0.1 personal morning edition"}) as client:
-        async def one(request: Request) -> dict:
-            observation = {"request": asdict(request)}
-            try:
-                async with asyncio.timeout(budget.request_seconds):
-                    data, headers, status = await fetch_bytes(client, semaphore, request.url, budget.response_bytes)
-                # Reject malformed responses at capture time, not only on replay.
-                rows = BACKENDS[request.backend].normalize(data, request, budget.per_query)
-                enrichments = []
-                if request.backend == "rss":
-                    # Bounded page recovery also follows Google News article links.  The
-                    # feed entry is often only a title and source label, while the
-                    # redirected URL carries the canonical publisher page.
-                    for row in rows[:min(6, budget.per_query)]:
-                        if len(row.text.split()) >= 80:
-                            continue
-                        try:
-                            targets = [row.url]
-                            page, _, page_status = await fetch_bytes(
-                                client, semaphore, row.url,
-                                min(budget.response_bytes, 750_000))
-                            if urlsplit(row.url).hostname == "news.google.com":
-                                document = html.fromstring(page)
-                                targets.extend(
-                                    href for href in document.xpath("//a/@href")
-                                    if href.startswith(("http://", "https://"))
-                                    and urlsplit(href).hostname != "news.google.com"
-                                )
-                            for target in targets[:3]:
-                                if target != row.url:
-                                    page, _, page_status = await fetch_bytes(
-                                        client, semaphore, target,
-                                        min(budget.response_bytes, 750_000))
-                                page_text = plain(page.decode("utf-8", "ignore"))[:12_000]
-                                if len(page_text.split()) > len(row.text.split()) + 20:
-                                    enrichments.append({"identity": row.identity, "text": page_text,
-                                                        "status": page_status, "source": target})
-                                    break
-                        except (httpx.HTTPError, ValueError, TimeoutError):
-                            continue
-                observation.update(status=status, content_type=headers.get("content-type", ""),
-                                 sha256=hashlib.sha256(data).hexdigest(), body=base64.b64encode(data).decode(),
-                                 normalized_count=len(rows), enrichments=enrichments,
-                                 enrichment_count=len(enrichments))
-            except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError) as error:
-                observation["error"] = safe_error(error)
-            return observation
-        tasks = [asyncio.create_task(one(request)) for request in plan.requests]
-        done, pending = await asyncio.wait(tasks, timeout=budget.total_seconds)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-        observations = [task.result() if task in done else {"request": asdict(request), "error": "total deadline"}
-                        for task, request in zip(tasks, plan.requests)]
-    snapshot = {"schema": 1, "plan": asdict(plan), "captured_at": datetime.now(UTC).isoformat(),
-                "elapsed_seconds": round(time.monotonic() - started, 3), "observations": observations}
-    write_json(path, snapshot)
-    return snapshot
 
 
 def normalize_snapshot(snapshot: dict) -> list[Signal]:
@@ -760,21 +704,665 @@ def write_json(path: Path, value: object) -> None:
 ENRICHMENT_ATTEMPT_BUDGET = 24
 
 
-def _pre_enrichment_priority(signal: Signal, plan: DiscoveryPlan, all_signals: list[Signal]) -> tuple[int, int, int, int, str]:
-    profile = plan.profile
-    text = f"{signal.title} {signal.text}".casefold()
-    specific = max((weight for topic, weight in profile.get("specific_interests", {}).items()
-                    if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    broad = max((weight for topic, weight in profile.get("broad_interests", {}).items()
-                 if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    directness = 2 if signal.source and "google news" not in signal.source.casefold() else 1
-    corroboration = sum(1 for other in all_signals if other.identity != signal.identity and
-                        (other.title.casefold() == signal.title.casefold()))
-    lure_terms = ("stock", "shares", "gains", "funding", "raises", "million", "gaming", "games")
-    lure_penalty = sum(term in text for term in lure_terms)
-    insufficiency = max(0, 80 - len(signal.text.split()))
-    return (specific * 100 + broad * 20 + directness * 10 + corroboration * 15
-            + insufficiency - lure_penalty * 12, specific, directness, corroboration, signal.identity)
+
+
+def _http_url(value: object, *, relative_to: str | None = None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = unquote(value).strip()
+    if relative_to:
+        value = urljoin(relative_to, value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    return value
+
+
+GOOGLE_NEWS_RPC_URL = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
+
+
+def _google_news_parameters(page: bytes) -> tuple[str, str, int] | None:
+    """Read the live article parameters used by Google's redirect RPC."""
+    try:
+        document = html.fromstring(page)
+    except (TypeError, ValueError):
+        return None
+    for node in document.xpath("//*[@data-n-a-id and @data-n-a-sg and @data-n-a-ts]"):
+        article_id = (node.get("data-n-a-id") or "").strip()
+        signature = (node.get("data-n-a-sg") or "").strip()
+        timestamp = (node.get("data-n-a-ts") or "").strip()
+        if not article_id or not signature:
+            continue
+        try:
+            return article_id, signature, int(timestamp)
+        except ValueError:
+            continue
+    return None
+
+
+def _google_news_rpc_payload(page: bytes) -> str | None:
+    parameters = _google_news_parameters(page)
+    if parameters is None:
+        return None
+    article_id, signature, timestamp = parameters
+    request = [
+        "garturlreq",
+        [["en-US", "US", ["FINANCE_TOP_INDICES", "WEB_TEST_1_0_0"],
+          None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
+         article_id, timestamp, signature],
+    ]
+    return json.dumps([[['Fbv4je', json.dumps(request, separators=(",", ":")), None, "generic"]]],
+                      separators=(",", ":"))
+
+
+def _google_news_rpc_urls(payload: bytes) -> list[str]:
+    """Extract publisher URLs from the nested JSON returned by batchexecute."""
+    text = payload.decode("utf-8", "ignore")
+    values: list[object] = []
+    fragments = [text, *re.split(r"\n\n+", text)]
+    for fragment in fragments:
+        fragment = re.sub(r"^\s*\)\]\}'\s*", "", fragment)
+        try:
+            values.append(json.loads(fragment))
+        except (TypeError, ValueError):
+            continue
+
+    urls: list[str] = []
+    seen: set[str] = set()
+
+    def visit(value: object) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                visit(item)
+        elif isinstance(value, str):
+            nested = value.strip()
+            if nested.startswith(("[", "{")):
+                try:
+                    visit(json.loads(nested))
+                except (TypeError, ValueError):
+                    pass
+            for candidate in re.findall(r"https?://[^\s\"'<>]+", value):
+                normalized = _http_url(candidate)
+                host = (urlsplit(normalized).hostname or "").casefold() if normalized else ""
+                if normalized and host != "news.google.com" and normalized not in seen:
+                    seen.add(normalized)
+                    urls.append(normalized)
+
+    for value in values:
+        visit(value)
+    for candidate in re.findall(
+            r"https?://[A-Za-z0-9][A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*", text):
+        normalized = _http_url(candidate)
+        host = (urlsplit(normalized).hostname or "").casefold() if normalized else ""
+        if normalized and host != "news.google.com" and normalized not in seen:
+            seen.add(normalized)
+            urls.append(normalized)
+    return urls
+
+
+async def _google_news_rpc_targets(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
+                                   page: bytes, max_bytes: int) -> list[tuple[str, str]]:
+    request = _google_news_rpc_payload(page)
+    if request is None:
+        return []
+    async with semaphore, client.stream(
+            "POST", GOOGLE_NEWS_RPC_URL,
+            data={"f.req": request},
+            headers={"content-type": "application/x-www-form-urlencoded;charset=UTF-8"}) as response:
+        response.raise_for_status()
+        content_length = response.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+            raise ValueError(f"response exceeded {max_bytes} bytes")
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} bytes")
+    return [(url, "rpc") for url in _google_news_rpc_urls(bytes(body))]
+
+
+def _decoded_google_news_urls(url: str) -> list[str]:
+    """Extract publisher URLs embedded in Google News article identifiers."""
+    parts = urlsplit(url)
+    values: list[str] = []
+    query = parse_qs(parts.query)
+    for key in ("url", "u"):
+        values.extend(query.get(key, ()))
+    match = re.search(r"/(?:rss/)?articles/([^/?]+)", parts.path)
+    if match:
+        token = unquote(match.group(1))
+        try:
+            padding = "=" * (-len(token) % 4)
+            decoded = base64.urlsafe_b64decode(token + padding).decode("utf-8", "ignore")
+        except (ValueError, UnicodeError):
+            decoded = ""
+        values.extend(re.findall(r"https?://[A-Za-z0-9][A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*", decoded))
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        candidate = _http_url(value)
+        host = (urlsplit(candidate).hostname or "").casefold() if candidate else ""
+        if candidate and host != "news.google.com" and candidate not in seen:
+            seen.add(candidate)
+            result.append(candidate)
+    return result
+
+
+def _page_google_news_urls(page: bytes, base_url: str) -> list[str]:
+    """Find canonical or linked publisher URLs in a Google News response page."""
+    values: list[str] = []
+    try:
+        document = html.fromstring(page)
+    except (TypeError, ValueError):
+        document = None
+    if document is not None:
+        for node in document.xpath("//link[@href] | //meta[@content] | //a[@href]"):
+            tag = str(node.tag).casefold()
+            if tag == "link" and "canonical" not in node.get("rel", "").casefold():
+                continue
+            if tag == "meta" and node.get("property", "").casefold() not in {"og:url", "twitter:url"}:
+                continue
+            values.append(node.get("href") or node.get("content") or "")
+    values.extend(re.findall(r"https?://[^\s\"'<>\\]+", page.decode("utf-8", "ignore")))
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        candidate = _http_url(value, relative_to=base_url)
+        host = (urlsplit(candidate).hostname or "").casefold() if candidate else ""
+        if candidate and host != "news.google.com" and candidate not in seen:
+            seen.add(candidate)
+            result.append(candidate)
+    return result
+
+
+def _google_news_targets(url: str, page: bytes, headers: httpx.Headers | None = None) -> list[tuple[str, str]]:
+    candidates: list[tuple[str, str]] = []
+    if headers:
+        redirect = _http_url(headers.get("location"), relative_to=url)
+        host = (urlsplit(redirect).hostname or "").casefold() if redirect else ""
+        if redirect and host != "news.google.com":
+            candidates.append((redirect, "redirect"))
+    candidates.extend((candidate, "payload") for candidate in _decoded_google_news_urls(url))
+    candidates.extend((candidate, "page") for candidate in _page_google_news_urls(page, url))
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for candidate, method in candidates:
+        if candidate not in seen:
+            seen.add(candidate)
+            result.append((candidate, method))
+    return result
+
+
+@dataclass(frozen=True)
+class PublisherResolverBudgets:
+    requests: int = 10
+    response_bytes: int = 750_000
+    total_seconds: int = 30
+    feed_entries: int = 60
+    sitemap_documents: int = 4
+    sitemap_entries: int = 200
+    alternate_feeds: int = 4
+
+
+@dataclass
+class _PublisherResolverState:
+    budgets: PublisherResolverBudgets
+    started: float = field(default_factory=time.monotonic)
+    requests: int = 0
+    attempts: list[dict] = field(default_factory=list)
+
+
+TITLE_STOPWORDS = frozenset(
+    "a an and are as at be by for from has in into is it its of on or the this to with"
+    .split()
+)
+TITLE_STRONG_THRESHOLD = 0.78
+
+
+def _publisher_cache_key(title: str, publisher_url: str) -> str:
+    host = (urlsplit(publisher_url).hostname or "").casefold()
+    labels = host.rstrip(".").split(".")
+    publisher = ".".join(labels[-2:]) if len(labels) >= 2 else host
+    return f"{publisher}|{_normalized_title(title)}"
+
+
+def _normalized_title(value: str) -> str:
+    value = unicodedata.normalize("NFKC", value).casefold().replace("&", " and ")
+    tokens = re.findall(r"[^\W_]+", value, flags=re.UNICODE)
+    return " ".join(token for token in tokens if token not in TITLE_STOPWORDS)
+
+
+def _title_score(reference: str, candidate: str) -> tuple[float, int]:
+    left = _normalized_title(reference)
+    right = _normalized_title(candidate)
+    if not left or not right:
+        return 0.0, 0
+    left_tokens = set(left.split())
+    right_tokens = set(right.split())
+    shared = len(left_tokens & right_tokens)
+    containment = shared / max(1, min(len(left_tokens), len(right_tokens)))
+    jaccard = shared / max(1, len(left_tokens | right_tokens))
+    sequence = SequenceMatcher(None, left, right).ratio()
+    return max(sequence, containment * 0.75 + jaccard * 0.25), shared
+
+
+def _strong_title_match(reference: str, candidate: str) -> tuple[bool, float, int]:
+    score, shared = _title_score(reference, candidate)
+    needed = max(2, min(4, len(_normalized_title(reference).split())))
+    return score >= TITLE_STRONG_THRESHOLD and shared >= needed, score, shared
+
+
+def _publisher_title(signal: Signal) -> str:
+    title = signal.title.strip()
+    if signal.publisher_name:
+        suffix = " - " + signal.publisher_name.strip()
+        if title.casefold().endswith(suffix.casefold()):
+            return title[:-len(suffix)].rstrip()
+    if signal.publisher_url and " - " in title:
+        return title.rsplit(" - ", 1)[0].rstrip()
+    return title
+
+
+def _domain_root(host: str) -> str:
+    labels = host.casefold().rstrip(".").split(".")
+    return ".".join(labels[-2:]) if len(labels) >= 2 else host.casefold().rstrip(".")
+
+
+def _publisher_domain_consistent(url: str | None, publisher_url: str) -> bool:
+    candidate = _http_url(url)
+    expected = _http_url(publisher_url)
+    if not candidate or not expected:
+        return False
+    candidate_host = (urlsplit(candidate).hostname or "").casefold()
+    expected_host = (urlsplit(expected).hostname or "").casefold()
+    if not candidate_host or not expected_host:
+        return False
+    return (_domain_root(candidate_host) == _domain_root(expected_host)
+            or candidate_host == expected_host
+            or candidate_host.endswith("." + expected_host)
+            or expected_host.endswith("." + candidate_host))
+
+
+def _publisher_root(url: str) -> str | None:
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}/"
+
+
+def _resolution_note(state: _PublisherResolverState, role: str, url: str | None,
+                     outcome: str, **details: object) -> None:
+    state.attempts.append({"role": role, "url": url, "outcome": outcome, **details})
+
+
+async def _publisher_fetch(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
+                           state: _PublisherResolverState, url: str, role: str) -> dict | None:
+    if state.requests >= state.budgets.requests:
+        _resolution_note(state, role, url, "failure", failure_category="request_budget_exhausted")
+        return None
+    remaining = state.budgets.total_seconds - (time.monotonic() - state.started)
+    if remaining <= 0:
+        _resolution_note(state, role, url, "failure", failure_category="time_budget_exhausted")
+        return None
+    state.requests += 1
+    try:
+        async with asyncio.timeout(max(0.1, remaining)):
+            async with semaphore, client.stream("GET", url) as response:
+                content_length = response.headers.get("content-length")
+                if content_length and content_length.isdigit() and int(content_length) > state.budgets.response_bytes:
+                    raise ValueError(f"response exceeded {state.budgets.response_bytes} bytes")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > state.budgets.response_bytes:
+                        raise ValueError(f"response exceeded {state.budgets.response_bytes} bytes")
+                result = {
+                    "url": str(response.url),
+                    "status": response.status_code,
+                    "content_type": response.headers.get("content-type", ""),
+                    "headers": response.headers,
+                    "body": bytes(body),
+                }
+                _resolution_note(state, role, url, "success", status=response.status_code,
+                                 final_url=result["url"], bytes=len(body),
+                                 content_type=result["content_type"])
+                return result
+    except Exception as error:
+        category, status = _enrichment_error(error)
+        _resolution_note(state, role, url, "failure", failure_category=category,
+                         **({"status": status} if status is not None else {}))
+        return None
+
+
+def _publisher_feed_links(page: bytes, base_url: str, publisher_url: str) -> list[str]:
+    try:
+        document = html.fromstring(page)
+    except (TypeError, ValueError):
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    feed_types = {"application/rss+xml", "application/atom+xml", "application/xml", "text/xml", "application/rdf+xml"}
+    for node in document.xpath("//link[@href and @rel]"):
+        rel = {part.casefold() for part in node.get("rel", "").split()}
+        kind = node.get("type", "").split(";", 1)[0].casefold()
+        if "alternate" not in rel or kind not in feed_types:
+            continue
+        candidate = _http_url(node.get("href"), relative_to=base_url)
+        if candidate and _publisher_domain_consistent(candidate, publisher_url) and candidate not in seen:
+            seen.add(candidate)
+            result.append(candidate)
+    return result[:4]
+
+
+def _feed_entries(data: bytes, limit: int) -> list[dict]:
+    feed = feedparser.parse(data)
+    if not feed.get("version"):
+        return []
+    return list(feed.entries[:limit])
+
+
+def _feed_matches(data: bytes, signal: Signal, publisher_url: str, limit: int) -> list[dict]:
+    matches: list[dict] = []
+    title = _publisher_title(signal)
+    for entry in _feed_entries(data, limit):
+        link = _http_url(entry.get("link"))
+        entry_title = plain(entry.get("title", ""))
+        strong, score, shared = _strong_title_match(title, entry_title)
+        if strong and link and _publisher_domain_consistent(link, publisher_url):
+            matches.append({"url": link, "score": score, "shared": shared,
+                            "title": entry_title, "method": "rss"})
+    return matches
+
+
+def _standard_feed_urls(publisher_url: str) -> list[str]:
+    root = _publisher_root(publisher_url)
+    if not root:
+        return []
+    return [urljoin(root, path) for path in ("feed", "feed.xml", "rss.xml", "atom.xml", "rss")]
+
+
+def _unique_candidates(candidates: list[dict]) -> list[dict]:
+    best: dict[str, dict] = {}
+    for candidate in candidates:
+        old = best.get(candidate["url"])
+        if old is None or candidate["score"] > old["score"]:
+            best[candidate["url"]] = candidate
+    return sorted(best.values(), key=lambda item: (-item["score"], item["url"]))
+
+
+def _choose_candidate(candidates: list[dict]) -> tuple[dict | None, str | None]:
+    ordered = _unique_candidates(candidates)
+    if not ordered:
+        return None, "no_match"
+    if len(ordered) > 1 and ordered[0]["score"] - ordered[1]["score"] < 0.04:
+        return None, "ambiguous_match"
+    return ordered[0], None
+
+
+async def _resolve_from_feeds(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
+                              state: _PublisherResolverState, signal: Signal,
+                              publisher_url: str) -> tuple[dict | None, str | None]:
+    root = _publisher_root(publisher_url)
+    if not root:
+        return None, "publisher_domain_invalid"
+    home = await _publisher_fetch(client, semaphore, state, root, "publisher-home")
+    if home is None or not 200 <= home["status"] < 300:
+        return None, None
+    direct = _feed_matches(home["body"], signal, publisher_url, state.budgets.feed_entries)
+    if direct:
+        selected, failure = _choose_candidate(direct)
+        _resolution_note(state, "feed-match", home["url"], "success" if selected else "failure",
+                         candidates=[item["url"] for item in direct],
+                         **({"failure_category": failure} if failure else {}))
+        return selected, failure
+    feed_urls = _publisher_feed_links(home["body"], home["url"], publisher_url)
+    if not feed_urls:
+        feed_urls = _standard_feed_urls(publisher_url)
+    matches: list[dict] = []
+    for feed_url in feed_urls[:state.budgets.alternate_feeds]:
+        feed = await _publisher_fetch(client, semaphore, state, feed_url, "publisher-feed")
+        if feed is None or not 200 <= feed["status"] < 300:
+            continue
+        found = _feed_matches(feed["body"], signal, publisher_url, state.budgets.feed_entries)
+        matches.extend(found)
+        _resolution_note(state, "feed-match", feed_url, "success" if found else "no-match",
+                         candidates=[item["url"] for item in found])
+        if found:
+            selected, failure = _choose_candidate(matches)
+            return selected, failure
+    return None, None
+
+
+def _xml_local_name(node: object) -> str:
+    try:
+        return etree.QName(node).localname.casefold()
+    except (TypeError, ValueError):
+        return ""
+
+
+def _sitemap_records(data: bytes) -> tuple[str, list[dict]]:
+    try:
+        root = etree.fromstring(data, parser=etree.XMLParser(resolve_entities=False, no_network=True, recover=True))
+    except (TypeError, ValueError, etree.XMLSyntaxError):
+        return "", []
+    kind = _xml_local_name(root)
+    if kind == "sitemapindex":
+        return "index", [{"url": child.text.strip()} for child in root.iter()
+                          if _xml_local_name(child) == "loc" and child.text and child.text.strip()]
+    if kind != "urlset":
+        return "", []
+    records: list[dict] = []
+    for node in root.iter():
+        if _xml_local_name(node) != "url":
+            continue
+        loc = next((child.text.strip() for child in node if _xml_local_name(child) == "loc"
+                    and child.text and child.text.strip()), None)
+        if not loc:
+            continue
+        news_title = None
+        for child in node.iter():
+            if _xml_local_name(child) == "title" and "news" in str(child.tag).casefold():
+                news_title = (child.text or "").strip()
+                break
+        records.append({"url": loc, "news_title": news_title})
+    return "urlset", records
+
+
+def _robots_sitemaps(data: bytes, base_url: str, publisher_url: str) -> list[str]:
+    result: list[str] = []
+    for line in data.decode("utf-8", "ignore").splitlines():
+        if ":" not in line or line.split(":", 1)[0].casefold().strip() != "sitemap":
+            continue
+        candidate = _http_url(line.split(":", 1)[1].strip(), relative_to=base_url)
+        if candidate and _publisher_domain_consistent(candidate, publisher_url):
+            result.append(candidate)
+    return list(dict.fromkeys(result))
+
+
+def _sitemap_slug(url: str) -> str:
+    path = urlsplit(url).path.rstrip("/")
+    return re.sub(r"[-_/]+", " ", path.rsplit("/", 1)[-1])
+
+
+def _sitemap_matches(records: list[dict], signal: Signal, publisher_url: str, limit: int) -> list[dict]:
+    matches: list[dict] = []
+    title = _publisher_title(signal)
+    for record in records[:limit]:
+        url = _http_url(record.get("url"))
+        if not url or not _publisher_domain_consistent(url, publisher_url):
+            continue
+        display = record.get("news_title") or _sitemap_slug(url)
+        strong, score, shared = _strong_title_match(title, display)
+        if strong:
+            matches.append({"url": url, "score": score, "shared": shared,
+                            "title": display, "method": "news-sitemap" if record.get("news_title") else "sitemap"})
+    return matches
+
+
+async def _resolve_from_sitemaps(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
+                                  state: _PublisherResolverState, signal: Signal,
+                                  publisher_url: str) -> tuple[dict | None, str | None]:
+    root = _publisher_root(publisher_url)
+    if not root:
+        return None, "publisher_domain_invalid"
+    robots_url = urljoin(root, "robots.txt")
+    robots = await _publisher_fetch(client, semaphore, state, robots_url, "robots")
+    sitemap_urls = _robots_sitemaps(robots["body"], robots["url"], publisher_url) if robots and 200 <= robots["status"] < 300 else []
+    if not sitemap_urls:
+        sitemap_urls = [urljoin(root, path) for path in ("sitemap.xml", "sitemap_index.xml", "sitemap-news.xml", "news-sitemap.xml")]
+    sitemap_urls.sort(key=lambda url: (0 if any(word in url.casefold() for word in ("news", "recent")) else 1, url))
+    queue = list(sitemap_urls)
+    seen: set[str] = set()
+    matches: list[dict] = []
+    documents = 0
+    while queue and documents < state.budgets.sitemap_documents:
+        sitemap_url = queue.pop(0)
+        if sitemap_url in seen:
+            continue
+        seen.add(sitemap_url)
+        document = await _publisher_fetch(client, semaphore, state, sitemap_url, "sitemap")
+        documents += 1
+        if document is None or not 200 <= document["status"] < 300:
+            continue
+        kind, records = _sitemap_records(document["body"])
+        if kind == "index":
+            children = [record["url"] for record in records
+                        if _publisher_domain_consistent(record["url"], publisher_url)]
+            children.sort(key=lambda url: (0 if any(word in url.casefold() for word in ("news", "recent")) else 1, url))
+            queue.extend(children)
+            _resolution_note(state, "sitemap-index", sitemap_url, "success", entries=len(children))
+            continue
+        found = _sitemap_matches(records, signal, publisher_url, state.budgets.sitemap_entries)
+        matches.extend(found)
+        _resolution_note(state, "sitemap-match", sitemap_url, "success" if found else "no-match",
+                         candidates=[item["url"] for item in found], entries=len(records))
+        if found:
+            selected, failure = _choose_candidate(matches)
+            return selected, failure
+    return None, None
+
+
+def _article_metadata(page: bytes, base_url: str) -> dict:
+    try:
+        document = html.fromstring(page)
+    except (TypeError, ValueError):
+        return {"canonical": None, "titles": []}
+    canonical = None
+    for node in document.xpath("//link[@href and @rel]"):
+        if "canonical" in node.get("rel", "").casefold():
+            canonical = _http_url(node.get("href"), relative_to=base_url)
+            break
+    titles: list[tuple[str, str]] = []
+    for node in document.xpath("//meta[@content]"):
+        prop = (node.get("property") or node.get("name") or "").casefold()
+        if prop in {"og:title", "twitter:title"}:
+            titles.append((prop, plain(node.get("content", ""))))
+    titles.append(("document-title", plain(" ".join(document.xpath("//title//text()")))))
+    titles.append(("h1", plain(" ".join(document.xpath("//h1//text()")))))
+    return {"canonical": canonical, "titles": [(source, title) for source, title in titles if title]}
+
+
+def _validate_article_page(page: bytes, response_url: str, candidate_url: str,
+                           signal: Signal, publisher_url: str) -> tuple[bool, dict]:
+    if not _publisher_domain_consistent(candidate_url, publisher_url):
+        return False, {"failure_category": "candidate_domain_mismatch"}
+    if not _publisher_domain_consistent(response_url, publisher_url):
+        return False, {"failure_category": "final_domain_mismatch", "final_url": response_url}
+    metadata = _article_metadata(page, response_url)
+    canonical = metadata["canonical"]
+    if canonical and not _publisher_domain_consistent(canonical, publisher_url):
+        return False, {"failure_category": "canonical_domain_mismatch", "canonical_url": canonical}
+    reference = _publisher_title(signal)
+    title_matches = [(source, _title_score(reference, title)[0], title)
+                     for source, title in metadata["titles"]]
+    title_matches.sort(key=lambda item: -item[1])
+    if not title_matches or title_matches[0][1] < TITLE_STRONG_THRESHOLD:
+        return False, {"failure_category": "article_title_mismatch", "canonical_url": canonical,
+                       "title_matches": title_matches}
+    return True, {"canonical_url": canonical, "title_source": title_matches[0][0],
+                  "title_score": title_matches[0][1], "title_matches": title_matches}
+
+
+async def _resolve_publisher_article(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
+                                     signal: Signal, cache: dict[str, str] | None = None,
+                                     budgets: PublisherResolverBudgets | None = None) -> dict:
+    budgets = budgets or PublisherResolverBudgets()
+    state = _PublisherResolverState(budgets)
+    publisher_url = signal.publisher_url
+    base = {"url": None, "method": None, "page": None, "status": None,
+            "content_type": None, "response_url": None, "canonical_url": None,
+            "failure_category": None, "attempts": state.attempts,
+            "publisher_domain": None, "cache_key": None}
+    if not publisher_url or not _http_url(publisher_url):
+        base["failure_category"] = "publisher_domain_missing"
+        return base
+    publisher_url = _http_url(publisher_url)
+    base["publisher_domain"] = urlsplit(publisher_url).hostname
+    key = _publisher_cache_key(_publisher_title(signal), publisher_url)
+    base["cache_key"] = key
+
+    async def validate_candidate(candidate_url: str, method: str) -> dict:
+        page = await _publisher_fetch(client, semaphore, state, candidate_url, "publisher-article")
+        if page is None:
+            return {"failure_category": "publisher_fetch_failed", "candidate_url": candidate_url}
+        valid, details = _validate_article_page(page["body"], page["url"], candidate_url, signal, publisher_url)
+        if not valid:
+            _resolution_note(state, "article-validation", candidate_url, "failure", **details)
+            return {"failure_category": details.get("failure_category", "article_validation_failed"),
+                    "candidate_url": candidate_url, **details}
+        _resolution_note(state, "article-validation", candidate_url, "success", **details)
+        return {"url": page["url"], "method": method, "page": page["body"],
+                "status": page["status"], "content_type": page["content_type"],
+                "response_url": page["url"], **details}
+
+    if cache and cache.get(key):
+        cached = cache[key]
+        _resolution_note(state, "cache", cached, "hit")
+        checked = await validate_candidate(cached, "cache")
+        if checked.get("url"):
+            base.update(checked, attempts=state.attempts)
+            return base
+        _resolution_note(state, "cache", cached, "failure",
+                         failure_category=checked.get("failure_category", "cache_invalid"))
+
+    selected, failure = await _resolve_from_feeds(client, semaphore, state, signal, publisher_url)
+    if failure == "ambiguous_match":
+        base["failure_category"] = "ambiguous_feed_match"
+        return base
+    if selected is None:
+        selected, failure = await _resolve_from_sitemaps(client, semaphore, state, signal, publisher_url)
+    if failure == "ambiguous_match":
+        base["failure_category"] = "ambiguous_sitemap_match"
+        return base
+    if selected is None:
+        base["failure_category"] = "no_feed_or_sitemap_match"
+        return base
+    checked = await validate_candidate(selected["url"], selected["method"])
+    if not checked.get("url"):
+        base.update(checked)
+        return base
+    base.update(checked, attempts=state.attempts)
+    if cache is not None:
+        cache[key] = checked["url"]
+    return base
+
+
+def _enrichment_error(error: Exception) -> tuple[str, int | None]:
+    if isinstance(error, httpx.HTTPStatusError):
+        return "http_status", error.response.status_code
+    if isinstance(error, httpx.HTTPError):
+        return "network", None
+    if isinstance(error, TimeoutError):
+        return "timeout", None
+    if isinstance(error, ValueError):
+        return "invalid_or_oversize_response", None
+    return "extraction_error", None
 
 
 async def capture(plan: DiscoveryPlan, path: Path) -> dict:
@@ -782,6 +1370,11 @@ async def capture(plan: DiscoveryPlan, path: Path) -> dict:
     budget = plan.budgets
     semaphore = asyncio.Semaphore(budget.concurrency)
     started = time.monotonic()
+    resolver_cache: dict[str, str] = {}
+    resolver_budgets = PublisherResolverBudgets(
+        response_bytes=min(budget.response_bytes, 750_000),
+        total_seconds=min(30, max(1, budget.total_seconds)),
+    )
     async with httpx.AsyncClient(timeout=budget.request_seconds, follow_redirects=True,
                                 max_redirects=3, headers={"User-Agent": "agu/0.1 personal morning edition"}) as client:
         async def fetch_one(request: Request) -> tuple[dict, list[Signal]]:
@@ -809,56 +1402,88 @@ async def capture(plan: DiscoveryPlan, path: Path) -> dict:
         all_signals = [signal for _, rows in fetched for signal in rows]
         selected = _enrichment_roster(plan, fetched, all_signals)
         selected_event_groups = _event_group_keys([signal for _, signal in selected])
-        selected_ids = {signal.identity for _, signal in selected}
         for index, signal in selected:
             observation = fetched[index][0]
             request = plan.requests[index]
+            is_google_news = (urlsplit(signal.url).hostname or "").casefold() == "news.google.com"
             record = {"candidate_id": signal.identity,
                       "event_group": selected_event_groups[signal.identity],
                       "story_id": fingerprint({"title": re.sub(r"\W+", " ", signal.title.casefold()).strip()}),
                       "requested_url": signal.url, "requested_source": request.source,
                       "outcome": "failure", "status": None, "canonical_url": None,
-                      "failure_category": None, "bytes_recovered": 0, "text_words": 0}
+                      "failure_category": None, "bytes_recovered": 0, "text_words": 0,
+                      "resolution": None, "steps": []}
+
+            def step(name: str, outcome: str, **details: object) -> None:
+                record["steps"].append({"step": name, "outcome": outcome, **details})
+
             try:
-                page, _, page_status = await fetch_bytes(client, semaphore, signal.url,
-                                                         min(budget.response_bytes, 750_000))
-                targets = [signal.url]
-                if urlsplit(signal.url).hostname == "news.google.com":
-                    document = html.fromstring(page)
-                    targets.extend(href for href in document.xpath("//a/@href")
-                                   if href.startswith(("http://", "https://")) and
-                                   urlsplit(href).hostname != "news.google.com")
-                for target in targets[:3]:
-                    if target != signal.url:
-                        page, _, page_status = await fetch_bytes(client, semaphore, target,
-                                                                 min(budget.response_bytes, 750_000))
-                    page_text = plain(page.decode("utf-8", "ignore"))[:12_000]
-                    words = len(page_text.split())
-                    if words > len(signal.text.split()) + 20:
-                        record.update(outcome="success", status=page_status, canonical_url=target,
-                                      bytes_recovered=len(page), text_words=words,
-                                      text_sha256=hashlib.sha256(page_text.encode()).hexdigest())
-                        observation["enrichments"].append({"identity": signal.identity, "text": page_text,
-                                                           "status": page_status, "source": target})
-                        break
+                if is_google_news:
+                    resolved = await _resolve_publisher_article(
+                        client, semaphore, signal, resolver_cache, resolver_budgets)
+                    record["publisher_domain"] = resolved.get("publisher_domain")
+                    record["cache_key"] = resolved.get("cache_key")
+                    record["resolver_attempts"] = list(resolved.get("attempts", []))
+                    resolution_success = bool(resolved.get("url"))
+                    step("resolve", "success" if resolution_success else "failure",
+                         role="publisher", publisher_domain=resolved.get("publisher_domain"),
+                         method=resolved.get("method"),
+                         failure_category=resolved.get("failure_category"),
+                         attempts=len(record["resolver_attempts"]))
+                    if not resolution_success:
+                        record.update(
+                            status=resolved.get("status"),
+                            canonical_url=resolved.get("canonical_url"),
+                            failure_category=resolved.get("failure_category") or "publisher_resolution_failed",
+                            resolution=resolved.get("method"),
+                        )
+                        observation["enrichment_attempts"].append(record)
+                        observation["enrichment_attempt_count"] += 1
+                        observation["enrichment_count"] = len(observation["enrichments"])
+                        continue
+                    pages = [(resolved["url"], resolved.get("method") or "publisher",
+                              resolved["page"], resolved.get("status"))]
                 else:
-                    record.update(status=page_status, canonical_url=targets[0],
-                                  failure_category="extraction_insufficient")
-            except httpx.HTTPStatusError as error:
-                record.update(status=error.response.status_code, failure_category="http_status")
-            except httpx.HTTPError:
-                record["failure_category"] = "network"
-            except TimeoutError:
-                record["failure_category"] = "timeout"
-            except ValueError:
-                record["failure_category"] = "invalid_or_oversize_response"
-            except Exception:
-                record["failure_category"] = "extraction_error"
+                    page, _, page_status = await fetch_bytes(
+                        client, semaphore, signal.url, min(budget.response_bytes, 750_000))
+                    step("resolve", "not-needed", role="source", candidates=[signal.url])
+                    pages = [(signal.url, "original", page, page_status)]
+
+                for target, method, candidate_page, candidate_status in pages:
+                    page_text = plain(candidate_page.decode("utf-8", "ignore"))[:12_000]
+                    words = len(page_text.split())
+                    sufficient = words > len(signal.text.split()) + 20
+                    step("extract", "success" if sufficient else "insufficient",
+                         role="publisher" if is_google_news else "source",
+                         url=target, method=method, status=candidate_status,
+                         bytes=len(candidate_page), text_words=words)
+                    if not sufficient:
+                        continue
+                    record.update(outcome="success", status=candidate_status,
+                                  canonical_url=((resolved.get("canonical_url") or target)
+                                                if is_google_news else target),
+                                  bytes_recovered=len(candidate_page), text_words=words,
+                                  text_sha256=hashlib.sha256(page_text.encode()).hexdigest(),
+                                  resolution=method)
+                    observation["enrichments"].append({"identity": signal.identity, "text": page_text,
+                                                       "status": candidate_status, "source": target})
+                    break
+                else:
+                    record["failure_category"] = "extraction_insufficient"
+                    if pages:
+                        record["status"] = pages[-1][3]
+                        record["canonical_url"] = pages[-1][0]
+            except Exception as error:
+                category, status = _enrichment_error(error)
+                record.update(failure_category=category)
+                if status is not None:
+                    record["status"] = status
+                step("fetch", "failure", role="publisher" if is_google_news else "source",
+                     url=signal.url, failure_category=category,
+                     **({"status": status} if status is not None else {}))
             observation["enrichment_attempts"].append(record)
             observation["enrichment_attempt_count"] += 1
             observation["enrichment_count"] = len(observation["enrichments"])
-        for observation, rows in fetched:
-            observation.pop("_rows", None)
     snapshot = {"schema": 1, "plan": asdict(plan), "captured_at": datetime.now(UTC).isoformat(),
                 "elapsed_seconds": round(time.monotonic() - started, 3),
                 "enrichment_budget": ENRICHMENT_ATTEMPT_BUDGET,

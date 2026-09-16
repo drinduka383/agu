@@ -2,18 +2,24 @@ import asyncio
 import base64
 from dataclasses import asdict
 from datetime import UTC, datetime
+import json
 import hashlib
-
 from ereader_digest.discovery import (
     Budgets,
     DiscoveryPlan,
     FeedBackend,
+    PublisherResolverBudgets,
     Request,
     Signal,
+    _decoded_google_news_urls,
     _enrichment_roster,
     _event_group_key,
     _event_group_keys,
+    _google_news_parameters,
+    _google_news_rpc_payload,
+    _google_news_rpc_urls,
     _pre_enrichment_priority,
+    _resolve_publisher_article,
     _source_directness,
     bounded_signals,
     capture,
@@ -306,6 +312,136 @@ def test_capture_records_short_feed_page_enrichment_and_its_diagnostics(tmp_path
     assert observation["enrichments"][0]["identity"] == article_url
     assert observation["enrichments"][0]["status"] == 200
     assert (tmp_path / "snapshot.json").exists()
+
+
+def test_google_news_identifier_resolution_is_deterministic():
+    publisher_url = "https://publisher.test/story?id=42"
+    token = base64.urlsafe_b64encode(b"\x12" + publisher_url.encode() + b"\x12\x03").decode().rstrip("=")
+    google_url = f"https://news.google.com/rss/articles/{token}"
+
+    first = _decoded_google_news_urls(google_url)
+    second = _decoded_google_news_urls(google_url)
+    assert first == second == [publisher_url]
+
+
+
+def test_google_news_rpc_payload_uses_live_article_parameters():
+    page = (b'<c-wiz><div data-n-a-id="article-id" data-n-a-sg="signature" '
+            b'data-n-a-ts="1726312345"></div></c-wiz>')
+
+    assert _google_news_parameters(page) == ("article-id", "signature", 1726312345)
+    envelope = json.loads(_google_news_rpc_payload(page))
+    assert envelope[0][0][0] == "Fbv4je"
+    request = json.loads(envelope[0][0][1])
+    assert request[0] == "garturlreq"
+    assert request[1][-3:] == ["article-id", 1726312345, "signature"]
+
+
+def test_google_news_rpc_response_extracts_publisher_url():
+    publisher_url = "https://publisher.test/story?id=42"
+    response = json.dumps([["wrb.fr", "Fbv4je", json.dumps(["garturlres", publisher_url])]]).encode()
+
+    assert _google_news_rpc_urls(response) == [publisher_url]
+
+
+
+def test_capture_uses_bounded_publisher_resolver_for_google_news(tmp_path, monkeypatch):
+    feed_url = "https://source.test/feed"
+    google_url = "https://news.google.com/rss/articles/encoded-story"
+    publisher_url = "https://publisher.test/"
+    article_url = "https://publisher.test/story"
+    payload = f'''<?xml version="1.0"?><rss version="2.0"><channel>
+    <item><title>Soft robotics study - Example Journal</title><link>{google_url}</link>
+    <source url="{publisher_url}">Example Journal</source>
+    <pubDate>Sat, 12 Sep 2026 07:00:00 GMT</pubDate>
+    <description>Short summary.</description></item></channel></rss>'''.encode()
+    publisher_page = (f'<html><head><title>Soft robotics study</title>'
+                      f'<link rel="canonical" href="{article_url}"></head><body><p>'
+                      + " ".join(f"detail-{i}" for i in range(30))
+                      + "</p></body></html>").encode()
+    request = Request("rss", "Google News", feed_url, "biorobotics", "research news")
+    budget = Budgets(queries=1, request_seconds=2, total_seconds=5, concurrency=1)
+    plan = DiscoveryPlan(1, "2026-09-13T08:00:00+00:00", "2026-09-06T08:00:00+00:00",
+                         {}, budget, (request,))
+    calls = []
+
+    async def fake_fetch(_client, _semaphore, url, _limit):
+        calls.append(url)
+        assert url == feed_url
+        return payload, {"content-type": "application/rss+xml"}, 200
+
+    async def fake_resolve(_client, _semaphore, signal, cache, budgets):
+        assert signal.publisher_url == publisher_url
+        assert cache == {}
+        assert budgets.response_bytes == 750_000
+        return {
+            "url": article_url, "method": "rss", "page": publisher_page, "status": 200,
+            "content_type": "text/html", "response_url": article_url,
+            "canonical_url": article_url, "failure_category": None,
+            "attempts": [{"role": "publisher-home", "url": publisher_url, "outcome": "success"}],
+            "publisher_domain": "publisher.test", "cache_key": "publisher.test|soft robotics study",
+        }
+
+    async def unexpected_rpc(*_args, **_kwargs):
+        raise AssertionError("Google News RPC must not be used by capture")
+
+    monkeypatch.setattr("ereader_digest.discovery.fetch_bytes", fake_fetch)
+    monkeypatch.setattr("ereader_digest.discovery._resolve_publisher_article", fake_resolve)
+    monkeypatch.setattr("ereader_digest.discovery._google_news_rpc_targets", unexpected_rpc)
+    snapshot = asyncio.run(capture(plan, tmp_path / "snapshot.json"))
+
+    observation = snapshot["observations"][0]
+    attempt = observation["enrichment_attempts"][0]
+    assert calls == [feed_url]
+    assert attempt["outcome"] == "success"
+    assert attempt["canonical_url"] == article_url
+    assert attempt["resolution"] == "rss"
+    assert attempt["resolver_attempts"][0]["role"] == "publisher-home"
+    assert [(step["step"], step["outcome"]) for step in attempt["steps"]] == [
+        ("resolve", "success"), ("extract", "success"),
+    ]
+    assert observation["enrichment_count"] == 1
+
+
+def test_publisher_resolver_matches_feed_and_validates_article(monkeypatch):
+    publisher_url = "https://publisher.test/"
+    article_url = "https://publisher.test/story"
+    signal = Signal(
+        "google-story", "Soft robotics study", "https://news.google.com/story", "Google News",
+        "2026-09-12T07:00:00+00:00", "Short summary.", "research news", "biorobotics", "en",
+        publisher_name="Example Journal", publisher_url=publisher_url,
+    )
+    home = b'''<html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head></html>'''
+    feed = f'''<?xml version="1.0"?><rss version="2.0"><channel>
+    <item><title>Soft robotics study</title><link>{article_url}</link></item>
+    </channel></rss>'''.encode()
+    article = (f'<html><head><title>Soft robotics study</title>'
+               f'<link rel="canonical" href="{article_url}"></head><body>article</body></html>').encode()
+    pages = {
+        ("publisher-home", publisher_url): home,
+        ("publisher-feed", "https://publisher.test/feed.xml"): feed,
+        ("publisher-article", article_url): article,
+    }
+    calls = []
+
+    async def fake_fetch(_client, _semaphore, _state, url, role):
+        calls.append((role, url))
+        return {"url": url, "status": 200, "content_type": "text/html", "headers": {},
+                "body": pages[(role, url)]}
+
+    monkeypatch.setattr("ereader_digest.discovery._publisher_fetch", fake_fetch)
+    result = asyncio.run(_resolve_publisher_article(
+        object(), asyncio.Semaphore(1), signal, {}, PublisherResolverBudgets()))
+
+    assert calls == [
+        ("publisher-home", publisher_url),
+        ("publisher-feed", "https://publisher.test/feed.xml"),
+        ("publisher-article", article_url),
+    ]
+    assert result["url"] == article_url
+    assert result["method"] == "rss"
+    assert result["canonical_url"] == article_url
+    assert result["failure_category"] is None
 
 
 def test_compose_reports_and_selects_enriched_story():
