@@ -14,6 +14,7 @@ import json
 import math
 from pathlib import Path
 import re
+import unicodedata
 import subprocess
 from urllib.parse import urlsplit
 
@@ -198,6 +199,174 @@ def facts(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
 
 
+_UPDATE_FINGERPRINT_VERSION = 1
+_UPDATE_STOPWORDS = frozenset(
+    "a an and are as at be been being by can could did do does for from had has have he her his "
+    "how in into is it its may more most of on or our said she that the their them then there "
+    "these they this to was we were what when where which who will with would you according "
+    "also today currently"
+    .split()
+)
+_UPDATE_ALIASES = {
+    "announced": "announce", "announces": "announce", "announcing": "announce",
+    "adopted": "adopt", "adopts": "adopt", "adopting": "adopt",
+    "approved": "approve", "approves": "approve", "approving": "approve",
+    "rejected": "reject", "rejects": "reject", "rejecting": "reject",
+    "released": "release", "releases": "release", "releasing": "release",
+    "deployed": "deploy", "deploys": "deploy", "deploying": "deploy",
+    "integrated": "integrate", "integrates": "integrate", "integrating": "integrate",
+    "connected": "connect", "connects": "connect", "connecting": "connect",
+    "planned": "plan", "plans": "plan", "planning": "plan",
+    "delayed": "delay", "delays": "delay", "cancelled": "cancel", "canceled": "cancel",
+    "completed": "complete", "completes": "complete", "ongoing": "ongo",
+}
+_UPDATE_NOISE = frozenset({
+    "advertisement", "skip to main content", "news & analysis", "products", "design", "tools",
+    "about us", "aspencore network", "contact us", "subscribe", "sign in", "menu",
+})
+_UPDATE_FAQ = re.compile(r"\b(?:quick answers|frequently asked questions|faq|q\s*&\s*a)\b", re.I)
+_UPDATE_QUESTION = re.compile(r"^(?:what|who|how|why|when|where|which)\b", re.I)
+_UPDATE_BACKGROUND = re.compile(
+    r"^(?:about(?: the company)?|background|overview|history|company profile|the company was founded|"
+    r"founded in|the company is based|the team consists|according to its website|this article)\b",
+    re.I,
+)
+_UPDATE_CAPTION = re.compile(
+    r"(?:^(?:photo|image|caption|credit|courtesy|figure)\b|\((?:left|right|center|middle|from left|from right)\))",
+    re.I,
+)
+_UPDATE_TERMINAL = re.compile(r"[.!?][\"'»”’\)\]]*$")
+_UPDATE_PATTERNS = (
+    ("release", re.compile(r"\b(?:announc\w*|adopt\w*|launch\w*|releas\w*|introduc\w*|unveil\w*|deploy\w*|integrat\w*|connect\w*|partner\w*|acquir\w*|ship\w*)\b", re.I)),
+    ("result", re.compile(r"\b(?:find\w*|show\w*|demonstrat\w*|achiev\w*|result\w*|perform\w*|outperform\w*|measur\w*|benchmark\w*|improv\w*|reduc\w*|increas\w*|decreas\w*|accelerat\w*)\b", re.I)),
+    ("decision", re.compile(r"\b(?:decid\w*|approv\w*|reject\w*|vot\w*|elect\w*|select\w*|sett\w*|sign\w*|agre\w*)\b", re.I)),
+    ("status", re.compile(r"\b(?:availab\w*|delay\w*|cancel\w*|complet\w*|ongo\w*|pending|approv\w*|reject\w*|deplo\w*|releas\w*|open|clos\w*|underway|planned)\b", re.I)),
+    ("consequence", re.compile(r"\b(?:enabl\w*|allow\w*|lead\w*|result\w*|caus\w*|impact\w*|consequence\w*|mean\w*|because|therefore|lower\w*|higher\w*|faster|slower|risk\w*|cost\w*|benefit\w*)\b", re.I)),
+    ("specification", re.compile(r"\b(?:up to|at least|specification\w*|specs?\b|\d+(?:\.\d+)?\s*(?:x|%|percent|ghz|mhz|khz|gb|tb|mb|kb|nm|bit|bits|week\w*|month\w*|year\w*|million|billion))", re.I)),
+    ("date", re.compile(r"\b(?:19|20)\d{2}\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b", re.I)),
+)
+_UPDATE_ANCHORS = frozenset({
+    "approve", "reject", "pending", "delay", "cancel", "complete", "ongo", "available", "deploy",
+    "release", "adopt", "launch", "plan", "open", "close", "underway",
+})
+
+
+def _canonical_update_token(token: str) -> str:
+    token = _UPDATE_ALIASES.get(token, token)
+    if token.endswith("ies") and len(token) > 4:
+        token = token[:-3] + "y"
+    elif token.endswith("ing") and len(token) > 5:
+        token = token[:-3]
+    elif token.endswith("ed") and len(token) > 4:
+        token = token[:-2]
+    elif token.endswith("s") and not token.endswith("ss") and len(token) > 4:
+        token = token[:-1]
+    return _UPDATE_ALIASES.get(token, token)
+
+
+def _update_tokens(text: str) -> list[str]:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    raw = re.findall(r"[a-z0-9]+(?:[./-][a-z0-9]+)*", normalized)
+    return sorted({
+        token for token in (_canonical_update_token(value) for value in raw)
+        if len(token) > 2 and token not in _UPDATE_STOPWORDS
+    })
+
+
+def _update_kinds(text: str) -> tuple[str, ...]:
+    return tuple(kind for kind, pattern in _UPDATE_PATTERNS if pattern.search(text))
+
+
+def _update_noise(text: str) -> bool:
+    normalized = " ".join(text.split())
+    lowered = normalized.casefold()
+    return (lowered in _UPDATE_NOISE or bool(_UPDATE_BACKGROUND.match(normalized))
+            or lowered.startswith(("skip to ", "news the ", "the trusted news "))
+            or bool(_UPDATE_CAPTION.search(normalized)))
+
+
+def material_update_claims(text: str) -> list[dict[str, object]]:
+    """Extract order-independent, material event claims from source text.
+
+    The extractor intentionally omits FAQ sections, page furniture, captions, headings,
+    and an incomplete terminal fragment. It is conservative: continuity should not
+    reopen a story merely because retrieval exposed more prose.
+    """
+    claims: dict[str, dict[str, object]] = {}
+    parts = facts(text)
+    for index, part in enumerate(parts):
+        normalized = " ".join(unicodedata.normalize("NFKC", part).split())
+        if _UPDATE_FAQ.search(normalized) or _UPDATE_QUESTION.match(normalized):
+            break
+        if not normalized or _update_noise(normalized):
+            continue
+        if not _UPDATE_TERMINAL.search(normalized):
+            continue
+        kinds = _update_kinds(normalized)
+        tokens = _update_tokens(normalized)
+        if not kinds or len(tokens) < 3:
+            continue
+        claim = {"kind": "+".join(kinds), "tokens": tokens, "text": normalized}
+        key = claim["kind"] + "|" + " ".join(tokens)
+        claims.setdefault(key, claim)
+    return sorted(claims.values(), key=lambda claim: (str(claim["kind"]), tuple(claim["tokens"])))
+
+
+def _stored_update_claims(previous: dict) -> list[dict[str, object]]:
+    if "update_claims" in previous:
+        return [
+            {"kind": str(claim.get("kind", "claim")),
+             "tokens": sorted({str(token) for token in claim.get("tokens", [])}),
+             "text": str(claim.get("text", ""))}
+            for claim in previous.get("update_claims", [])
+            if isinstance(claim, dict) and claim.get("tokens")
+        ]
+    return material_update_claims("\n".join(str(fact) for fact in previous.get("facts", [])))
+
+
+def _update_fingerprint(claims: list[dict[str, object]]) -> str:
+    return fingerprint({
+        "version": _UPDATE_FINGERPRINT_VERSION,
+        "claims": [{"kind": claim["kind"], "tokens": claim["tokens"]} for claim in claims],
+    })
+
+
+def _claim_anchors(claim: dict[str, object]) -> set[str]:
+    return {
+        token for token in claim["tokens"]
+        if any(character.isdigit() for character in token) or token in _UPDATE_ANCHORS
+    }
+
+
+def _claims_match(current: dict[str, object], previous: dict[str, object]) -> bool:
+    left, right = set(current["tokens"]), set(previous["tokens"])
+    overlap = len(left & right)
+    if overlap < 3:
+        return False
+    minimum = min(len(left), len(right))
+    union = len(left | right)
+    return overlap / minimum >= 0.7 and overlap / union >= 0.45
+
+
+def _new_update_claims(current: list[dict[str, object]], previous: list[dict[str, object]]) -> list[dict[str, object]]:
+    new_claims = []
+    for claim in current:
+        matches = [old for old in previous if _claims_match(claim, old)]
+        if not matches:
+            new_claims.append(claim)
+            continue
+        old = max(matches, key=lambda candidate: len(set(candidate["tokens"]) & set(claim["tokens"])))
+        if _claim_anchors(claim) - _claim_anchors(old):
+            new_claims.append(claim)
+    return new_claims
+
+
+def _merge_update_claims(previous: list[dict[str, object]], new: list[dict[str, object]]) -> list[dict[str, object]]:
+    merged = {}
+    for claim in previous + new:
+        key = str(claim["kind"]) + "|" + " ".join(claim["tokens"])
+        merged.setdefault(key, claim)
+    return sorted(merged.values(), key=lambda claim: (str(claim["kind"]), tuple(claim["tokens"])))
 def _code_revision() -> str | None:
     try:
         result = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=2)
@@ -336,10 +505,20 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         local_relevance = signal.local and (bool(focused_specific or generic_specific or broad)
                                             or local_utility or local_exception)
         exclusions = [topic for topic in profile.exclusions if lexical(text, topic)]
-        new = [sentence for sentence in facts(signal.text) if sentence not in (previous or {}).get("facts", [])]
-        history_status = "new" if not previous else "unchanged"
-        if previous and new and len(" ".join(new).split()) >= 20:
-            history_status = "textual update"
+        current_update_claims = material_update_claims(signal.text)
+        previous_update_claims = _stored_update_claims(previous) if previous else []
+        previous_update_fingerprint = (previous.get("update_fingerprint") if previous else None) or (
+            _update_fingerprint(previous_update_claims) if previous else None)
+        new_update_claims = (current_update_claims if not previous else
+                             _new_update_claims(current_update_claims, previous_update_claims))
+        update_claims = _merge_update_claims(previous_update_claims, new_update_claims)
+        current_update_fingerprint = _update_fingerprint(update_claims)
+        history_status = "new" if not previous else ("textual update" if new_update_claims else "unchanged")
+        continuity_reason = (
+            "new story; no prior update fingerprint" if not previous else
+            ("continuity: material update; new material claim(s) detected" if new_update_claims else
+             "continuity: no material update; current claims are covered by prior factual fingerprint")
+        )
         specificity = max(focused_specific.values(), default=0)
         generic_specificity = max(generic_specific.values(), default=0)
         relevance = max(broad.values(), default=0)
@@ -383,7 +562,7 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         if research_quality <= -6:
             editorial_reasons.append("weak academic source substance")
         if previous and history_status == "unchanged":
-            editorial_reasons.append("continuity: no material textual addition")
+            editorial_reasons.append(continuity_reason)
         has_focused_profile = any(topic not in GENERIC_TOPICS for topic, weight in profile.specific_interests.items() if weight)
         if has_focused_profile and not focused_specific and not local_relevance:
             editorial_reasons.append("insufficient focused attention")
@@ -413,7 +592,10 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
                "specificity": specificity, "generic_specificity": generic_specificity,
                "relevance": relevance, "familiarity": familiarity, "independent_corroboration": "not established",
                "distinct_reports": len(unique_reports), "local_utility": local_utility,
-               "academic_quality": research_quality, "history": history_status, "new_fact_count": len(new),
+                 "academic_quality": research_quality, "history": history_status, "new_fact_count": len(new_update_claims),
+                 "continuity_reason": continuity_reason, "previous_update_fingerprint": previous_update_fingerprint,
+                 "update_fingerprint": current_update_fingerprint, "update_claims": update_claims,
+                 "new_update_claims": new_update_claims,
                "source_text_words": source_text_words, "enrichment_candidate": source_text_words < 35,
                "attention": attention, "ranking_score": ranking_score, "specificity_score": primary_specific_score,
                "specific_match_scores": specific_scores, "specific_match_details": specific_score_details,
@@ -508,6 +690,8 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
         row["publication_status"] = "published"
         next_history["stories"][row["id"]] = {
             "facts": facts(prepared[row["id"]].text),
+            "update_fingerprint": row["update_fingerprint"],
+            "update_claims": row["update_claims"],
             "published_in": end.isoformat(), "title": prepared[row["id"]].title,
         }
 
@@ -622,8 +806,8 @@ def compose(profile: ReaderProfile, snapshot: dict, history: dict, name: str) ->
               "enrichment": {"attempted": sum(o.get("enrichment_count", 0) for o in snapshot["observations"]),
                              "enriched_decisions": sum(any(p.get("enriched") for p in r.get("provenance", [])) for r in rows),
                              "selected_enriched": sum(r["selected"] and any(p.get("enriched") for p in r.get("provenance", [])) for r in rows)},
-              "decisions": rows, "limitations": ["Exact-identity/title clustering; semantic paraphrases may remain separate.",
-              "Textual additions are update evidence, not verified material changes in the world.",
+                "decisions": rows, "limitations": ["Exact-identity/title clustering; semantic paraphrases may remain separate.",
+                "Material update detection fingerprints factual claims; retrieval-only additions are suppressed.",
               "Research treatment preserves supplied evidence from the source, not the full paper or independent peer-review assessment.",
               "Feed text can lack mechanism or event details; no linked-page extraction or fabricated completion.",
               "Long selected sources receive deterministic content-aware extractive treatment; no AI service is required.",
