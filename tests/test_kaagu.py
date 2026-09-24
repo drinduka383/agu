@@ -198,6 +198,85 @@ def test_profile_gate_preserves_input_ranking_among_relevant_stories():
 
     assert [item.story.title for item in result.plan] == [first.title, second.title]
     assert [row["rank"] for row in result.decisions] == [1, 2]
+    assert [row["personalized_rank"] for row in result.decisions] == [1, 2]
+
+
+def test_profile_fit_rewards_specific_rich_evidence_over_generic_broad_mentions():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = replace(
+        _profile(), interests={},
+        specific_interests={"robotics": 3},
+        broad_interests={"technology": 3, "science": 3},
+    )
+    robotics = normalize_story(_raw_story(
+        title="Researchers build a tendon-driven robotics prototype",
+        summary="The robotics prototype uses tendons to move a lightweight gripper.",
+        technical_details=[
+            "The robotics mechanism maps EMG biosignals to independent tendon actuators."
+        ],
+    ), "tech", "Technology", CREATED)
+    generic = normalize_story(_raw_story(
+        title="Routine device update adds technology features",
+        summary="The consumer device adds technology and science features this year.",
+        technical_details=["The processor uses a standard mobile architecture with six CPU cores."],
+    ), "tech", "Technology", CREATED)
+
+    robotics_fit = profile_relevance(robotics, profile)
+    generic_fit = profile_relevance(generic, profile)
+    robotics_match = next(
+        match for match in robotics_fit["matched_interests"] if match["interest"] == "robotics"
+    )
+    generic_technology = next(
+        match for match in generic_fit["matched_interests"] if match["interest"] == "technology"
+    )
+
+    assert robotics_fit["passed"] and generic_fit["passed"] is False
+    assert robotics_match["level"] == "specific"
+    assert robotics_match["evidence_strength"] == "strong"
+    assert robotics_match["evidence_blocks"][0]["kind"] == "technical_detail"
+    assert robotics_match["fit_contribution"] > generic_technology["fit_contribution"]
+    assert generic_technology["fit_contribution"] == 0
+    assert robotics_fit["profile_fit_score"] > generic_fit["profile_fit_score"]
+
+
+def test_profile_fit_reranks_before_soft_target_and_is_deterministic():
+    profile = replace(
+        _profile(target=1, maximum=1), interests={},
+        specific_interests={"robotics": 3, "computer_engineering": 1},
+        broad_interests={"technology": 3},
+    )
+    generic_product = normalize_story(_raw_story(
+        title="Routine consumer processor update",
+        summary="A routine device update adds technology features to a processor.",
+        technical_details=["The processor uses a standard mobile architecture with six CPU cores."],
+        urls=["https://generic.example/product"],
+    ), "tech", "Technology", CREATED)
+    specific_robotics = normalize_story(_raw_story(
+        title="Researchers build a tendon-driven robotics prototype",
+        summary="The robotics prototype moves a lightweight gripper with tendons.",
+        technical_details=[
+            "The robotics mechanism maps EMG biosignals to independent tendon actuators."
+        ],
+        urls=["https://research.example/robotics"],
+    ), "tech", "Technology", CREATED)
+
+    first = compose_corpus(_corpus((generic_product, specific_robotics)), profile, "test", now=NOW)
+    replay = compose_corpus(_corpus((generic_product, specific_robotics)), profile, "test", now=NOW)
+    by_title = {row["title"]: row for row in first.decisions}
+
+    assert [item.story.title for item in first.plan] == [specific_robotics.title, generic_product.title]
+    assert by_title[specific_robotics.title]["original_kagi_rank"] == 2
+    assert by_title[specific_robotics.title]["personalized_rank"] == 1
+    assert by_title[generic_product.title]["original_kagi_rank"] == 1
+    assert by_title[generic_product.title]["personalized_rank"] > 1
+    assert first.edition.id == replay.edition.id
+    assert [(row["story_id"], row["personalized_rank"], row["personalized_order_score"])
+            for row in first.decisions] == [
+        (row["story_id"], row["personalized_rank"], row["personalized_order_score"])
+        for row in replay.decisions
+    ]
+    assert first.used_seconds <= first.maximum_seconds
 
 
 def test_composite_broad_profile_interest_uses_rich_story_evidence():
@@ -633,3 +712,15 @@ def test_cli_replay_makes_no_network_calls(tmp_path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert output.is_file()
     assert payload["snapshot_path"] == str(snapshot.resolve())
+    first_epub = output.read_bytes()
+    first_report = json.loads(Path(payload["presentation_path"]).read_text())
+
+    replay_output = tmp_path / "replay-again.epub"
+    assert kaagu_main([
+        "replay", "--snapshot", str(snapshot), "--profile", str(profile),
+        "--output", str(replay_output),
+    ]) == 0
+    replay_payload = json.loads(capsys.readouterr().out)
+    replay_report = json.loads(Path(replay_payload["presentation_path"]).read_text())
+    assert replay_output.read_bytes() == first_epub
+    assert replay_report["ranked_candidate_order"] == first_report["ranked_candidate_order"]

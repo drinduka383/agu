@@ -65,6 +65,21 @@ _AI_MECHANISM = re.compile(
     r"machine learning|model|neural|parameter|reasoning|token|training|transformer|weight)\b",
     re.I,
 )
+_FIT_EVIDENCE_QUALITY = {
+    "title": 0.35,
+    "summary": 0.75,
+    "talking_point": 1.0,
+    "timeline": 0.9,
+    "perspective": 1.0,
+    "background": 0.9,
+    "context": 0.9,
+    "technical_detail": 1.5,
+    "scientific_detail": 1.6,
+    "quote": 0.3,
+    "sources": 0.0,
+}
+_SPECIFIC_FIT_MULTIPLIER = 2.0
+_BROAD_FIT_MULTIPLIER = 0.6
 _LOW_VALUE_FACT = re.compile(r"\b(?:matters to|could benefit|may benefit|is important|what to know|key takeaway)\b", re.I)
 _GENERIC_CONTEXT = {"business context", "business angle", "industry impact", "what happens next",
                     "future outlook", "did you know", "economic implications"}
@@ -567,16 +582,55 @@ def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[
     evidence_blocks = []
     for kind, value in blocks:
         normalized = _profile_match_text(value, topic)
-        if any(has_term(normalized, (term,)) for term in vocabulary) or (
+        term_match = any(has_term(normalized, (term,)) for term in vocabulary)
+        mechanism_match = (
+            topic == "artificial_intelligence" and ai_specific
+            and kind in {"technical_detail", "scientific_detail"}
+            and bool(_AI_MECHANISM.search(value))
+        )
+        if term_match or mechanism_match or (
             topic == "artificial_intelligence" and re.search(r"\bai\b", value, re.I)
         ):
             evidence_blocks.append({"kind": kind, "text": value})
+    evidence_blocks.sort(key=lambda block: _FIT_EVIDENCE_QUALITY.get(block["kind"], 0), reverse=True)
+    categories = list(dict.fromkeys(
+        provenance.group_label for provenance in story.provenance if provenance.group_label
+    ))
+    category_evidence = [category for category in categories if profile_topic_matches(
+        _profile_match_text(category, topic), topic
+    )]
+    source_evidence = []
+    for item in story.source_items:
+        source_text = f"{item.source_name} {item.title}"
+        if profile_topic_matches(_profile_match_text(source_text, topic), topic):
+            source_evidence.append({"source": item.source_name, "title": item.title})
     return {
         "interest": topic,
         "evidence_terms": list(dict.fromkeys(evidence_terms)),
-        "evidence_blocks": evidence_blocks[:3],
+        "evidence_blocks": evidence_blocks[:4],
         "source_metadata_match": metadata_match,
+        "source_metadata_evidence": source_evidence[:3],
+        "category_evidence": category_evidence,
     }
+
+
+def _fit_evidence_quality(match: dict[str, object]) -> tuple[float, str]:
+    blocks = match["evidence_blocks"]
+    quality = max(
+        (_FIT_EVIDENCE_QUALITY.get(block["kind"], 0) for block in blocks),
+        default=0.0,
+    )
+    kinds = {block["kind"] for block in blocks}
+    if kinds & {"title", "summary"}:
+        breadth = "title_or_summary"
+    elif len(blocks) > 1:
+        breadth = "multiple_supporting_blocks"
+    elif blocks:
+        breadth = "single_supporting_block"
+        quality *= 0.65 if kinds & {"technical_detail", "scientific_detail"} else 0.4
+    else:
+        breadth = "no_text_evidence"
+    return round(quality, 3), breadth
 
 
 def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
@@ -655,21 +709,53 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
         specificity = "none"
         reason = "no configured profile interest found in title, rich story content, or source metadata"
 
-    score = sum(int(match["weight"]) * (4 if match["level"] == "specific" else 2)
-                for match in (admitted_specific + ([m for m in specific
-                                                    if m["interest"] == "artificial_intelligence"]
-                                                   if ai_substantive else []) + supported_broad))
-    score += sum(bool(match["source_metadata_match"]) for match in matches)
-    score += min(3, len(material_blocks))
+    qualified_specific = {match["interest"] for match in admitted_specific}
+    if ai_substantive:
+        qualified_specific.add("artificial_intelligence")
+    qualified_broad = {match["interest"] for match in supported_broad}
+    scored_matches = []
+    for match in matches:
+        evidence_quality, evidence_breadth = _fit_evidence_quality(match)
+        level = match["level"]
+        gate_qualified = (
+            match["interest"] in (qualified_specific if level == "specific" else qualified_broad)
+        )
+        multiplier = _SPECIFIC_FIT_MULTIPLIER if level == "specific" else _BROAD_FIT_MULTIPLIER
+        contribution = float(match["weight"]) * evidence_quality * multiplier if gate_qualified else 0.0
+        metadata_bonus = 0.15 if gate_qualified and match["source_metadata_match"] and evidence_quality else 0.0
+        contribution = round(contribution + metadata_bonus, 3)
+        strength = (
+            "strong" if evidence_quality >= 1.5 else
+            "meaningful" if evidence_quality >= 0.9 else
+            "weak" if evidence_quality else "none"
+        )
+        scored_matches.append({
+            **match,
+            "evidence_quality": evidence_quality,
+            "evidence_breadth": evidence_breadth,
+            "evidence_block_count": len(match["evidence_blocks"]),
+            "evidence_strength": strength,
+            "gate_qualified": gate_qualified,
+            "metadata_bonus": metadata_bonus,
+            "fit_contribution": contribution,
+        })
+    specific_score = round(sum(match["fit_contribution"] for match in scored_matches
+                               if match["level"] == "specific"), 3)
+    broad_score = round(sum(match["fit_contribution"] for match in scored_matches
+                            if match["level"] == "broad"), 3)
+    score = round(specific_score + broad_score, 3)
     return {
-        "matched_interests": matches,
+        "matched_interests": scored_matches,
         "evidence_terms": list(dict.fromkeys(
-            term for match in matches for term in match["evidence_terms"]
+            term for match in scored_matches for term in match["evidence_terms"]
         )),
         "relevance": "relevant" if passed else "insufficient",
         "specificity": specificity,
         "passed": passed,
         "score": score,
+        "profile_fit_score": score,
+        "specific_interest_score": specific_score,
+        "broad_interest_score": broad_score,
         "reason": reason,
     }
 
@@ -736,19 +822,36 @@ def compose_corpus(
         exclusion = _excluded(story, profile)
         assessment = assessments[story.id]
         cost, _ = rendered_story_cost(story)
+        kagi_prior = round(1.5 / math.sqrt(rank), 3)
+        fit_score = assessment["profile_fit_score"]
         decision = {
             "story_id": story.id, "title": story.title,
             "rank": rank,
+            "original_kagi_rank": rank,
+            "personalized_rank": None,
             "categories": list(dict.fromkeys(p.group_label for p in story.provenance if p.group_label)),
             "continuity": continuity, "continuity_reason": reason,
             "selected": False, "reading_seconds": cost,
             "profile_relevance": assessment,
+            "profile_fit_score": fit_score,
+            "specific_interest_score": assessment["specific_interest_score"],
+            "broad_interest_score": assessment["broad_interest_score"],
+            "kagi_rank_prior": kagi_prior,
+            "personalized_order_score": round(fit_score + kagi_prior, 3),
             "matched_profile_interests": [match["interest"]
                                            for match in assessment["matched_interests"]],
+            "matched_specific_interests": [match["interest"] for match in assessment["matched_interests"]
+                                           if match["level"] == "specific"],
+            "matched_broad_interests": [match["interest"] for match in assessment["matched_interests"]
+                                        if match["level"] == "broad"],
             "relevant_evidence_terms": assessment["evidence_terms"],
             "specificity": assessment["specificity"],
             "profile_gate_passed": assessment["passed"],
-            "final_order_reason": assessment["reason"],
+            "final_order_reason": (
+                f"profile fit {fit_score:.3f} (specific {assessment['specific_interest_score']:.3f} + "
+                f"broad {assessment['broad_interest_score']:.3f}) plus Kagi-rank prior "
+                f"{kagi_prior:.3f} = {fit_score + kagi_prior:.3f}"
+            ),
         }
         if exclusion:
             decision.update({"status": "filtered", "filter": exclusion,
@@ -763,6 +866,23 @@ def compose_corpus(
             candidates.append((story, cost, decision))
             update_claims_by_id[story.id] = new_claims
         decisions.append(decision)
+
+    candidates.sort(key=lambda candidate: (
+        -candidate[2]["personalized_order_score"], candidate[2]["original_kagi_rank"], candidate[0].id,
+    ))
+    for personalized_rank, (_, _, decision) in enumerate(candidates, start=1):
+        decision["personalized_rank"] = personalized_rank
+    ranked_remaining = sorted(
+        (decision for decision in decisions if decision["personalized_rank"] is None),
+        key=lambda decision: (
+            not decision["profile_gate_passed"],
+            -decision["personalized_order_score"],
+            decision["original_kagi_rank"],
+            decision["story_id"],
+        ),
+    )
+    for personalized_rank, decision in enumerate(ranked_remaining, start=len(candidates) + 1):
+        decision["personalized_rank"] = personalized_rank
 
     chosen: list[tuple[Story, int, dict[str, object]]] = []
     used = 0
@@ -822,5 +942,7 @@ def compose_corpus(
         profile.target_reading_minutes, tuple(items),
     )
     return CompositionResult(
-        edition, tuple(plan), next_history, tuple(decisions), used, maximum_seconds,
+        edition, tuple(plan), next_history,
+        tuple(sorted(decisions, key=lambda decision: decision["personalized_rank"])),
+        used, maximum_seconds,
     )

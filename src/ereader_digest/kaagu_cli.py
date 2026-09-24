@@ -73,7 +73,9 @@ def _render(
     saved_history = snapshot_path / "history-input.json"
     history = _read_json(history_input or saved_history, {"schema": 1, "stories": {}})
     while True:
-        result = compose_corpus(corpus, profile, profile_path.stem, history)
+        # Freeze EPUB metadata to the captured batch during offline replay.
+        replay_time = corpus.created_at if not write_history else None
+        result = compose_corpus(corpus, profile, profile_path.stem, history, now=replay_time)
         if not capture_images:
             break
         selected = [item.story for item in result.plan]
@@ -154,6 +156,31 @@ def _render(
     decisions = list(result.decisions)
     eligible_statuses = {"selected", "over_maximum", "after_target", "eligible"}
     profile_passed = [row for row in decisions if row["profile_gate_passed"]]
+
+    def candidate_report(row: dict) -> dict:
+        return {
+            "rank": row["personalized_rank"],
+            "personalized_rank": row["personalized_rank"],
+            "original_kagi_rank": row["original_kagi_rank"],
+            "title": row["title"], "categories": row["categories"],
+            "reading_seconds": row["reading_seconds"], "status": row["status"],
+            "matched_profile_interests": row["matched_profile_interests"],
+            "matched_specific_interests": row["matched_specific_interests"],
+            "matched_broad_interests": row["matched_broad_interests"],
+            "relevant_evidence_terms": row["relevant_evidence_terms"],
+            "profile_fit_score": row["profile_fit_score"],
+            "specific_interest_score": row["specific_interest_score"],
+            "broad_interest_score": row["broad_interest_score"],
+            "kagi_rank_prior": row["kagi_rank_prior"],
+            "personalized_order_score": row["personalized_order_score"],
+            "profile_fit_matches": row["profile_relevance"]["matched_interests"],
+            "relevance": row["profile_relevance"]["relevance"],
+            "specificity": row["specificity"],
+            "profile_gate_passed": row["profile_gate_passed"],
+            "reason": row.get("selection_reason"),
+            "ordering_reason": row["final_order_reason"],
+        }
+
     preserved_stories = load_snapshot(snapshot_path).stories
     image_manifest = snapshot_path / "image-cache" / "manifest.json"
     report = {
@@ -173,40 +200,33 @@ def _render(
         "total_stories_considered": len(decisions),
         "eligible_stories_considered": sum(row["status"] in eligible_statuses for row in decisions),
         "profile_gate_passed_count": len(profile_passed),
-        "ranked_candidate_order": [
-            {"rank": row.get("rank"), "title": row["title"], "categories": row.get("categories", []),
-             "reading_seconds": row["reading_seconds"], "status": row["status"],
-             "matched_profile_interests": row["matched_profile_interests"],
-             "relevant_evidence_terms": row["relevant_evidence_terms"],
-             "relevance": row["profile_relevance"]["relevance"],
-             "specificity": row["specificity"],
-             "profile_gate_passed": row["profile_gate_passed"],
-             "reason": row.get("selection_reason"),
-             "ordering_reason": row["final_order_reason"]} for row in decisions
-        ],
-        "ranked_eligible_candidates": [
-            {"rank": row.get("rank"), "title": row["title"], "categories": row.get("categories", []),
-             "reading_seconds": row["reading_seconds"], "status": row["status"],
-             "matched_profile_interests": row["matched_profile_interests"],
-             "relevant_evidence_terms": row["relevant_evidence_terms"],
-             "specificity": row["specificity"], "reason": row.get("selection_reason"),
-             "ordering_reason": row["final_order_reason"]} for row in decisions
-            if row["profile_gate_passed"]
-        ],
+        "ranked_candidate_order": [candidate_report(row) for row in decisions],
+        "ranked_eligible_candidates": [candidate_report(row) for row in decisions
+                                       if row["profile_gate_passed"]],
         "strongest_profile_rejections": [
-            {"rank": row["rank"], "title": row["title"], "categories": row["categories"],
+            {"rank": row["personalized_rank"], "original_kagi_rank": row["original_kagi_rank"],
+             "title": row["title"], "categories": row["categories"],
+             "profile_fit_score": row["profile_fit_score"],
              "matched_profile_interests": row["matched_profile_interests"],
              "relevant_evidence_terms": row["relevant_evidence_terms"],
              "specificity": row["specificity"], "decision_status": row["status"],
+             "profile_fit_matches": row["profile_relevance"]["matched_interests"],
              "reason": row["profile_relevance"]["reason"]}
             for row in sorted((row for row in decisions if not row["profile_gate_passed"]),
-                              key=lambda row: (-row["profile_relevance"]["score"], row["rank"]))[:10]
+                              key=lambda row: (-row["profile_relevance"]["score"],
+                                               row["personalized_rank"]))[:10]
         ],
         "strong_candidates_not_selected": [
-            {"rank": row.get("rank"), "title": row["title"], "categories": row.get("categories", []),
-             "reading_seconds": row["reading_seconds"], "reason": row.get("selection_reason")}
+            {"rank": row.get("personalized_rank"),
+             "original_kagi_rank": row.get("original_kagi_rank"),
+             "title": row["title"], "categories": row.get("categories", []),
+             "reading_seconds": row["reading_seconds"],
+             "profile_fit_score": row["profile_fit_score"],
+             "matched_profile_interests": row["matched_profile_interests"],
+             "profile_fit_matches": row["profile_relevance"]["matched_interests"],
+             "reason": row.get("selection_reason")}
             for row in sorted((row for row in decisions if row["status"] != "selected"),
-                              key=lambda row: row.get("rank", 0))[:5]
+                              key=lambda row: row.get("personalized_rank", 0))[:5]
         ],
         "selected_stories": story_reports,
         "preserved_snapshot_content": {
