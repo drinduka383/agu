@@ -26,6 +26,7 @@ article { margin: 0 0 2em; }
 figure { margin: 1em 0; }
 figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 figcaption { font-size: 0.85em; margin-top: 0.4em; }
+figcaption small { display: block; font-size: 0.85em; }
 pre { font-size: 0.85em; line-height: 1.2; white-space: pre-wrap; overflow-wrap: break-word; margin: 0.6em 0; }
 code, kbd, samp { font-family: monospace; }
 blockquote { margin: 0.8em 1em; }
@@ -101,10 +102,11 @@ def _container() -> str:
 
 
 def _title_page(publication: PublicationConfig, edition: Edition) -> str:
+    title = publication.title_page_title or _PUBLICATION_TITLE
     return _xhtml(
         publication.language,
-        _PUBLICATION_TITLE,
-        f"<main><h1>{_PUBLICATION_TITLE}</h1>"
+        title,
+        f"<main><h1>{html.escape(title)}</h1>"
         f"<p class=\"meta\">Issue date: {_display_date(edition.publication_date)}<br/>"
         f"Estimated reading time: {edition.estimated_reading_minutes} min</p></main>",
     )
@@ -159,9 +161,13 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
         if item.image and item.image.data:
             image = item.image
             caption_text = html.escape(image.caption).replace("\n", "<br/>")
-            caption = f"<figcaption>{caption_text}</figcaption>" if caption_text else ""
-            figure = (f'<figure><img src="{image.href}" alt="{html.escape(image.alt, quote=True)}" '
-                      f'width="{image.width}" height="{image.height}"/>{caption}</figure>')
+            credit = f"<small>Credit: {html.escape(image.credit)}</small>" if image.credit else ""
+            caption = f"<figcaption>{caption_text}{credit}</figcaption>" if caption_text or credit else ""
+            image_tag = (f'<img src="{image.href}" alt="{html.escape(image.alt, quote=True)}" '
+                         f'width="{image.width}" height="{image.height}"/>')
+            linked_image = (f'<a href="{html.escape(image.source_page_url, quote=True)}">{image_tag}</a>'
+                            if image.source_page_url else image_tag)
+            figure = f"<figure>{linked_image}{caption}</figure>"
         articles.append(
             f'<article id="{_article_id(item)}"><h2>{html.escape(item.title)}</h2>'
             f"{meta}{figure}{item.body_xhtml}{source_link}</article>"

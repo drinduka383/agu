@@ -30,6 +30,7 @@ class PublicationConfig:
     connect_timeout_seconds: float
     read_timeout_seconds: float
     max_response_bytes: int
+    title_page_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +48,9 @@ class ArticleImage:
     media_type: str = ""
     width: int = 0
     height: int = 0
+    credit: str = ""
+    source_page_url: str | None = None
+    provenance_type: Literal["story_primary", "story_secondary", "source_article"] = "source_article"
 
     @property
     def href(self) -> str:
@@ -128,6 +132,39 @@ class PresentationOption:
 
 
 @dataclass(frozen=True, slots=True)
+class StoryCitation:
+    """A source reference attached to a location in a source-neutral block."""
+
+    source_item_key: str
+    offset: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StoryContentBlock:
+    """Structured story material retained through continuity and composition."""
+
+    kind: Literal[
+        "summary", "talking_point", "timeline", "perspective", "background",
+        "context", "technical_detail", "scientific_detail", "quote", "sources",
+    ]
+    text: str
+    heading: str | None = None
+    display_date: str | None = None
+    iso_date: str | None = None
+    citations: tuple[StoryCitation, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StoryProvenance:
+    """Upstream record/category identity retained without provider-specific fields."""
+
+    source_system: str
+    record_id: str | None = None
+    group_id: str | None = None
+    group_label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Story:
     """An explicitly identified event with one or more source documents."""
 
@@ -147,6 +184,9 @@ class Story:
     utility_locations: tuple[str, ...] = ()
     utility_tools: tuple[str, ...] = ()
     context_for: tuple[str, ...] = ()
+    content_blocks: tuple[StoryContentBlock, ...] = ()
+    provenance: tuple[StoryProvenance, ...] = ()
+    image_candidates: tuple[ArticleImage, ...] = ()
 
     @property
     def published_at(self) -> datetime:

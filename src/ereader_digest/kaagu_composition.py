@@ -1,0 +1,826 @@
+"""Source-neutral Ka’agu continuity, time-bounded composition and rendering."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+import hashlib
+import html
+import json
+import math
+import re
+from urllib.parse import urlsplit
+
+from .continuity import (
+    material_update_claims,
+    merge_update_claims,
+    new_update_claims,
+    stored_update_claims,
+    update_fingerprint,
+)
+from .discovery import has_term, profile_topic_matches, terms as profile_terms
+from .kaagu import KagiCorpus, canonical_source_url
+from .models import (
+    Edition,
+    EditionItem,
+    Item,
+    ReaderProfile,
+    Story,
+    StoryContentBlock,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CompositionResult:
+    edition: Edition
+    plan: tuple[EditionItem, ...]
+    history: dict
+    decisions: tuple[dict[str, object], ...]
+    used_seconds: int
+    maximum_seconds: int
+
+
+def _text_content(value: str) -> str:
+    return html.unescape(re.sub(r"<[^>]*>", " ", value))
+
+
+_STOPWORDS = frozenset("a an and are as at be been by can could did do for from had has have he her his how in into is it its may more most of on or our said she that the their them then there these they this to was we were what when where which who will with would you".split())
+_SOURCE_LABELS = {
+    "9to5google.com": "9to5Google", "abc.es": "ABC", "cnet.com": "CNET",
+    "coingape.com": "CoinGape", "cultofmac.com": "Cult of Mac",
+    "digitaltrends.com": "Digital Trends", "intomobile.com": "IntoMobile",
+    "macrumors.com": "MacRumors", "nvidia.com": "NVIDIA", "pcmag.com": "PCMag",
+    "phys.org": "Phys.org", "popsci.com": "Popular Science",
+    "science.nasa.gov": "NASA", "testingcatalog.com": "TestingCatalog",
+    "tomsguide.com": "Tom’s Guide",
+    "theverge.com": "The Verge",
+}
+_AGGREGATORS = {"news.google.com", "google.com", "reddit.com", "x.com", "twitter.com"}
+_TIMELINE_CUES = re.compile(r"\b(?:war|conflict|ceasefire|election|trial|investigation|protest|talks|negotiation|strike|crisis|continues|ongoing|developing|escalates|reaches category|breaks record|amid)\b", re.I)
+_MILESTONE_CUES = re.compile(r"\b(?:first|began|founded|established|started|since|origin|announced|approved|signed|released|launched|filed|completed|ended)\b", re.I)
+_CONTRAST_CUES = re.compile(r"\b(?:while|whereas|but|however|in contrast|disagrees?|criticizes?|denies|unlike|different)\b", re.I)
+_BACKGROUND_CUES = re.compile(r"\b(?:first|previously|formerly|for decades|since|history|origins?|long-standing|began)\b", re.I)
+_INCOMPLETE_END = re.compile(r"(?:—|–|-|:|;|…|\.{2,})\s*$")
+_AI_MECHANISM = re.compile(
+    r"\b(?:agent|algorithm|architecture|benchmark|code|dataset|evaluation|GPU|inference|"
+    r"machine learning|model|neural|parameter|reasoning|token|training|transformer|weight)\b",
+    re.I,
+)
+_LOW_VALUE_FACT = re.compile(r"\b(?:matters to|could benefit|may benefit|is important|what to know|key takeaway)\b", re.I)
+_GENERIC_CONTEXT = {"business context", "business angle", "industry impact", "what happens next",
+                    "future outlook", "did you know", "economic implications"}
+
+
+def _terms(value: str) -> set[str]:
+    return {term for term in re.findall(r"[a-z0-9]+", value.casefold())
+            if len(term) > 2 and term not in _STOPWORDS}
+
+
+def _topic_preference(story: Story) -> tuple[str, ...]:
+    topics = " ".join(story.topics).casefold()
+    title = story.title.casefold()
+    science = ("science", "paleontology", "biology", "physics", "chemistry", "research", "medicine")
+    technology = ("technology", "tech", "computer", "engineering", "semiconductor", "chip",
+                  "software", "hardware", "artificial intelligence")
+    # ponytail: fixed category cues keep selection deterministic; expand only if Kobo reads expose misses.
+    if any(term in topics or term in title for term in science):
+        return ("scientific_detail", "technical_detail")
+    if (any(term in topics or term in title for term in technology)
+            or re.search(r"\bai\b", topics + " " + title)):
+        return ("technical_detail", "scientific_detail")
+    return ()
+
+
+def _is_complete(block: StoryContentBlock) -> bool:
+    text = block.text.rstrip()
+    return bool(text) and not _INCOMPLETE_END.search(text)
+
+
+def incomplete_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
+    return tuple(block for block in story.content_blocks if not _is_complete(block))
+
+
+def _ranked_blocks(
+    story: Story, blocks: list[StoryContentBlock], *, limit: int,
+) -> tuple[StoryContentBlock, ...]:
+    summaries = _terms(" ".join(block.text for block in story.content_blocks if block.kind == "summary"))
+    subject = _terms(story.title + " " + " ".join(story.topics))
+    ranked = []
+    for index, block in enumerate(blocks):
+        terms = _terms(block.text)
+        novel = terms - summaries
+        if len(novel) < 3 or len(novel) / max(1, len(terms)) < 0.18:
+            continue
+        relevance = len(terms & subject)
+        numbers = len(re.findall(r"\b\d+(?:\.\d+)?(?:%|°[CF]?|[A-Za-z]{1,4})?\b", block.text))
+        score = len(novel) * 2 + relevance * 5 + min(numbers, 4) * 4 + len(block.citations) * 3
+        ranked.append((score, relevance, len(novel), -index, block))
+    return tuple(row[-1] for row in sorted(ranked, reverse=True)[:limit])
+
+
+def _timeline_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
+    timeline = [(index, block) for index, block in enumerate(story.content_blocks)
+                if block.kind == "timeline" and _is_complete(block)]
+    if len(timeline) <= 3:
+        return tuple(block for _, block in timeline)
+    dated = []
+    for index, block in timeline:
+        try:
+            raw_date = block.iso_date or ""
+            day = (datetime(int(raw_date), 1, 1).date() if re.fullmatch(r"\d{4}", raw_date)
+                   else datetime.fromisoformat(raw_date[:10]).date())
+        except ValueError:
+            continue
+        dated.append((day, index, block))
+    if len(dated) >= 3:
+        selected = sorted(dated, key=lambda row: (row[0], row[1]), reverse=True)[:3]
+        milestones = [(day, index, block) for day, index, block in dated
+                      if _MILESTONE_CUES.search(block.text)]
+        old_context = [(day, index, block) for day, index, block in dated
+                       if day < min(row[0] for row in selected) and _BACKGROUND_CUES.search(block.text)]
+        if old_context and not any(_BACKGROUND_CUES.search(row[2].text) for row in selected):
+            selected[-1] = min(old_context, key=lambda row: (row[0], row[1]))
+        elif milestones and not any(_MILESTONE_CUES.search(row[2].text) for row in selected):
+            selected[-1] = max(milestones, key=lambda row: (row[0], row[1]))
+        return tuple(row[2] for row in sorted(selected, key=lambda row: row[1]))
+    return tuple(block for _, block in timeline[-3:])
+
+
+def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], str | None]:
+    original = [block for block in story.content_blocks if _is_complete(block)]
+    summaries = [block for block in original if block.kind == "summary"]
+    summary_text = " ".join(block.text for block in summaries)
+    topic_order = _topic_preference(story)
+    selected: list[StoryContentBlock] = []
+
+    def add(blocks, limit: int | None = None) -> None:
+        for block in blocks:
+            if block not in selected and (limit is None or len(selected) < limit):
+                selected.append(block)
+
+    all_timeline = [block for block in original if block.kind == "timeline"]
+    all_dates = {block.iso_date or block.display_date for block in all_timeline
+                 if block.iso_date or block.display_date}
+    developing = (
+        len(all_timeline) >= 2 and len(all_dates) >= 2
+        and bool(_TIMELINE_CUES.search(story.title + " " + summary_text))
+    )
+    timeline = _timeline_blocks(story) if developing else ()
+    if developing:
+        add(timeline)
+
+    technical = [block for block in original if block.kind == "technical_detail"]
+    scientific = [block for block in original if block.kind == "scientific_detail"]
+    if topic_order and topic_order[0] == "scientific_detail":
+        details = (*_ranked_blocks(story, scientific, limit=2),
+                   *_ranked_blocks(story, technical, limit=2))
+    elif topic_order and topic_order[0] == "technical_detail":
+        details = _ranked_blocks(story, technical, limit=3)
+        if not details:
+            details = _ranked_blocks(story, scientific, limit=2)
+    else:
+        details = _ranked_blocks(story, technical + scientific, limit=2)
+    add(details, 6 if developing else None)
+
+    talking = [block for block in original
+               if block.kind == "talking_point" and not _LOW_VALUE_FACT.search(block.text)]
+    add(_ranked_blocks(story, talking, limit=2), 6 if developing else None)
+
+    perspectives = [block for block in original if block.kind == "perspective"]
+    labels = {block.text.split(":", 1)[0].strip().casefold()
+              for block in perspectives if ":" in block.text}
+    contrastive = [block for block in perspectives if _CONTRAST_CUES.search(block.text)]
+    if len(labels) >= 2 and contrastive:
+        # Keep a contrasting interpretation and, where available, one distinct counterpart.
+        primary_label = next((label for label in sorted(labels) if label in story.title.casefold()), None)
+        counterparts = [block for block in perspectives
+                        if block.text.split(":", 1)[0].strip().casefold() == primary_label]
+        ranked_contrast = _ranked_blocks(story, contrastive, limit=2)
+        add(ranked_contrast[:1], 6 if developing else None)
+        if counterparts:
+            add(counterparts[:1], 6 if developing else None)
+        else:
+            other = [block for block in perspectives if block not in selected]
+            add(_ranked_blocks(story, other, limit=1), 6 if developing else None)
+
+    corrections = [block for block in original if block.kind == "context" and block.heading == "Correction"]
+    add(corrections, 6 if developing else None)
+    background = [
+        block for block in original
+        if block.kind == "background" or (
+            block.kind == "context" and (block.heading or "").casefold() not in _GENERIC_CONTEXT
+            and block.heading != "Correction"
+        )
+    ]
+    if (background and _BACKGROUND_CUES.search(story.title + " " + summary_text)
+            and len(selected) < 6):
+        add(_ranked_blocks(story, background, limit=1), 6)
+
+    reasons = []
+    if developing and timeline:
+        reasons.append("developing chronology retained as a three-entry timeline")
+    selected_details = [block for block in selected
+                        if block.kind in {"technical_detail", "scientific_detail"}]
+    if selected_details:
+        family = "scientific" if topic_order and topic_order[0] == "scientific_detail" else "technical"
+        reasons.append(f"selected {len(selected_details)} nonredundant {family} details")
+    if any(block.kind == "talking_point" for block in selected):
+        reasons.append("added novel factual talking points")
+    if contrastive and len(labels) >= 2:
+        reasons.append("included distinct perspectives")
+    if background and len(selected) and any(block in selected for block in background):
+        reasons.append("added specific background needed to explain the development")
+    return tuple(selected), "; ".join(reasons) if reasons else None
+
+
+def contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], str | None]:
+    """Return the compact optional section and the deterministic selection reason."""
+    return _contextual_selection(story)
+
+
+def _source_host(item: Item) -> str:
+    return (urlsplit(item.canonical_url or "").hostname or "").casefold().removeprefix("www.")
+
+
+def _primary_source_reason(story: Story, item: Item) -> str | None:
+    host = _source_host(item)
+    if host in _AGGREGATORS or any(host.endswith("." + value) for value in _AGGREGATORS):
+        return None
+    named_subjects = _terms(story.title)
+    domain_terms = _terms(host.split(".")[0].replace("-", " "))
+    match = domain_terms & named_subjects
+    if match:
+        return f"first-party domain matches the headline subject ({sorted(match)[0]})."
+    if host.endswith(".gov") or ".gov." in host:
+        return "government or standards-body source."
+    if host in {"arxiv.org", "doi.org"}:
+        return "original research record."
+    if host.endswith(".edu") and any(term in " ".join(story.topics).casefold()
+                                      for term in ("science", "research", "paleontology")):
+        return "research institution source."
+    return None
+
+
+def _source_label(item: Item) -> str:
+    host = _source_host(item)
+    if host in _SOURCE_LABELS:
+        return _SOURCE_LABELS[host]
+    if item.source_name and any(char.isspace() for char in item.source_name):
+        return item.source_name.strip()
+    stem = host.split(".")[0] if host else item.source_name
+    words = stem.replace("-", " ").split()
+    return " ".join(word.upper() if len(word) <= 4 and word.isalpha() else word.title()
+                    for word in words) or "Source"
+
+
+def representative_sources(
+    story: Story, visible_blocks: tuple[StoryContentBlock, ...] | None = None,
+) -> tuple[tuple[Item, str], ...]:
+    """Choose up to two story-specific sources: first-party when available, then independent."""
+    blocks = visible_blocks or tuple(
+        [block for block in story.content_blocks if block.kind == "summary" and _is_complete(block)]
+        + list(_contextual_selection(story)[0])
+    )
+    citations: dict[str, int] = {}
+    for block in blocks:
+        for citation in block.citations:
+            citations[citation.source_item_key] = citations.get(citation.source_item_key, 0) + 1
+    title_terms = _terms(story.title)
+    candidates = []
+    for item in story.source_items:
+        host = _source_host(item)
+        if not item.canonical_url or host in _AGGREGATORS or any(host.endswith("." + value) for value in _AGGREGATORS):
+            continue
+        primary = _primary_source_reason(story, item)
+        overlap = len(title_terms & _terms(item.title))
+        cited = citations.get(item.key, 0)
+        published = item.published_at.timestamp() if item.published_at else 0
+        candidates.append((item, primary, cited, overlap, published, host))
+    # ponytail: exact host is the independence proxy; add publisher-family data only if real editions expose sibling-domain duplicates.
+    candidates.sort(key=lambda row: (
+        not bool(row[1]), -row[0].source_priority, -(row[2] * 2 + row[3] * 4),
+        -row[3], -row[2], -row[4], row[5],
+        row[0].title.casefold(), row[0].canonical_url or "",
+    ))
+    chosen = []
+    used_hosts = set()
+    first_party = [row for row in candidates if row[1]]
+    independent = [row for row in candidates if not row[1]]
+    ordered = ([first_party[0]] + independent + first_party[1:]) if first_party else candidates
+    for item, primary, cited, overlap, _, host in ordered:
+        if host in used_hosts:
+            continue
+        if not chosen:
+            citation_word = "citation" if cited == 1 else "citations"
+            reason = primary or f"best-ranked independent source by citation use and headline relevance ({cited} {citation_word}, {overlap} matches)."
+        elif primary:
+            reason = primary
+        else:
+            citation_word = "citation" if cited == 1 else "citations"
+            match_word = "match" if overlap == 1 else "matches"
+            reason = f"independent publisher with {cited} visible {citation_word} and {overlap} headline {match_word}."
+        chosen.append((item, reason))
+        used_hosts.add(host)
+        if len(chosen) == 2:
+            break
+    return tuple(chosen)
+
+
+def _render_cited_text(block: StoryContentBlock, sources: dict[str, Item]) -> str:
+    citations = sorted(
+        (citation for citation in block.citations if citation.offset is not None),
+        key=lambda citation: citation.offset or 0,
+    )
+    chunks: list[str] = []
+    cursor = 0
+    text = block.text
+    for citation in citations:
+        item = sources.get(citation.source_item_key)
+        if item is None or not item.canonical_url:
+            raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
+        offset = max(cursor, min(len(text), int(citation.offset or 0)))
+        chunks.append(html.escape(text[cursor:offset]))
+        label = html.escape(_source_label(item), quote=True)
+        url = html.escape(item.canonical_url, quote=True)
+        chunks.append(f'<sup><a href="{url}" aria-label="Source: {label}">↗</a></sup>')
+        cursor = offset
+    chunks.append(html.escape(text[cursor:]))
+    for citation in block.citations:
+        if citation.offset is None:
+            item = sources.get(citation.source_item_key)
+            if item is None or not item.canonical_url:
+                raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
+            label = html.escape(_source_label(item), quote=True)
+            url = html.escape(item.canonical_url, quote=True)
+            chunks.append(f' <sup><a href="{url}" aria-label="Source: {label}">↗</a></sup>')
+    return "".join(chunks)
+
+
+def render_story_xhtml(story: Story) -> str:
+    source_items = tuple(story.source_items)
+    sources = {item.key: item for item in source_items}
+    summaries = [block for block in story.content_blocks
+                 if block.kind == "summary" and _is_complete(block)]
+    supporting, _ = _contextual_selection(story)
+    visible_blocks = tuple(summaries + list(supporting))
+    output: list[str] = []
+    for block in summaries:
+        cited = _render_cited_text(block, sources)
+        output.append(f'<p class="summary">{cited}</p>')
+
+    technical = [block for block in supporting if block.kind == "technical_detail"]
+    if technical:
+        output.append('<section><h3>Technical details</h3><ul>')
+        output.extend(f"<li>{_render_cited_text(block, sources)}</li>" for block in technical)
+        output.append("</ul></section>")
+    scientific = [block for block in supporting if block.kind == "scientific_detail"]
+    if scientific:
+        output.append('<section><h3>Scientific significance</h3><ul>')
+        output.extend(f"<li>{_render_cited_text(block, sources)}</li>" for block in scientific)
+        output.append("</ul></section>")
+
+    talking = [block for block in supporting if block.kind == "talking_point"]
+    if talking:
+        output.append('<ul class="key-facts">')
+        output.extend(f"<li>{_render_cited_text(block, sources)}</li>" for block in talking)
+        output.append("</ul>")
+
+    timeline = [block for block in supporting if block.kind == "timeline"]
+    if timeline:
+        output.append('<section class="timeline"><h3>Timeline</h3><ol>')
+        for block in timeline:
+            date = html.escape(block.display_date or "")
+            date_attr = (f' datetime="{html.escape(block.iso_date, quote=True)}"'
+                         if block.iso_date else "")
+            when = f"<time{date_attr}>{date}</time> — " if date else ""
+            output.append(f"<li>{when}{_render_cited_text(block, sources)}</li>")
+        output.append("</ol></section>")
+    perspectives = [block for block in supporting if block.kind == "perspective"]
+    if perspectives:
+        output.append('<section><h3>Perspectives</h3>')
+        output.extend(f"<p>{_render_cited_text(block, sources)}</p>" for block in perspectives)
+        output.append("</section>")
+    contexts = [block for block in supporting if block.kind in {"background", "context"}]
+    for block in contexts:
+        heading = block.heading or ("Background" if block.kind == "background" else "Context")
+        if heading and heading.casefold() != "correction":
+            output.append(f"<h3>{html.escape(heading)}</h3>")
+        output.append(f"<p>{_render_cited_text(block, sources)}</p>")
+    representatives = representative_sources(story, visible_blocks)
+    if representatives:
+        links = [f'<a href="{html.escape(item.canonical_url or "", quote=True)}">{html.escape(_source_label(item))}</a>'
+                 for item, _ in representatives]
+        remaining = len([item for item in source_items if item.canonical_url]) - len(representatives)
+        line = "Sources: " + " · ".join(links)
+        if remaining > 0:
+            line += f" · +{remaining} more"
+        output.append(f'<p class="sources">{line}</p>')
+    return "".join(output)
+
+
+def rendered_story_cost(story: Story) -> tuple[int, str]:
+    body = render_story_xhtml(story)
+    months = ("January", "February", "March", "April", "May", "June", "July", "August",
+              "September", "October", "November", "December")
+    published = story.published_at
+    display_date = f"{published.day} {months[published.month - 1]} {published.year}"
+    image = next((value for value in story.image_candidates if value.data), None)
+    image_credit = f"Credit {image.credit}" if image and image.credit else ""
+    rendered_text = " ".join(
+        f"{story.title} Kagi News {display_date} ~1 min {_text_content(body)} "
+        f"{image.caption if image else ''} {image_credit} Read original".split()
+    )
+    word_count = len(re.findall(r"\b[\w'-]+\b", rendered_text))
+    return max(1, math.ceil(word_count * 60 / 200)), body
+
+
+def rendered_story_word_count(story: Story) -> int:
+    body = render_story_xhtml(story)
+    months = ("January", "February", "March", "April", "May", "June", "July", "August",
+              "September", "October", "November", "December")
+    published = story.published_at
+    display_date = f"{published.day} {months[published.month - 1]} {published.year}"
+    image = next((value for value in story.image_candidates if value.data), None)
+    credit = f"Credit {image.credit}" if image and image.credit else ""
+    text = " ".join(
+        f"{story.title} Kagi News {display_date} ~1 min {_text_content(body)} "
+        f"{image.caption if image else ''} {credit} Read original".split()
+    )
+    return len(re.findall(r"\b[\w'-]+\b", text))
+
+
+def _block_signature(block: StoryContentBlock) -> str:
+    value = {
+        "kind": block.kind,
+        "heading": block.heading,
+        "text": " ".join(block.text.casefold().split()),
+        "display_date": " ".join((block.display_date or "").casefold().split()),
+        "iso_date": block.iso_date,
+        "citations": [(citation.source_item_key, citation.offset)
+                      for citation in block.citations],
+    }
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _story_text(story: Story) -> str:
+    return "\n".join(
+        " ".join(value for value in (block.display_date, block.iso_date, block.text) if value)
+        for block in story.content_blocks if block.kind != "sources"
+    )
+
+
+def _source_urls(story: Story) -> set[str]:
+    return {url for item in story.source_items
+            if (url := canonical_source_url(item.canonical_url))}
+
+
+def _strong_url_overlap(left: set[str], right: set[str]) -> bool:
+    shared = len(left & right)
+    smaller = min(len(left), len(right))
+    return shared >= 2 and smaller > 0 and shared / smaller >= 0.5
+
+
+def _continuity_ids(stories: tuple[Story, ...], history: dict) -> tuple[Story, ...]:
+    prior = history.get("stories", {}) if isinstance(history, dict) else {}
+    unused = set(prior)
+    result = []
+    for story in stories:
+        current_urls = _source_urls(story)
+        matches = []
+        for story_id in unused:
+            row = prior.get(story_id, {})
+            previous_urls = {url for value in row.get("source_urls", [])
+                             if (url := canonical_source_url(value))}
+            if _strong_url_overlap(current_urls, previous_urls):
+                matches.append((len(current_urls & previous_urls), story_id))
+        if matches:
+            matches.sort(key=lambda value: (-value[0], value[1]))
+            if len(matches) == 1 or matches[0][0] > matches[1][0]:
+                identity = matches[0][1]
+                unused.remove(identity)
+                story = replace(story, id=identity)
+        result.append(story)
+    return tuple(result)
+
+
+def _continuity(story: Story, previous: dict | None) -> tuple[str, str, list[dict[str, object]]]:
+    current_claims = material_update_claims(_story_text(story))
+    if not previous:
+        return "new", "No previous issued version matched this source evidence.", current_claims
+    previous_claims = stored_update_claims(previous)
+    new_claims = new_update_claims(current_claims, previous_claims)
+    previous_blocks = set(previous.get("block_signatures", []))
+    new_structured = [block for block in story.content_blocks
+                      if block.kind != "sources" and _block_signature(block) not in previous_blocks]
+    if new_claims or new_structured:
+        return "updated", "New material claims or structured content were added.", new_claims
+    return "unchanged", "No material claim or structured-content change was found.", []
+
+
+def _profile_match_text(value: str, topic: str) -> str:
+    text = value.casefold()
+    if topic == "artificial_intelligence":
+        text = re.sub(r"\bai\b", "artificial intelligence", text)
+    if topic == "science":
+        text = re.sub(r"\bresearchers?\b", "research", text)
+        text = re.sub(r"\bscientists?\b", "scientific", text)
+        text = re.sub(r"\bstudies\b|\bstudied\b|\bstudy\b", "research", text)
+    return text
+
+
+def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[str, object]:
+    blocks = [("title", story.title)] + [(block.kind, block.text) for block in story.content_blocks]
+    content = " ".join(value for _, value in blocks)
+    source_metadata = " ".join(item.source_name + " " + item.title for item in story.source_items)
+    normalized_text = _profile_match_text(content, topic)
+    normalized_title = _profile_match_text(story.title, topic)
+    vocabulary = profile_terms(topic)
+    if broad and vocabulary == (topic.replace("_", " "),) and "_" in topic:
+        vocabulary = tuple(part for part in topic.split("_") if part not in {"and", "of"})
+    content_match = profile_topic_matches(normalized_text, topic, normalized_title)
+    if not content_match and broad and vocabulary != profile_terms(topic):
+        content_match = any(has_term(normalized_text, (term,)) for term in vocabulary)
+    source_text = _profile_match_text(source_metadata, topic)
+    metadata_match = bool(source_metadata) and profile_topic_matches(source_text, topic)
+    if not metadata_match and broad and vocabulary != profile_terms(topic):
+        metadata_match = any(has_term(source_text, (term,)) for term in vocabulary)
+    content_terms = [term for term in vocabulary if has_term(normalized_text, (term,))]
+    ai_specific = topic == "artificial_intelligence" and bool(re.search(r"\bai\b", content, re.I)) and any(
+        block.kind in {"technical_detail", "scientific_detail"} and _AI_MECHANISM.search(block.text)
+        for block in story.content_blocks
+    )
+    metadata_supported = metadata_match and bool(content_terms) and any(
+        block.kind in {"technical_detail", "scientific_detail"} for block in story.content_blocks
+    )
+    if not (content_match or ai_specific or metadata_supported):
+        return {}
+
+    evidence_terms = list(content_terms)
+    evidence_terms.extend(term for term in vocabulary
+                          if metadata_supported and has_term(_profile_match_text(source_metadata, topic), (term,)))
+    if topic == "artificial_intelligence" and re.search(r"\bai\b", content, re.I):
+        evidence_terms.append("AI")
+    if topic == "science":
+        for term in ("researcher", "scientist"):
+            if has_term(content.casefold(), (term,)):
+                evidence_terms.append(term)
+
+    evidence_blocks = []
+    for kind, value in blocks:
+        normalized = _profile_match_text(value, topic)
+        if any(has_term(normalized, (term,)) for term in vocabulary) or (
+            topic == "artificial_intelligence" and re.search(r"\bai\b", value, re.I)
+        ):
+            evidence_blocks.append({"kind": kind, "text": value})
+    return {
+        "interest": topic,
+        "evidence_terms": list(dict.fromkeys(evidence_terms)),
+        "evidence_blocks": evidence_blocks[:3],
+        "source_metadata_match": metadata_match,
+    }
+
+
+def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
+    """Project agu ReaderProfile interests onto supplied Kagi story evidence."""
+    configured = []
+    configured.extend((topic, weight, "specific")
+                      for topic, weight in profile.specific_interests.items() if weight)
+    configured.extend((topic, weight, "broad")
+                      for topic, weight in profile.broad_interests.items() if weight)
+    if not configured:
+        configured.extend((topic, weight, "specific")
+                          for topic, weight in profile.interests.items() if weight)
+    configured_topics = {topic for topic, _, _ in configured}
+    configured.extend((topic, weight, "broad") for topic, weight in profile.interests.items()
+                      if weight and topic not in configured_topics)
+
+    matches = []
+    for topic, weight, level in configured:
+        evidence = _profile_evidence(story, topic, broad=level == "broad")
+        if evidence:
+            matches.append({**evidence, "weight": weight, "level": level})
+
+    specific = [match for match in matches if match["level"] == "specific"]
+    broad = [match for match in matches if match["level"] == "broad"]
+    material_blocks = [block for block in story.content_blocks
+                       if block.kind in {"technical_detail", "scientific_detail"}]
+    non_summary_blocks = [block for block in story.content_blocks if block.kind != "summary"]
+
+    admitted_specific = [match for match in specific if match["interest"] != "artificial_intelligence"]
+    ai_match = any(match["interest"] == "artificial_intelligence" for match in specific)
+    ai_substantive = ai_match and any(
+        block.kind in {"technical_detail", "scientific_detail"}
+        and _AI_MECHANISM.search(block.text)
+        for block in story.content_blocks
+    )
+    supported_broad = []
+    for match in broad:
+        topic = match["interest"]
+        if topic in {"business_economy", "politics_government", "national_affairs",
+                     "world_affairs", "world"}:
+            continue
+        evidence_support = any(block["kind"] not in {"title", "summary"}
+                               for block in match["evidence_blocks"])
+        evidence_text = {block["text"] for block in match["evidence_blocks"]}
+        material_support = any(block.kind in {"technical_detail", "scientific_detail"}
+                               and block.text in evidence_text for block in story.content_blocks)
+        if topic == "science":
+            supported = material_support or (len(non_summary_blocks) >= 2 and evidence_support)
+        elif topic == "technology":
+            supported = any(block.kind == "technical_detail" and block.text in evidence_text
+                            and _AI_MECHANISM.search(block.text)
+                            for block in story.content_blocks)
+        else:
+            supported = material_support or evidence_support
+        if supported:
+            supported_broad.append(match)
+
+    passed = bool(admitted_specific or ai_substantive or supported_broad)
+    if admitted_specific:
+        specificity = "specific"
+        reason = "matches configured specific interest(s): " + ", ".join(
+            match["interest"] for match in admitted_specific
+        )
+    elif ai_substantive:
+        specificity = "structured_ai"
+        reason = "AI interest is supported by technical/scientific story detail"
+    elif supported_broad:
+        specificity = "structured_broad"
+        reason = "broad interest is supported by substantive supplied content: " + ", ".join(
+            match["interest"] for match in supported_broad
+        )
+    elif matches:
+        specificity = "insufficient"
+        reason = "text mentions only broad or unsupported interests; no meaningful specific material"
+    else:
+        specificity = "none"
+        reason = "no configured profile interest found in title, rich story content, or source metadata"
+
+    score = sum(int(match["weight"]) * (4 if match["level"] == "specific" else 2)
+                for match in (admitted_specific + ([m for m in specific
+                                                    if m["interest"] == "artificial_intelligence"]
+                                                   if ai_substantive else []) + supported_broad))
+    score += sum(bool(match["source_metadata_match"]) for match in matches)
+    score += min(3, len(material_blocks))
+    return {
+        "matched_interests": matches,
+        "evidence_terms": list(dict.fromkeys(
+            term for match in matches for term in match["evidence_terms"]
+        )),
+        "relevance": "relevant" if passed else "insufficient",
+        "specificity": specificity,
+        "passed": passed,
+        "score": score,
+        "reason": reason,
+    }
+
+
+def _excluded(story: Story, profile: ReaderProfile) -> str | None:
+    content = (story.title + " " + _story_text(story)).casefold()
+    return next((term for term in profile.exclusions if term.casefold() in content), None)
+
+
+def _profile_seconds(profile: ReaderProfile) -> tuple[int, int]:
+    target = profile.target_reading_minutes * 60
+    maximum_minutes = profile.maximum_reading_minutes or profile.target_reading_minutes
+    maximum = maximum_minutes * 60
+    if target <= 0 or maximum < target:
+        raise ValueError("profile maximum reading time must be at least its positive target")
+    return target, maximum
+
+
+def _make_history_entry(story: Story, previous: dict | None, claims: list[dict[str, object]], at: datetime) -> dict:
+    prior_claims = stored_update_claims(previous) if previous else []
+    all_claims = merge_update_claims(prior_claims, claims)
+    return {
+        "title": story.title,
+        "source_urls": sorted(_source_urls(story) | {
+            url for value in (previous or {}).get("source_urls", [])
+            if (url := canonical_source_url(value))
+        }),
+        "update_claims": all_claims,
+        "update_fingerprint": update_fingerprint(all_claims),
+        "block_signatures": sorted(_block_signature(block) for block in story.content_blocks
+                                    if block.kind != "sources"),
+        "published_in": at.isoformat(),
+    }
+
+
+def compose_corpus(
+    corpus: KagiCorpus,
+    profile: ReaderProfile,
+    profile_name: str,
+    history: dict | None = None,
+    *,
+    now: datetime | None = None,
+) -> CompositionResult:
+    """Compose normalized stories directly; no native discovery snapshot is used."""
+    history = history or {"schema": 1, "stories": {}}
+    prior = history.get("stories", {})
+    stories = _continuity_ids(corpus.stories, history)
+    target_seconds, maximum_seconds = _profile_seconds(profile)
+    category_order = {category_id: i for i, (category_id, _) in enumerate(corpus.categories)}
+    assessments = {story.id: profile_relevance(story, profile) for story in stories}
+    indexed = list(enumerate(stories))
+    indexed.sort(key=lambda pair: (
+        min((category_order.get(p.group_id or "", len(category_order))
+             for p in pair[1].provenance), default=len(category_order)),
+        pair[0], pair[1].id,
+    ))
+
+    candidates = []
+    decisions: list[dict[str, object]] = []
+    update_claims_by_id = {}
+    for rank, (_, story) in enumerate(indexed, start=1):
+        previous = prior.get(story.id)
+        continuity, reason, new_claims = _continuity(story, previous)
+        exclusion = _excluded(story, profile)
+        assessment = assessments[story.id]
+        cost, _ = rendered_story_cost(story)
+        decision = {
+            "story_id": story.id, "title": story.title,
+            "rank": rank,
+            "categories": list(dict.fromkeys(p.group_label for p in story.provenance if p.group_label)),
+            "continuity": continuity, "continuity_reason": reason,
+            "selected": False, "reading_seconds": cost,
+            "profile_relevance": assessment,
+            "matched_profile_interests": [match["interest"]
+                                           for match in assessment["matched_interests"]],
+            "relevant_evidence_terms": assessment["evidence_terms"],
+            "specificity": assessment["specificity"],
+            "profile_gate_passed": assessment["passed"],
+            "final_order_reason": assessment["reason"],
+        }
+        if exclusion:
+            decision.update({"status": "filtered", "filter": exclusion,
+                             "selection_reason": f"profile exclusion: {exclusion}"})
+        elif not assessment["passed"]:
+            decision.update({"status": "filtered", "filter": assessment["reason"],
+                             "selection_reason": "reader profile relevance gate failed"})
+        elif continuity == "unchanged":
+            decision.update({"status": "suppressed", "selection_reason": "unchanged previously-read story"})
+        else:
+            decision["status"] = "eligible"
+            candidates.append((story, cost, decision))
+            update_claims_by_id[story.id] = new_claims
+        decisions.append(decision)
+
+    chosen: list[tuple[Story, int, dict[str, object]]] = []
+    used = 0
+    for story, cost, decision in candidates:
+        if used >= target_seconds:
+            decision.update({"status": "after_target", "selection_reason":
+                             f"soft target already met at {used}s; ranked later"})
+            continue
+        if used + cost > maximum_seconds:
+            decision.update({"status": "over_maximum", "selection_reason":
+                             f"{used}s used + {cost}s story exceeds {maximum_seconds}s hard maximum"})
+            continue
+        chosen.append((story, cost, decision))
+        used += cost
+        decision.update({"selected": True, "status": "selected",
+                         "selection_reason": "fits hard maximum before ranked soft-target cutoff"})
+
+    generated_at = (now or datetime.now(UTC)).astimezone(UTC)
+    plan: list[EditionItem] = []
+    items: list[Item] = []
+    for story, cost, _ in chosen:
+        section = next((p.group_label for p in story.provenance if p.group_label), "Kagi News")
+        plan.append(EditionItem(story, section, "standard", cost))
+        _, body = rendered_story_cost(story)
+        image = next((value for value in story.image_candidates if value.data), None)
+        representatives = representative_sources(story)
+        representative = representatives[0][0] if representatives else story.source_items[0]
+        items.append(replace(
+            representative,
+            key="kaagu-" + story.id.removeprefix("kaagu:"),
+            source_id="kagi-news", source_name="Kagi News", source_priority=0,
+            source_item_id=story.id, canonical_url=representative.canonical_url,
+            title=story.title, author=None, published_at=story.published_at,
+            first_seen_at=corpus.created_at, body_xhtml=body,
+            has_full_feed_content=False, estimated_reading_minutes=max(1, (cost + 30) // 60),
+            image=image, section=section,
+        ))
+
+    next_history = {"schema": 1, "stories": dict(prior)}
+    for story, _, _ in chosen:
+        previous = prior.get(story.id)
+        next_history["stories"][story.id] = _make_history_entry(
+            story, previous, update_claims_by_id.get(story.id, []), generated_at,
+        )
+    identity_data = {
+        "batch_id": corpus.batch_id, "profile": profile_name,
+        "items": [(item.key, item.body_xhtml,
+                   item.image.href if item.image and item.image.data else None,
+                   item.image.caption if item.image else "",
+                   item.image.credit if item.image else "") for item in items],
+    }
+    edition_id = "urn:sha256:" + hashlib.sha256(
+        json.dumps(identity_data, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+    edition = Edition(
+        edition_id, profile_name, generated_at, corpus.created_at.date(),
+        profile.target_reading_minutes, tuple(items),
+    )
+    return CompositionResult(
+        edition, tuple(plan), next_history, tuple(decisions), used, maximum_seconds,
+    )

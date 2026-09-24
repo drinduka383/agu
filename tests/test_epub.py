@@ -133,6 +133,8 @@ def test_quality_issue_has_compact_toc_and_structured_articles(tmp_path: Path) -
         assert edition.items[0].title in text
         assert "<pre><code>" in text and "<h3>The little language</h3>" in text
         assert "Raspberry Pi · 4 September 2026 · ~1 min" in text
+        title_page = ET.fromstring(archive.read("EPUB/title.xhtml"))
+        assert title_page.find(".//h:h1", ns).text == "agu"
         assert "white-space: pre-wrap" in archive.read("EPUB/style.css").decode()
         assert not any(n.endswith((".jpg", ".png", ".jpeg")) for n in archive.namelist())
 

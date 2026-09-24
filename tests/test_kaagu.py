@@ -1,0 +1,635 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+import html
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+import zipfile
+
+import httpx
+import pytest
+from PIL import Image
+
+from ereader_digest import kaagu
+from ereader_digest.epub import build_epub
+from ereader_digest.kaagu import KagiCorpus, normalize_story
+from ereader_digest.kaagu_composition import (
+    compose_corpus,
+    contextual_selection,
+    incomplete_blocks,
+    representative_sources,
+    render_story_xhtml,
+    rendered_story_cost,
+    rendered_story_word_count,
+)
+from ereader_digest.kaagu_cli import main as kaagu_main
+from ereader_digest.models import (
+    LocalInformationPreferences,
+    ArticleImage,
+    PublicationConfig,
+    ReaderProfile,
+    StoryContentBlock,
+)
+
+
+NOW = datetime(2026, 9, 24, 8, tzinfo=UTC)
+CREATED = datetime(2026, 9, 23, 12, tzinfo=UTC)
+
+
+def _profile(target=1, maximum=2):
+    return ReaderProfile(
+        target_reading_minutes=target, location="Prishtina",
+        interests={"technology": 2, "chip": 3}, specific_interests={"chip": 3},
+        languages=("en",), minimum_reading_minutes=1, maximum_reading_minutes=maximum,
+        local_information=LocalInformationPreferences(),
+    )
+
+
+def _raw_story(title="Chip update", urls=None, summary=None, timeline=None, **extra):
+    urls = urls or ["https://example.com/report-a", "https://example.org/report-b"]
+    articles = [
+        {"title": f"Report {index}", "link": url, "domain": url.split("/")[2],
+         "date": "2026-09-23T10:00:00Z", "author": None}
+        for index, url in enumerate(urls, start=1)
+    ]
+    return {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "cluster_number": 1,
+        "title": title,
+        "short_summary": summary or "The regulator approved the chip launch in 2026.",
+        "articles": articles,
+        "timeline": timeline or [],
+        **extra,
+    }
+
+
+def _corpus(stories):
+    return KagiCorpus("batch-1", CREATED, (("tech", "Technology"),), tuple(stories), Path("snapshot"))
+
+
+def test_sparse_kagi_story_normalizes_without_fabricated_source_body():
+    story = normalize_story({
+        "title": "Sparse story", "short_summary": "A short source-neutral summary.",
+        "articles": [{"link": "https://publisher.example/story", "title": "Original"}],
+        "talking_points": None, "timeline": None, "perspectives": None,
+        "quote": None, "historical_background": None,
+    }, "tech", "Technology", CREATED)
+
+    assert story is not None
+    assert story.title == "Sparse story"
+    assert [block.kind for block in story.content_blocks] == ["summary"]
+    source = story.source_items[0]
+    assert source.body_xhtml == ""
+    assert source.has_full_feed_content is False
+    assert source.canonical_url == "https://publisher.example/story"
+
+
+def test_timeline_dates_and_inline_citations_resolve_to_source_items():
+    story = normalize_story(_raw_story(
+        summary="The regulator approved the launch [example.com#1].",
+        timeline=[{"date": "23 September 2026", "date_iso": "2026-09-23",
+                   "content": "The regulator approved the launch [example.com#1]."}],
+    ), "tech", "Technology", CREATED)
+
+    assert story is not None
+    timeline = next(block for block in story.content_blocks if block.kind == "timeline")
+    assert (timeline.display_date, timeline.iso_date) == ("23 September 2026", "2026-09-23")
+    source = next(item for item in story.source_items if item.source_name == "example.com")
+    assert timeline.citations[0].source_item_key == source.key
+    assert timeline.text == "The regulator approved the launch ."
+
+
+def test_cross_category_merge_requires_strong_canonical_url_overlap():
+    left = normalize_story(_raw_story(urls=[
+        "https://example.com/a", "https://example.org/b", "https://example.net/c",
+    ]), "tech", "Technology", CREATED)
+    right = normalize_story(_raw_story(title="Chip news", urls=[
+        "https://example.com/a#fragment", "https://example.org/b/", "https://other.net/d",
+    ], summary="A separate category view adds a production schedule.", extra_id="not-a-kagi-id"),
+                             "ai", "AI", CREATED)
+    separate = normalize_story(_raw_story(title="Unrelated", urls=[
+        "https://unrelated.example/a", "https://different.example/b",
+    ]), "science", "Science", CREATED)
+
+    merged = kaagu.merge_category_duplicates((left, right, separate))
+    assert len(merged) == 2
+    duplicate = next(story for story in merged if "AI" in story.topics)
+    assert set(duplicate.topics) >= {"Technology", "AI"}
+    assert {item.canonical_url for item in duplicate.source_items} >= {
+        "https://example.com/a", "https://example.org/b", "https://example.net/c",
+        "https://other.net/d",
+    }
+    assert {block.text for block in duplicate.content_blocks if block.kind == "summary"} >= {
+        "The regulator approved the chip launch in 2026.",
+        "A separate category view adds a production schedule.",
+    }
+    assert {item.group_id for item in duplicate.provenance} == {"tech", "ai"}
+
+
+def test_merged_image_candidates_keep_all_story_images_before_article_fallbacks():
+    first = normalize_story(_raw_story(
+        primary_image={"url": "https://kagiproxy.com/img/first-primary"},
+        articles=[{"link": "https://example.com/report-a", "image": "https://kagiproxy.com/img/article"},
+                  {"link": "https://example.org/report-b"}],
+    ), "tech", "Technology", CREATED)
+    second = normalize_story(_raw_story(
+        primary_image={"url": "https://kagiproxy.com/img/second-primary"},
+        articles=[{"link": "https://example.com/report-a", "image": "https://kagiproxy.com/img/second-article"},
+                  {"link": "https://example.org/report-b"}],
+    ), "ai", "AI", CREATED)
+
+    merged = kaagu.merge_category_duplicates((first, second))
+    assert len(merged) == 1
+    assert [image.provenance_type for image in merged[0].image_candidates] == [
+        "story_primary", "story_primary", "source_article",
+    ]
+
+
+def test_profile_gate_uses_story_content_and_rejects_category_only_or_generic_ai():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = ReaderProfile(
+        target_reading_minutes=11, location="Prishtina", interests={
+            "technology": 3, "science": 3, "artificial_intelligence": 3,
+            "environment_climate": 2,
+        }, broad_interests={"technology": 3, "science": 3, "environment_climate": 2},
+        specific_interests={"artificial_intelligence": 3}, maximum_reading_minutes=12,
+    )
+    generic = normalize_story(_raw_story(
+        title="Ordinary product launch",
+        summary="The company announced a new device for customers this week.",
+    ), "tech", "Technology", CREATED)
+    assert generic is not None
+    assert profile_relevance(generic, profile)["passed"] is False
+
+    policy = normalize_story(_raw_story(
+        title="Officials debate AI controls",
+        summary="Officials debated new AI controls and compared AI risk warnings to climate change.",
+        talking_points=["The dispute centers on national policy."],
+        technical_details=["Framework design: Countries could harmonize requirements and report incidents."],
+    ), "ai", "AI", CREATED)
+    assert policy is not None
+    result = profile_relevance(policy, profile)
+    assert result["matched_interests"][0]["interest"] == "artificial_intelligence"
+    assert result["passed"] is False
+    assert result["specificity"] == "insufficient"
+
+    technical = normalize_story(_raw_story(
+        title="Researchers test an AI accelerator",
+        summary="Researchers tested an AI accelerator for model inference.",
+        technical_details=["The GPU uses a tiled matrix engine to run neural-network inference locally."],
+    ), "ai", "AI", CREATED)
+    assert technical is not None
+    result = profile_relevance(technical, profile)
+    assert result["passed"] is True
+    assert result["specificity"] == "structured_ai"
+    assert {"AI", "neural network"}.intersection(result["evidence_terms"])
+
+
+def test_profile_gate_preserves_input_ranking_among_relevant_stories():
+    first = normalize_story(_raw_story(title="First chip update"), "tech", "Technology", CREATED)
+    second = normalize_story(_raw_story(
+        title="Second chip update", urls=["https://other.example/a", "https://other.example/b"],
+    ), "tech", "Technology", CREATED)
+    result = compose_corpus(_corpus((first, second)), _profile(), "test", now=NOW)
+
+    assert [item.story.title for item in result.plan] == [first.title, second.title]
+    assert [row["rank"] for row in result.decisions] == [1, 2]
+
+
+def test_composite_broad_profile_interest_uses_rich_story_evidence():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = ReaderProfile(
+        target_reading_minutes=11, location="Prishtina", interests={"health_medicine": 2},
+        broad_interests={"health_medicine": 2}, maximum_reading_minutes=12,
+    )
+    story = normalize_story(_raw_story(
+        title="A screenless health tracker prototype",
+        summary="The company is testing a sensor band that sends health data to a phone.",
+        timeline=[{"date": "2025", "content": "Eddy Cue took responsibility for Apple’s health team."},
+                  {"date": "2026", "content": "The company has not decided whether to sell the device."}],
+        perspectives=[{"text": "The project explores a simpler interface for continuous tracking."}],
+    ), "tech", "Technology", CREATED)
+
+    result = profile_relevance(story, profile)
+    assert result["passed"] is True
+    assert result["matched_interests"][0]["interest"] == "health_medicine"
+    assert "health" in result["evidence_terms"]
+
+
+def _mock_client(monkeypatch, story=None):
+    batch_id = "22222222-2222-4222-8222-222222222222"
+    category_uuid = "33333333-3333-4333-8333-333333333333"
+    story = story or _raw_story()
+    latest = {"batchId": batch_id, "createdAt": "2026-09-23T12:00:00Z", "categories": []}
+    category_payload = {
+        "batchId": batch_id, "createdAt": "2026-09-23T12:00:00Z",
+        "categories": [{"id": category_uuid, "categoryId": "tech",
+                        "categoryName": "Technology", "timestamp": 1790150756}],
+    }
+    story_payload = {"batchId": batch_id, "categoryId": "tech", "categoryName": "Technology",
+                     "timestamp": 1790150756, "stories": [story], "totalStories": 1}
+
+    def handler(request):
+        if request.url.path.endswith("/api/batches/latest/categories"):
+            value = latest
+        elif request.url.path.endswith(f"/api/batches/{batch_id}/categories"):
+            value = category_payload
+        elif request.url.path.endswith(f"/api/batches/{batch_id}/categories/{category_uuid}/stories"):
+            value = story_payload
+        else:
+            return httpx.Response(404, request=request)
+        return httpx.Response(200, json=value, request=request)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        kaagu.httpx, "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    return batch_id
+
+
+def test_snapshot_checksums_and_offline_replay(tmp_path, monkeypatch):
+    batch_id = _mock_client(monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    kaagu.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    corpus = kaagu.load_snapshot(snapshot)
+    assert corpus.batch_id == batch_id
+    assert len(corpus.stories) == 1
+    manifest = json.loads((snapshot / "manifest.json").read_text())
+    assert len(manifest["responses"]) == 3
+    for response in manifest["responses"]:
+        assert len(response["sha256"]) == 64
+        assert (snapshot / response["path"]).is_file()
+
+    first_raw = snapshot / manifest["responses"][0]["path"]
+    first_raw.write_bytes(first_raw.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        kaagu.load_snapshot(snapshot)
+
+
+def test_continuity_suppresses_unchanged_story_but_reopens_new_timeline_entry():
+    first = normalize_story(_raw_story(timeline=[{
+        "date": "23 September 2026", "date_iso": "2026-09-23",
+        "content": "The regulator approved the chip launch in 2026.",
+    }]), "tech", "Technology", CREATED)
+    profile = _profile()
+    prior = compose_corpus(_corpus((first,)), profile, "test", now=NOW)
+
+    unchanged = compose_corpus(_corpus((first,)), profile, "test", prior.history, now=NOW)
+    assert unchanged.edition.items == ()
+    assert next(row for row in unchanged.decisions if row["story_id"] == first.id)["status"] == "suppressed"
+
+    changed = normalize_story(_raw_story(timeline=[
+        {"date": "23 September 2026", "date_iso": "2026-09-23",
+         "content": "The regulator approved the chip launch in 2026."},
+        {"date": "24 September 2026", "date_iso": "2026-09-24",
+         "content": "The first devices shipped after regulators approved orders."},
+    ]), "tech", "Technology", CREATED)
+    update = compose_corpus(_corpus((changed,)), profile, "test", prior.history, now=NOW)
+    assert [item.title for item in update.edition.items] == [changed.title]
+    assert next(row for row in update.decisions if row["status"] == "selected")["continuity"] == "updated"
+
+
+def test_continuity_reopens_when_a_structured_citation_relationship_changes():
+    plain = normalize_story(_raw_story(), "tech", "Technology", CREATED)
+    profile = _profile()
+    prior = compose_corpus(_corpus((plain,)), profile, "test", now=NOW)
+    cited = normalize_story(_raw_story(
+        summary="The regulator approved the chip launch in 2026 [example.com#1].",
+    ), "tech", "Technology", CREATED)
+
+    result = compose_corpus(_corpus((cited,)), profile, "test", prior.history, now=NOW)
+    selected = next(row for row in result.decisions if row["status"] == "selected")
+    assert selected["continuity"] == "updated"
+
+
+def test_cost_is_exact_rendered_text_and_maximum_is_hard():
+    overlong = " ".join(["The regulator approved the launch and published technical results in 2026."] * 100)
+    story = normalize_story(_raw_story(summary=overlong), "tech", "Technology", CREATED)
+    seconds, rendered = rendered_story_cost(story)
+    assert story.options[0].reading_seconds == seconds
+    assert "The regulator approved" in rendered
+    visible = " ".join(
+        f"{story.title} Kagi News 23 September 2026 ~1 min "
+        f"{html.unescape(re.sub(r'<[^>]*>', ' ', rendered))} Read original".split()
+    )
+    expected_words = len(re.findall(r"\b[\w'-]+\b", visible))
+    assert seconds == max(1, (expected_words * 60 + 199) // 200)
+
+    result = compose_corpus(_corpus((story,)), _profile(target=1, maximum=1), "test", now=NOW)
+    assert result.used_seconds <= result.maximum_seconds == 60
+    assert not result.edition.items
+    assert any(row["status"] == "over_maximum" for row in result.decisions)
+
+    soft = compose_corpus(_corpus((normalize_story(_raw_story(summary=" ".join(["The regulator approved the launch in 2026."] * 12)), "tech", "Technology", CREATED),)),
+                          _profile(target=1, maximum=2), "test", now=NOW)
+    assert soft.used_seconds > 0
+    assert soft.used_seconds <= soft.maximum_seconds
+
+
+def test_sources_choose_primary_plus_independent_deterministically():
+    story = normalize_story(_raw_story(
+        title="NVIDIA announces its next GPU",
+        summary="NVIDIA announced the GPU [nvidia.com#1]. Reuters confirmed the launch [reuters.com#1].",
+        urls=["https://nvidia.com/news/new-gpu", "https://reuters.com/technology/nvidia-gpu",
+              "https://wccftech.com/nvidia-new-gpu"],
+    ), "tech", "Technology", CREATED)
+    choices = representative_sources(story)
+    reversed_choices = representative_sources(replace(story, source_items=tuple(reversed(story.source_items))))
+
+    assert [item.source_name for item, _ in choices] == ["nvidia.com", "reuters.com"]
+    assert "first-party domain" in choices[0][1]
+    assert "independent publisher" in choices[1][1]
+    assert [item.key for item, _ in reversed_choices] == [item.key for item, _ in choices]
+    body = render_story_xhtml(story)
+    assert "Sources: <a href=\"https://nvidia.com/news/new-gpu\">NVIDIA</a> · " in body
+    assert "+1 more" in body
+    assert len(story.source_items) == 3
+
+
+def test_provenance_line_uses_readable_publisher_names():
+    story = normalize_story(_raw_story(
+        title="Headphone update",
+        summary="Digital Trends reported the launch [digitaltrends.com#1].",
+        urls=["https://digitaltrends.com/audio/headphones", "https://tomsguide.com/audio/headphones"],
+    ), "tech", "Technology", CREATED)
+
+    body = render_story_xhtml(story)
+    assert ">Digital Trends</a>" in body
+    assert ">Tom’s Guide</a>" in body
+
+
+def test_timeline_is_compressed_to_recent_material_entries():
+    timeline = [
+        {"date": "2018", "date_iso": "2018-01-01", "content": "Officials held an earlier meeting."},
+        {"date": "2022", "date_iso": "2022-01-01", "content": "Investigators opened a formal inquiry."},
+        {"date": "2024", "date_iso": "2024-01-01", "content": "Prosecutors filed charges."},
+        {"date": "2025", "date_iso": "2025-01-01", "content": "Hearings resumed in court."},
+        {"date": "2026", "date_iso": "2026-01-01", "content": "Judges issued an initial ruling."},
+    ]
+    story = normalize_story(_raw_story(
+        title="Election inquiry continues after vote",
+        summary="The inquiry continues as judges consider the charges.", timeline=timeline,
+    ), "world", "World", CREATED)
+
+    context, reason = contextual_selection(story)
+    body = render_story_xhtml(story)
+    assert len(context) == 3 and all(block.kind == "timeline" for block in context)
+    assert "developing chronology" in reason
+    assert body.count("<li>") == 3
+    assert "Officials held an earlier meeting" not in body
+    assert "Judges issued an initial ruling" in body
+
+
+def test_timeline_keeps_an_older_foundational_milestone_when_needed():
+    entries = [
+        {"date": "2010", "date_iso": "2010-01-01", "content": "The first agreement established the framework."},
+        {"date": "2024", "date_iso": "2024-01-01", "content": "Officials met again."},
+        {"date": "2025", "date_iso": "2025-01-01", "content": "Talks resumed."},
+        {"date": "2026", "date_iso": "2026-01-01", "content": "The inquiry continues."},
+    ]
+    story = normalize_story(_raw_story(
+        title="Election inquiry continues",
+        summary="The election inquiry continues after the recent talks.", timeline=entries,
+    ), "world", "World", CREATED)
+
+    context, _ = contextual_selection(story)
+    assert [block.display_date for block in context] == ["2010", "2025", "2026"]
+
+
+def test_perspectives_render_as_one_optional_context_block():
+    story = normalize_story(_raw_story(
+        title="Officials dispute the new policy",
+        perspectives=[
+            {"text": "Officials: The change is necessary."},
+            {"text": "Policy researchers: However, the evidence does not support the change.",
+             "sources": [{"name": "Research note", "url": "https://research.example/policy"}]},
+        ],
+    ), "world", "World", CREATED)
+
+    context, _ = contextual_selection(story)
+    body = render_story_xhtml(story)
+    assert len(context) == 2 and all(block.kind == "perspective" for block in context)
+    assert "Perspectives" in body
+    assert "the evidence does not support" in body
+    assert "Officials: The change" in body
+
+
+def test_redundant_details_are_hidden_but_preserved_on_story():
+    text = "The regulator approved the chip launch in 2026."
+    story = normalize_story(_raw_story(summary=text, technical_details=[text]), "tech", "Technology", CREATED)
+
+    context, _ = contextual_selection(story)
+    body = render_story_xhtml(story)
+    assert not context
+    assert "Technical details" not in body
+    assert any(block.kind == "technical_detail" for block in story.content_blocks)
+
+
+def test_incomplete_dangling_block_is_removed_without_slicing_other_prose():
+    story = normalize_story(_raw_story(
+        title="Chip architecture update",
+        summary="The vendor published a complete platform update.",
+        technical_details=[
+            "The package shifts memory toward the CPU and GPU—",
+            "The design lowers heat around the most demanding components.",
+        ],
+    ), "tech", "Technology", CREATED)
+
+    body = render_story_xhtml(story)
+    removed = incomplete_blocks(story)
+    assert len(removed) == 1 and removed[0].text.endswith("—")
+    assert "shifts memory toward" not in body and "—" not in body
+    assert "The design lowers heat around the most demanding components." in body
+    assert "The design lowers heat around the most demanding components." in story.content_blocks[2].text
+
+
+def test_kagi_story_images_map_to_source_neutral_primary_then_secondary():
+    story = normalize_story(_raw_story(
+        primary_image={"url": "https://kagiproxy.com/img/primary", "caption": "Main image",
+                       "credit": "First publisher", "link": "https://first.example/story"},
+        secondary_image={"url": "https://kagiproxy.com/img/secondary", "caption": "Fallback",
+                         "credit": "Second publisher", "link": "https://second.example/story"},
+        articles=[{"title": "Article source", "link": "https://third.example/story",
+                   "image": "https://kagiproxy.com/img/article", "image_caption": "Source image"}],
+    ), "tech", "Technology", CREATED)
+
+    assert [image.source_url for image in story.image_candidates] == [
+        "https://kagiproxy.com/img/primary", "https://kagiproxy.com/img/secondary",
+        "https://kagiproxy.com/img/article",
+    ]
+    assert story.image_candidates[0].caption == "Main image"
+    assert story.image_candidates[0].credit == "First publisher"
+    assert story.image_candidates[0].source_page_url == "https://first.example/story"
+    article = story.image_candidates[2]
+    assert article.provenance_type == "source_article"
+    assert article.caption == "Source image"
+    assert article.source_page_url == "https://third.example/story"
+
+
+def _jpeg_bytes():
+    output = BytesIO()
+    with Image.new("RGB", (800, 600), "#526879") as image:
+        image.save(output, format="JPEG")
+    return output.getvalue()
+
+
+def test_image_cache_falls_back_checksums_and_replays_offline(tmp_path, monkeypatch, capsys):
+    real_client = httpx.Client
+    story_data = _raw_story(
+        primary_image={"url": "https://kagiproxy.com/img/primary", "caption": "Primary caption",
+                       "credit": "Primary credit", "link": "https://primary.example/story"},
+        secondary_image={"url": "https://kagiproxy.com/img/secondary", "caption": "Fallback caption",
+                         "credit": "Fallback credit", "link": "https://secondary.example/story"},
+    )
+    _mock_client(monkeypatch, story_data)
+    snapshot = tmp_path / "snapshot"
+    kaagu.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    story = kaagu.load_snapshot(snapshot).stories[0]
+    image_data = _jpeg_bytes()
+    requests = []
+    def image_handler(request):
+        requests.append(str(request.url))
+        if request.url.path.endswith("primary"):
+            return httpx.Response(200, headers={"content-type": "image/jpeg",
+                                                   "content-length": "2000001"}, content=b"too-large",
+                                  request=request)
+        return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=image_data,
+                              request=request)
+
+    monkeypatch.setattr(kaagu.httpx, "Client", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(image_handler), **kwargs,
+    ))
+    diagnostic = kaagu.capture_selected_images(snapshot, (story,))[0]
+    assert diagnostic["status"] == "embedded"
+    assert [attempt["status"] for attempt in diagnostic["attempts"]] == ["failed", "embedded"]
+    assert len(requests) == 2
+
+    manifest = json.loads((snapshot / "image-cache" / "manifest.json").read_text())
+    embedded = manifest["entries"]["https://kagiproxy.com/img/secondary"]
+    cached = (snapshot / embedded["path"]).read_bytes()
+    assert kaagu._sha256(cached) == embedded["sha256"]
+    assert manifest["entries"]["https://kagiproxy.com/img/primary"]["status"] == "failed"
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("offline image replay must not create an HTTP client")
+
+    monkeypatch.setattr(kaagu.httpx, "Client", no_network)
+    replayed = kaagu.load_snapshot(snapshot)
+    selected_image = next(value for value in replayed.stories[0].image_candidates if value.data)
+    assert selected_image.source_url.endswith("secondary")
+    assert selected_image.source_page_url == "https://secondary.example/story"
+    assert selected_image.credit == "Fallback credit"
+    assert selected_image.provenance_type == "story_secondary"
+
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="test"\n\n[interests]\nchip=3\n')
+    output = tmp_path / "offline.epub"
+    assert kaagu_main(["replay", "--snapshot", str(snapshot), "--profile", str(profile),
+                       "--output", str(output)]) == 0
+    capsys.readouterr()
+    with zipfile.ZipFile(output) as archive:
+        page = next(archive.read(name).decode() for name in archive.namelist()
+                    if name.startswith("EPUB/section-") and name.endswith(".xhtml"))
+        assert "Fallback caption" in page and "Credit: Fallback credit" in page
+        assert "https://secondary.example/story" in page
+    assert any(name.startswith("EPUB/images/") for name in archive.namelist())
+
+
+def test_untried_primary_image_is_captured_before_cached_secondary(tmp_path):
+    story = normalize_story(_raw_story(
+        primary_image={"url": "https://kagiproxy.com/img/primary", "caption": "Primary"},
+        secondary_image={"url": "https://kagiproxy.com/img/secondary", "caption": "Secondary"},
+    ), "tech", "Technology", CREATED)
+    kaagu._write_image_cache(tmp_path, {
+        "https://kagiproxy.com/img/secondary": {"status": "embedded", "path": "unused.jpg",
+                                                 "sha256": "0" * 64},
+    })
+
+    assert kaagu.stories_needing_images(tmp_path, (story,)) == (story,)
+
+
+def test_image_caption_and_credit_are_in_exact_visible_cost():
+    story = normalize_story(_raw_story(), "tech", "Technology", CREATED)
+    without_image = rendered_story_word_count(story)
+    image = ArticleImage(
+        "https://kagiproxy.com/img/story", "alt text", "A short image caption",
+        data=_jpeg_bytes(), media_type="image/jpeg", width=800, height=600,
+        credit="Example credit", source_page_url="https://publisher.example/photo",
+    )
+    with_image = replace(story, image_candidates=(image,))
+    assert rendered_story_word_count(with_image) - without_image == len(
+        re.findall(r"\b[\w'-]+\b", "A short image caption Credit Example credit")
+    )
+
+
+def test_epub_contains_compact_story_and_source_presentation(tmp_path):
+    story = normalize_story(_raw_story(
+        summary="The regulator approved the launch [example.com#1].",
+        timeline=[{"date": "23 September 2026", "date_iso": "2026-09-23",
+                   "content": "The regulator approved the launch [example.com#1]."}],
+        historical_background="The programme began in 2024.",
+        talking_points=["The update matters to phone buyers."],
+        technical_details=["The platform uses a 2 nm process."],
+        business_angle_text="The company hopes to increase sales.",
+        industry_impact=["Other chipmakers may respond."],
+        future_outlook=["More devices may follow."],
+        did_you_know=["This is an additional trivia fact."],
+        perspectives=[{"text": "Analysts expect adoption to rise.",
+                       "sources": [{"name": "Example analysis", "url": "https://analysis.example/story"}]}],
+        quote="The launch is ready.", quote_author="A. Analyst",
+        quote_source_url="https://quotes.example/story", quote_source_domain="quotes.example",
+    ), "tech", "Technology", CREATED)
+    result = compose_corpus(_corpus((story,)), _profile(), "test", now=NOW)
+    output = tmp_path / "kaagu.epub"
+    publication = PublicationConfig(
+        "Ka’agu", "en", "UTC", 24, 100, tmp_path, tmp_path / "unused.sqlite3", 1,
+        5, 30, 10_000_000, title_page_title="ka'agu",
+    )
+    build_epub(result.edition, publication, output)
+    with zipfile.ZipFile(output) as archive:
+        html_pages = [archive.read(name).decode() for name in archive.namelist()
+                      if name.startswith("EPUB/section-") and name.endswith(".xhtml")]
+    page = "".join(html_pages)
+    assert "Chip update" in page
+    assert "Timeline" not in page and 'datetime="2026-09-23"' not in page
+    assert "Perspectives" not in page and "Background" not in page
+    assert "Technical details" in page and "2 nm process" in page
+    assert "A. Analyst" not in page and "Analysts expect adoption" not in page
+    assert "Talking points" not in page and "phone buyers" not in page
+    assert "This is an additional trivia fact" not in page
+    assert "increase sales" not in page and "Other chipmakers" not in page
+    assert "More devices may follow" not in page
+    assert "Sources:" in page and "+2 more" in page and "Read original" in page
+    assert "https://example.com/report-a" in page
+    assert len(story.source_items) == 4
+    assert any(block.kind == "quote" for block in story.content_blocks)
+    with zipfile.ZipFile(output) as archive:
+        title_page = archive.read("EPUB/title.xhtml").decode()
+    assert "<title>ka&#x27;agu</title>" in title_page
+    assert "<h1>ka&#x27;agu</h1>" in title_page
+
+
+def test_cli_replay_makes_no_network_calls(tmp_path, monkeypatch, capsys):
+    _mock_client(monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    kaagu.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="test"\n\n[interests]\nchip=3\n')
+    output = tmp_path / "replay.epub"
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("offline replay must not create an HTTP client")
+
+    monkeypatch.setattr(kaagu.httpx, "Client", no_network)
+    assert kaagu_main([
+        "replay", "--snapshot", str(snapshot), "--profile", str(profile), "--output", str(output),
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert output.is_file()
+    assert payload["snapshot_path"] == str(snapshot.resolve())

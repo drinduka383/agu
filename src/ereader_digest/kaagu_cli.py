@@ -1,0 +1,305 @@
+"""Command line entry point for Ka’agu builds and offline replays."""
+from __future__ import annotations
+
+import argparse
+from datetime import UTC, datetime
+from dataclasses import replace
+import hashlib
+import html
+import json
+from pathlib import Path
+import re
+import sys
+
+import httpx
+
+from .config import load_reader_profile
+from .epub import build_epub
+from .kaagu import (
+    capture_selected_images,
+    capture_snapshot,
+    image_cache_diagnostic,
+    load_snapshot,
+    stories_needing_images,
+)
+from .kaagu_composition import (
+    compose_corpus,
+    contextual_selection,
+    incomplete_blocks,
+    render_story_xhtml,
+    rendered_story_cost,
+    rendered_story_word_count,
+    representative_sources,
+)
+from .models import PublicationConfig
+
+
+def _read_json(path: Path, default: dict) -> dict:
+    if not path.exists():
+        return default
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"expected a JSON object in {path}")
+    return value
+
+
+def _write_json(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                         encoding="utf-8")
+    temporary.replace(path)
+
+
+def _publication(profile, output: Path, language: str) -> PublicationConfig:
+    return PublicationConfig(
+        title="Ka’agu", language=language, timezone="UTC", hours=24,
+        max_items=100, output_dir=output.parent.resolve(),
+        database=output.parent / ".kaagu-unused.sqlite3", concurrency=1,
+        connect_timeout_seconds=5, read_timeout_seconds=30, max_response_bytes=10_000_000,
+        title_page_title="ka'agu",
+    )
+
+
+def _render(
+    snapshot_path: Path, profile_path: Path, output: Path, *,
+    history_input: Path | None, history_output: Path | None, write_history: bool,
+    capture_images: bool = False, only_story_ids: set[str] | None = None,
+) -> dict:
+    profile = load_reader_profile(profile_path)
+    corpus = load_snapshot(snapshot_path)
+    if only_story_ids is not None:
+        corpus = replace(corpus, stories=tuple(s for s in corpus.stories if s.id in only_story_ids))
+    saved_history = snapshot_path / "history-input.json"
+    history = _read_json(history_input or saved_history, {"schema": 1, "stories": {}})
+    while True:
+        result = compose_corpus(corpus, profile, profile_path.stem, history)
+        if not capture_images:
+            break
+        selected = [item.story for item in result.plan]
+        pending = stories_needing_images(snapshot_path, selected)
+        if not pending:
+            break
+        capture_selected_images(snapshot_path, pending)
+        corpus = load_snapshot(snapshot_path)
+        if only_story_ids is not None:
+            corpus = replace(corpus, stories=tuple(s for s in corpus.stories if s.id in only_story_ids))
+    language = (profile.languages[0] if profile.languages else "en")
+    publication = _publication(profile, output, language)
+    build_epub(result.edition, publication, output)
+
+    def plain(value: str) -> str:
+        return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", value)).split())
+
+    story_reports = []
+    decision_by_id = {row["story_id"]: row for row in result.decisions}
+    for plan_item, item in zip(result.plan, result.edition.items, strict=True):
+        story = plan_item.story
+        decision = decision_by_id[story.id]
+        support, selection_reason = contextual_selection(story)
+        summaries = [block for block in story.content_blocks if block.kind == "summary"
+                     and block not in incomplete_blocks(story)]
+        incomplete = incomplete_blocks(story)
+        body = render_story_xhtml(story)
+        sources_match = re.search(r'<p class="sources">(.*?)</p>', body)
+        visible_blocks = tuple(summaries + list(support))
+        reps = representative_sources(story, visible_blocks)
+        shown_image = item.image
+        story_reports.append({
+            "title": story.title,
+            "story_id": story.id,
+            "category": plan_item.section,
+            "reading_seconds": plan_item.estimated_reading_seconds,
+            "visible_word_count": rendered_story_word_count(story),
+            "profile_relevance": decision["profile_relevance"],
+            "summary_retained": [block.text for block in summaries],
+            "supporting_blocks_selected": [
+                {"kind": block.kind, "heading": block.heading,
+                 "display_date": block.display_date, "iso_date": block.iso_date, "text": block.text}
+                for block in support
+            ],
+            "supporting_blocks_omitted": [
+                {"kind": block.kind, "heading": block.heading, "text": block.text}
+                for block in story.content_blocks
+                if block.kind != "summary" and block not in support
+            ],
+            "selection_reason": selection_reason,
+            "incomplete_or_dangling_blocks_removed": [
+                {"kind": block.kind, "heading": block.heading, "text": block.text}
+                for block in incomplete
+            ],
+            "reader_visible_ends_are_complete": not any(
+                block in incomplete for block in summaries + list(support)
+            ),
+            "image": {
+                "displayed": bool(shown_image and shown_image.data),
+                "caption": shown_image.caption if shown_image and shown_image.data else "",
+                "credit": shown_image.credit if shown_image and shown_image.data else "",
+                "source_url": shown_image.source_url if shown_image and shown_image.data else None,
+                "provenance_type": shown_image.provenance_type if shown_image and shown_image.data else None,
+                "source_page_url": shown_image.source_page_url if shown_image and shown_image.data else None,
+                "cache": image_cache_diagnostic(snapshot_path, story),
+            },
+            "representative_sources": [
+                {"name": item.source_name, "url": item.canonical_url, "reason": reason}
+                for item, reason in reps
+            ],
+            "source_line": plain(sources_match.group(1)) if sources_match else None,
+            "internal_source_count": len(story.source_items),
+            "internal_block_count": len(story.content_blocks),
+        })
+
+    snapshot_manifest = snapshot_path / "manifest.json"
+    raw_manifest = json.loads(snapshot_manifest.read_text(encoding="utf-8"))
+    decisions = list(result.decisions)
+    eligible_statuses = {"selected", "over_maximum", "after_target", "eligible"}
+    profile_passed = [row for row in decisions if row["profile_gate_passed"]]
+    preserved_stories = load_snapshot(snapshot_path).stories
+    image_manifest = snapshot_path / "image-cache" / "manifest.json"
+    report = {
+        "snapshot_path": str(snapshot_path.resolve()),
+        "snapshot_manifest_sha256": hashlib.sha256(snapshot_manifest.read_bytes()).hexdigest(),
+        "raw_response_count": len(raw_manifest.get("responses", [])),
+        "image_cache_manifest": str(image_manifest.resolve()) if image_manifest.exists() else None,
+        "image_cache_manifest_sha256": hashlib.sha256(image_manifest.read_bytes()).hexdigest()
+        if image_manifest.exists() else None,
+        "epub_path": str(output.resolve()),
+        "batch_id": corpus.batch_id,
+        "profile": profile_path.stem,
+        "target_seconds": profile.target_reading_minutes * 60,
+        "maximum_seconds": result.maximum_seconds,
+        "used_seconds": result.used_seconds,
+        "used_time": f"{result.used_seconds // 60}m {result.used_seconds % 60}s",
+        "total_stories_considered": len(decisions),
+        "eligible_stories_considered": sum(row["status"] in eligible_statuses for row in decisions),
+        "profile_gate_passed_count": len(profile_passed),
+        "ranked_candidate_order": [
+            {"rank": row.get("rank"), "title": row["title"], "categories": row.get("categories", []),
+             "reading_seconds": row["reading_seconds"], "status": row["status"],
+             "matched_profile_interests": row["matched_profile_interests"],
+             "relevant_evidence_terms": row["relevant_evidence_terms"],
+             "relevance": row["profile_relevance"]["relevance"],
+             "specificity": row["specificity"],
+             "profile_gate_passed": row["profile_gate_passed"],
+             "reason": row.get("selection_reason"),
+             "ordering_reason": row["final_order_reason"]} for row in decisions
+        ],
+        "ranked_eligible_candidates": [
+            {"rank": row.get("rank"), "title": row["title"], "categories": row.get("categories", []),
+             "reading_seconds": row["reading_seconds"], "status": row["status"],
+             "matched_profile_interests": row["matched_profile_interests"],
+             "relevant_evidence_terms": row["relevant_evidence_terms"],
+             "specificity": row["specificity"], "reason": row.get("selection_reason"),
+             "ordering_reason": row["final_order_reason"]} for row in decisions
+            if row["profile_gate_passed"]
+        ],
+        "strongest_profile_rejections": [
+            {"rank": row["rank"], "title": row["title"], "categories": row["categories"],
+             "matched_profile_interests": row["matched_profile_interests"],
+             "relevant_evidence_terms": row["relevant_evidence_terms"],
+             "specificity": row["specificity"], "decision_status": row["status"],
+             "reason": row["profile_relevance"]["reason"]}
+            for row in sorted((row for row in decisions if not row["profile_gate_passed"]),
+                              key=lambda row: (-row["profile_relevance"]["score"], row["rank"]))[:10]
+        ],
+        "strong_candidates_not_selected": [
+            {"rank": row.get("rank"), "title": row["title"], "categories": row.get("categories", []),
+             "reading_seconds": row["reading_seconds"], "reason": row.get("selection_reason")}
+            for row in sorted((row for row in decisions if row["status"] != "selected"),
+                              key=lambda row: row.get("rank", 0))[:5]
+        ],
+        "selected_stories": story_reports,
+        "preserved_snapshot_content": {
+            "stories": len(preserved_stories),
+            "content_blocks": sum(len(story.content_blocks) for story in preserved_stories),
+            "source_items": sum(len(story.source_items) for story in preserved_stories),
+            "image_candidates": sum(len(story.image_candidates) for story in preserved_stories),
+        },
+    }
+    presentation_path = output.with_suffix(".presentation.json")
+    _write_json(presentation_path, report)
+    diagnostics_path = output.with_suffix(".diagnostics.json")
+    diagnostics = {
+        "batch_id": corpus.batch_id,
+        "snapshot_path": str(snapshot_path.resolve()),
+        "edition_id": result.edition.id,
+        "profile": profile_path.stem,
+        "target_seconds": profile.target_reading_minutes * 60,
+        "maximum_seconds": result.maximum_seconds,
+        "used_seconds": result.used_seconds,
+        "selected": [
+            {"title": item.story.title, "story_id": item.story.id, "section": item.section,
+             "seconds": item.estimated_reading_seconds}
+            for item in result.plan
+        ],
+        "ranked_candidate_order": report["ranked_candidate_order"],
+        "strong_candidates_not_selected": report["strong_candidates_not_selected"],
+        "images": [story["image"] for story in story_reports],
+        "decisions": list(result.decisions),
+    }
+    _write_json(diagnostics_path, diagnostics)
+    if write_history and history_output:
+        _write_json(history_output, result.history)
+    return {
+        "edition_titles": [item.title for item in result.edition.items],
+        "sections": list(dict.fromkeys(item.section or item.source_name for item in result.edition.items)),
+        "reading_seconds": result.used_seconds,
+        "target_seconds": profile.target_reading_minutes * 60,
+        "maximum_seconds": result.maximum_seconds,
+        "snapshot_path": str(snapshot_path.resolve()),
+        "epub_path": str(output.resolve()),
+        "diagnostics_path": str(diagnostics_path.resolve()),
+        "presentation_path": str(presentation_path.resolve()),
+        "history_path": str(history_output.resolve()) if write_history and history_output else None,
+    }
+
+
+def _default_snapshot_path(output: Path) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return output.parent / "kaagu-snapshots" / stamp
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build a finite Kagi-powered agu EPUB")
+    commands = parser.add_subparsers(dest="command", required=True)
+    build = commands.add_parser("build", help="fetch one current Kagi batch and build an EPUB")
+    build.add_argument("--profile", type=Path, required=True)
+    build.add_argument("--category", action="append", required=True,
+                       help="Kagi categoryId from the public category index; repeat as needed")
+    build.add_argument("--output", type=Path, required=True)
+    build.add_argument("--snapshot", type=Path)
+    build.add_argument("--history", type=Path)
+    build.add_argument("--language", default="en")
+
+    replay = commands.add_parser("replay", help="rebuild offline from a checksummed Kagi snapshot")
+    replay.add_argument("--snapshot", type=Path, required=True)
+    replay.add_argument("--profile", type=Path, required=True)
+    replay.add_argument("--output", type=Path, required=True)
+    replay.add_argument("--history-input", type=Path)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "build":
+            history_path = args.history or args.output.parent / f"{args.profile.stem}-kaagu-history.json"
+            history = _read_json(history_path, {"schema": 1, "stories": {}})
+            snapshot_path = args.snapshot or _default_snapshot_path(args.output)
+            capture_snapshot(tuple(args.category), snapshot_path, history=history, language=args.language)
+            result = _render(
+                snapshot_path, args.profile, args.output,
+                history_input=snapshot_path / "history-input.json",
+                history_output=history_path, write_history=True, capture_images=True,
+            )
+        else:
+            result = _render(
+                args.snapshot, args.profile, args.output,
+                history_input=args.history_input, history_output=None, write_history=False,
+            )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (OSError, ValueError, httpx.HTTPError) as error:
+        print(f"kaagu: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
