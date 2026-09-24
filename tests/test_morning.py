@@ -73,8 +73,10 @@ def test_luri_treatment_cost_is_a_hard_edition_maximum(monkeypatch) -> None:
         "d-Matrix Adopts NVIDIA NVLink Fusion for Rack-Scale XPU Deployment",
         "Inside Architect Labs’ Two-Week Chip Design",
     }
-    assert next_history["stories"]["d-matrix"]["update_fingerprint"]
-    assert "update_claims" in next_history["stories"]["d-matrix"]
+    assert len(next_history["stories"]) == 1
+    selected_story = next(iter(next_history["stories"].values()))
+    assert selected_story["update_fingerprint"]
+    assert "update_claims" in selected_story
 
 
 def test_saved_retrieval_variants_do_not_reopen_luri_stories(monkeypatch) -> None:
