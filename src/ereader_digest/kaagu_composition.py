@@ -80,6 +80,8 @@ _FIT_EVIDENCE_QUALITY = {
 }
 _SPECIFIC_FIT_MULTIPLIER = 2.0
 _BROAD_FIT_MULTIPLIER = 0.6
+_SPECIFIC_FIT_FACTORS = (1.0, 0.35, 0.15)
+_BROAD_FIT_FACTORS = (1.0, 0.2)
 _LOW_VALUE_FACT = re.compile(r"\b(?:matters to|could benefit|may benefit|is important|what to know|key takeaway)\b", re.I)
 _GENERIC_CONTEXT = {"business context", "business angle", "industry impact", "what happens next",
                     "future outlook", "did you know", "economic implications"}
@@ -623,10 +625,8 @@ def _fit_evidence_quality(match: dict[str, object]) -> tuple[float, str]:
     kinds = {block["kind"] for block in blocks}
     if kinds & {"title", "summary"}:
         breadth = "title_or_summary"
-    elif len(blocks) > 1:
-        breadth = "multiple_supporting_blocks"
     elif blocks:
-        breadth = "single_supporting_block"
+        breadth = "multiple_supporting_blocks" if len(blocks) > 1 else "single_supporting_block"
         quality *= 0.65 if kinds & {"technical_detail", "scientific_detail"} else 0.4
     else:
         breadth = "no_text_evidence"
@@ -723,7 +723,7 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
         multiplier = _SPECIFIC_FIT_MULTIPLIER if level == "specific" else _BROAD_FIT_MULTIPLIER
         contribution = float(match["weight"]) * evidence_quality * multiplier if gate_qualified else 0.0
         metadata_bonus = 0.15 if gate_qualified and match["source_metadata_match"] and evidence_quality else 0.0
-        contribution = round(contribution + metadata_bonus, 3)
+        raw_contribution = round(contribution + metadata_bonus, 3)
         strength = (
             "strong" if evidence_quality >= 1.5 else
             "meaningful" if evidence_quality >= 0.9 else
@@ -737,8 +737,32 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
             "evidence_strength": strength,
             "gate_qualified": gate_qualified,
             "metadata_bonus": metadata_bonus,
-            "fit_contribution": contribution,
+            "raw_fit_contribution": raw_contribution,
+            "fit_contribution": 0.0,
+            "fit_contribution_factor": 0.0,
+            "fit_contribution_capped": False,
+            "fit_contribution_reason": "not_gate_qualified" if not gate_qualified else "pending_normalization",
         })
+    for level, factors in (("specific", _SPECIFIC_FIT_FACTORS), ("broad", _BROAD_FIT_FACTORS)):
+        ranked = sorted(
+            (match for match in scored_matches
+             if match["level"] == level and match["gate_qualified"]),
+            key=lambda match: (-match["raw_fit_contribution"], match["interest"]),
+        )
+        for index, match in enumerate(ranked):
+            factor = factors[index] if index < len(factors) else 0.0
+            retained = round(match["raw_fit_contribution"] * factor, 3)
+            match["fit_contribution_factor"] = factor
+            match["fit_contribution"] = retained
+            match["fit_contribution_capped"] = retained < match["raw_fit_contribution"]
+            match["fit_contribution_reason"] = (
+                f"strongest_{level}_match" if factor == 1.0 else
+                f"additional_{level}_match_diminished" if factor else
+                f"additional_{level}_match_capped"
+            )
+    scored_matches.sort(key=lambda match: (
+        -match["fit_contribution"], -match["raw_fit_contribution"], match["interest"],
+    ))
     specific_score = round(sum(match["fit_contribution"] for match in scored_matches
                                if match["level"] == "specific"), 3)
     broad_score = round(sum(match["fit_contribution"] for match in scored_matches

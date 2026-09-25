@@ -279,6 +279,120 @@ def test_profile_fit_reranks_before_soft_target_and_is_deterministic():
     assert first.used_seconds <= first.maximum_seconds
 
 
+def _fit_profile():
+    return ReaderProfile(
+        target_reading_minutes=11, location="Prishtina", interests={},
+        specific_interests={
+            "robotics": 3, "prosthetics": 3, "biomechanics": 3,
+            "biomedical_engineering": 3, "mechatronics": 3,
+            "bioinformatics": 3, "engineering_education": 3,
+            "tactile_computing": 3,
+        },
+        broad_interests={"technology": 3, "science": 3, "health_medicine": 3},
+        languages=("en",), maximum_reading_minutes=12,
+    )
+
+
+def test_profile_fit_bounds_weak_interest_accumulation_in_large_roundups():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = _fit_profile()
+    strong = normalize_story(_raw_story(
+        title="Robotics lab builds a tendon-driven prototype",
+        summary="The robotics team built a gripper for research testing.",
+        technical_details=[
+            "The robotics mechanism maps biosignals to independent tendon actuators."
+        ],
+    ), "science", "Science", CREATED)
+    roundup = normalize_story(_raw_story(
+        title=("Research roundup on robotics, prosthetics, biomechanics, biomedical engineering, "
+               "mechatronics, bioinformatics, engineering education and tactile computing"),
+        summary="A daily roundup collects notes from many research areas.",
+        talking_points=["The collection summarizes routine project notes."],
+    ), "science", "Science", CREATED)
+
+    strong_fit = profile_relevance(strong, profile)
+    roundup_fit = profile_relevance(roundup, profile)
+
+    assert strong_fit["passed"] and roundup_fit["passed"]
+    assert roundup_fit["profile_fit_score"] < strong_fit["profile_fit_score"]
+    assert len(roundup_fit["matched_interests"]) >= 6
+    assert all(match["evidence_strength"] == "weak" for match in roundup_fit["matched_interests"])
+    assert any(match["fit_contribution_capped"] for match in roundup_fit["matched_interests"])
+    assert all("raw_fit_contribution" in match and "fit_contribution_factor" in match
+               for match in roundup_fit["matched_interests"])
+
+
+def test_multiple_strong_specific_matches_improve_bounded_fit():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = _fit_profile()
+    robotics = normalize_story(_raw_story(
+        title="Robotics researchers test a tendon-driven hand",
+        summary="The robotics team evaluates a tendon-driven hand mechanism.",
+        technical_details=["The robotics mechanism moves each finger with independent tendons."],
+    ), "science", "Science", CREATED)
+    robotics_prosthetics = normalize_story(_raw_story(
+        title="Robotics researchers test a prosthetic hand",
+        summary="The robotics team evaluates a prosthetic hand mechanism.",
+        technical_details=["The prosthetic hand mechanism moves each finger with independent tendons."],
+    ), "science", "Science", CREATED)
+
+    one_match = profile_relevance(robotics, profile)
+    two_matches = profile_relevance(robotics_prosthetics, profile)
+
+    assert two_matches["profile_fit_score"] > one_match["profile_fit_score"]
+    prosthetics = next(match for match in two_matches["matched_interests"]
+                       if match["interest"] == "prosthetics")
+    assert prosthetics["evidence_strength"] == "strong"
+    assert prosthetics["fit_contribution"] > 0
+
+
+def test_profile_fit_is_unchanged_by_repeated_blocks_or_irrelevant_sources():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    story = normalize_story(_raw_story(
+        title="Researchers publish an unusual mechanism note",
+        summary="A laboratory describes a prototype mechanism.",
+        technical_details=["The soft robotics prototype uses a bio-inspired robot mechanism."],
+    ), "science", "Science", CREATED)
+    technical = next(block for block in story.content_blocks if block.kind == "technical_detail")
+    repeated = replace(story, content_blocks=story.content_blocks + (technical,) * 200)
+    source = story.source_items[0]
+    with_more_sources = replace(
+        story,
+        source_items=story.source_items + tuple(
+            replace(source, key=f"unrelated-{index}", source_name="Unrelated journal",
+                    title=f"General report {index}", canonical_url=f"https://other.example/{index}")
+            for index in range(500)
+        ),
+    )
+
+    profile = replace(_fit_profile(), specific_interests={"biorobotics": 3})
+    baseline = profile_relevance(story, profile)
+
+    assert profile_relevance(repeated, profile)["profile_fit_score"] == baseline["profile_fit_score"]
+    assert profile_relevance(with_more_sources, profile)["profile_fit_score"] == baseline["profile_fit_score"]
+
+
+def test_bounded_fit_keeps_existing_profile_gate_semantics():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = _fit_profile()
+    relevant = normalize_story(_raw_story(
+        title="A prosthetic robotics prototype",
+        summary="Researchers developed a robotic prosthetic hand.",
+        technical_details=["Tendon actuators move the hand using biosignal control."],
+    ), "tech", "Technology", CREATED)
+    generic = normalize_story(_raw_story(
+        title="Routine consumer device refresh",
+        summary="The company updated a device for customers this month.",
+    ), "tech", "Technology", CREATED)
+
+    assert profile_relevance(relevant, profile)["passed"] is True
+    assert profile_relevance(generic, profile)["passed"] is False
+
+
 def test_composite_broad_profile_interest_uses_rich_story_evidence():
     from ereader_digest.kaagu_composition import profile_relevance
 
@@ -300,10 +414,10 @@ def test_composite_broad_profile_interest_uses_rich_story_evidence():
     assert "health" in result["evidence_terms"]
 
 
-def _mock_client(monkeypatch, story=None):
+def _mock_client(monkeypatch, story=None, *, stories=None, image_responder=None, image_requests=None):
     batch_id = "22222222-2222-4222-8222-222222222222"
     category_uuid = "33333333-3333-4333-8333-333333333333"
-    story = story or _raw_story()
+    story_rows = list(stories) if stories is not None else [story or _raw_story()]
     latest = {"batchId": batch_id, "createdAt": "2026-09-23T12:00:00Z", "categories": []}
     category_payload = {
         "batchId": batch_id, "createdAt": "2026-09-23T12:00:00Z",
@@ -311,9 +425,15 @@ def _mock_client(monkeypatch, story=None):
                         "categoryName": "Technology", "timestamp": 1790150756}],
     }
     story_payload = {"batchId": batch_id, "categoryId": "tech", "categoryName": "Technology",
-                     "timestamp": 1790150756, "stories": [story], "totalStories": 1}
+                     "timestamp": 1790150756, "stories": story_rows, "totalStories": len(story_rows)}
 
     def handler(request):
+        if request.url.host == "kagiproxy.com":
+            if image_requests is not None:
+                image_requests.append(str(request.url))
+            if image_responder is not None:
+                return image_responder(request)
+            return httpx.Response(404, request=request)
         if request.url.path.endswith("/api/batches/latest/categories"):
             value = latest
         elif request.url.path.endswith(f"/api/batches/{batch_id}/categories"):
@@ -618,6 +738,105 @@ def test_image_cache_falls_back_checksums_and_replays_offline(tmp_path, monkeypa
         assert "Fallback caption" in page and "Credit: Fallback credit" in page
         assert "https://secondary.example/story" in page
     assert any(name.startswith("EPUB/images/") for name in archive.namelist())
+
+
+def test_live_build_captures_only_selected_images_and_offline_replay_uses_cache(
+    tmp_path, monkeypatch, capsys,
+):
+    selected = _raw_story(
+        primary_image={"url": "https://kagiproxy.com/img/selected", "caption": "Selected image",
+                       "credit": "Selected credit"},
+    )
+    unselected = _raw_story(
+        title="Consumer headphones refresh",
+        summary="The company changed the available headphone colors for customers.",
+        urls=["https://headphones.example/a"],
+        primary_image={"url": "https://kagiproxy.com/img/unselected", "caption": "Unused image"},
+    )
+    unselected["id"] = "44444444-4444-4444-8444-444444444444"
+    image_requests = []
+    _mock_client(
+        monkeypatch, stories=[selected, unselected], image_requests=image_requests,
+        image_responder=lambda request: httpx.Response(
+            200, headers={"content-type": "image/jpeg"}, content=_jpeg_bytes(), request=request,
+        ),
+    )
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'target_reading_minutes=1\nlocation="Prishtina"\n'
+        '\n[interests]\nchip=3\n', encoding="utf-8",
+    )
+    snapshot = tmp_path / "snapshot"
+    output = tmp_path / "live.epub"
+
+    assert kaagu_main([
+        "build", "--snapshot", str(snapshot), "--profile", str(profile),
+        "--category", "tech", "--output", str(output),
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    report = json.loads(Path(payload["presentation_path"]).read_text())
+    cache = json.loads((snapshot / "image-cache" / "manifest.json").read_text())
+
+    assert payload["edition_titles"] == ["Chip update"]
+    assert image_requests == ["https://kagiproxy.com/img/selected"]
+    assert cache["entries"]["https://kagiproxy.com/img/selected"]["status"] == "embedded"
+    assert "https://kagiproxy.com/img/unselected" not in cache["entries"]
+    assert report["selected_stories"][0]["image"]["displayed"] is True
+    assert report["selected_stories"][0]["image"]["cache"]["sha256"]
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("offline replay must not create an HTTP client")
+
+    monkeypatch.setattr(kaagu.httpx, "Client", no_network)
+    replay = tmp_path / "offline.epub"
+    assert kaagu_main([
+        "replay", "--snapshot", str(snapshot), "--profile", str(profile), "--output", str(replay),
+    ]) == 0
+    replay_payload = json.loads(capsys.readouterr().out)
+    replay_report = json.loads(Path(replay_payload["presentation_path"]).read_text())
+    assert replay_report["selected_stories"][0]["image"]["displayed"] is True
+    with zipfile.ZipFile(replay) as archive:
+        assert any(name.startswith("EPUB/images/") for name in archive.namelist())
+
+
+def test_failed_selected_image_does_not_block_epub_publication(tmp_path, monkeypatch, capsys):
+    story = _raw_story(
+        primary_image={"url": "https://kagiproxy.com/img/unavailable", "caption": "Unavailable"},
+    )
+    image_requests = []
+    _mock_client(
+        monkeypatch, story, image_requests=image_requests,
+        image_responder=lambda request: httpx.Response(503, request=request),
+    )
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'target_reading_minutes=1\nlocation="Prishtina"\n'
+        '\n[interests]\nchip=3\n', encoding="utf-8",
+    )
+    snapshot = tmp_path / "snapshot"
+    output = tmp_path / "published.epub"
+
+    assert kaagu_main([
+        "build", "--snapshot", str(snapshot), "--profile", str(profile),
+        "--category", "tech", "--output", str(output),
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    report = json.loads(Path(payload["presentation_path"]).read_text())
+
+    assert output.is_file()
+    assert payload["edition_titles"] == ["Chip update"]
+    assert image_requests == ["https://kagiproxy.com/img/unavailable"]
+    image = report["selected_stories"][0]["image"]
+    assert image["displayed"] is False
+    assert image["cache"]["status"] == "failed"
+    assert image["cache"]["attempted"][0]["reason"]
+
+
+def test_story_without_upstream_image_candidate_stays_imageless(tmp_path):
+    story = normalize_story(_raw_story(), "tech", "Technology", CREATED)
+
+    assert story.image_candidates == ()
+    assert kaagu.image_cache_diagnostic(tmp_path, story)["status"] == "not_supplied"
 
 
 def test_untried_primary_image_is_captured_before_cached_secondary(tmp_path):

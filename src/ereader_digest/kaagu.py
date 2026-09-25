@@ -423,6 +423,7 @@ def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -
                     relative = Path("image-cache") / f"{digest}.{suffix}"
                     target = root / relative
                     if not target.exists():
+                        target.parent.mkdir(parents=True, exist_ok=True)
                         temporary = target.with_suffix(target.suffix + ".tmp")
                         temporary.write_bytes(image.data)
                         temporary.replace(target)
