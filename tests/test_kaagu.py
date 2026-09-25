@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import html
 from io import BytesIO
 import json
+import random
 from pathlib import Path
 import re
 import zipfile
@@ -669,6 +670,131 @@ def test_kagi_story_images_map_to_source_neutral_primary_then_secondary():
     assert article.provenance_type == "source_article"
     assert article.caption == "Source image"
     assert article.source_page_url == "https://third.example/story"
+
+
+def test_story_image_relevance_can_prefer_secondary_over_primary(tmp_path):
+    story = normalize_story(_raw_story(
+        title="Apple prototypes screenless fitness band to challenge Whoop",
+        summary=("Apple is testing a screenless fitness band that tracks activity without a display "
+                 "and could compete with Whoop."),
+        primary_image={
+            "url": "https://kagiproxy.com/img/watch",
+            "caption": "Apple Watch Series 12 with upgraded heart-rate monitoring",
+            "credit": "Apple",
+        },
+        secondary_image={
+            "url": "https://kagiproxy.com/img/band",
+            "caption": "A screenless Whoop-style fitness band worn on the wrist",
+            "credit": "Fitness tracker",
+        },
+    ), "tech", "Technology", CREATED)
+
+    assert [image.provenance_type for image in story.image_candidates] == [
+        "story_secondary", "story_primary",
+    ]
+    diagnostic = kaagu.image_cache_diagnostic(tmp_path, story)
+    assert diagnostic["preferred_candidate"]["url"] == "https://kagiproxy.com/img/band"
+    assert "screenless" in diagnostic["preferred_candidate"]["relevance_evidence"][
+        "caption_title_terms"
+    ]
+    assert diagnostic["candidate_evaluations"][1]["url"] == "https://kagiproxy.com/img/watch"
+
+
+def test_image_diagnostic_explains_credit_match_and_partial_cache_state(tmp_path):
+    story = normalize_story(_raw_story(
+        title="Quantum biosignal interface prototype",
+        primary_image={"url": "https://kagiproxy.com/img/primary", "caption": "Product photo",
+                       "credit": "Studio"},
+        secondary_image={"url": "https://kagiproxy.com/img/secondary", "caption": "Device close-up",
+                         "credit": "Quantum Lab"},
+    ), "tech", "Technology", CREATED)
+    kaagu._write_image_cache(tmp_path, {
+        "https://kagiproxy.com/img/primary": {"status": "failed", "reason": "unavailable"},
+        "https://kagiproxy.com/img/secondary": {"status": "embedded", "path": "image.jpg",
+                                                  "sha256": "a" * 64},
+    })
+
+    diagnostic = kaagu.image_cache_diagnostic(tmp_path, story)
+    assert "quantum" in diagnostic["selection_reason"]
+
+    kaagu._write_image_cache(tmp_path, {
+        "https://kagiproxy.com/img/primary": {"status": "failed", "reason": "unavailable"},
+    })
+    partial = kaagu.image_cache_diagnostic(tmp_path, story)
+    assert partial["status"] == "pending"
+    assert "remaining candidates are pending" in partial["selection_reason"]
+
+
+def _noisy_image_bytes(size, format, **save_options):
+    pixels = random.Random(42).randbytes(size * size * 3)
+    output = BytesIO()
+    with Image.frombytes("RGB", (size, size), pixels) as image:
+        image.save(output, format=format, **save_options)
+    return output.getvalue()
+
+
+def test_small_kagi_image_keeps_first_pass_encoding(monkeypatch):
+    candidate = ArticleImage("https://kagiproxy.com/img/small", "small", "")
+    data = _jpeg_bytes()
+    expected = kaagu.prepare_image(candidate, data, "image/jpeg")
+    real_prepare = kaagu.prepare_image
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs)
+        return real_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(kaagu, "prepare_image", counted)
+    actual, attempts = kaagu._prepare_kagi_image(candidate, data, "image/jpeg")
+
+    assert attempts == 1
+    assert calls == [{}]
+    assert actual.data == expected.data
+
+
+def test_large_selected_kagi_image_is_optimized_and_replayed_from_cache(tmp_path, monkeypatch):
+    image_url = "https://kagiproxy.com/img/large"
+    story_data = _raw_story(primary_image={"url": image_url, "caption": "Chip prototype"})
+    data = _noisy_image_bytes(950, "JPEG", quality=92)
+    assert len(data) < kaagu.MAX_DOWNLOAD_BYTES
+    real_client = httpx.Client
+    _mock_client(monkeypatch, story_data)
+    snapshot = tmp_path / "snapshot"
+    kaagu.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    story = kaagu.load_snapshot(snapshot).stories[0]
+
+    def image_handler(request):
+        return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=data,
+                              request=request)
+
+    monkeypatch.setattr(kaagu.httpx, "Client", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(image_handler), **kwargs,
+    ))
+    diagnostic = kaagu.capture_selected_images(snapshot, (story,))[0]
+    assert diagnostic["status"] == "embedded"
+
+    manifest = json.loads((snapshot / "image-cache" / "manifest.json").read_text())
+    entry = manifest["entries"][image_url]
+    cached = (snapshot / entry["path"]).read_bytes()
+    assert 1 < entry["optimization_attempts"] <= 5
+    assert len(cached) <= kaagu.MAX_PACKAGED_BYTES
+    assert kaagu._sha256(cached) == entry["sha256"]
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("offline snapshot replay must not create an HTTP client")
+
+    monkeypatch.setattr(kaagu.httpx, "Client", no_network)
+    replayed = kaagu.load_snapshot(snapshot)
+    replayed_image = next(image for image in replayed.stories[0].image_candidates if image.data)
+    assert replayed_image.data == cached
+
+
+def test_unshrinkable_kagi_image_fails_after_bounded_optimization():
+    candidate = ArticleImage("https://kagiproxy.com/img/png", "png", "")
+    data = _noisy_image_bytes(700, "PNG", compress_level=0)
+    assert len(data) < kaagu.MAX_DOWNLOAD_BYTES
+    with pytest.raises(ValueError, match="resized image exceeded the package size cap"):
+        kaagu._prepare_kagi_image(candidate, data, "image/png")
 
 
 def _jpeg_bytes():

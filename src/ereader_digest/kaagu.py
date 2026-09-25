@@ -5,16 +5,17 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import httpx
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .http_client import safe_error
-from .images import MAX_DOWNLOAD_BYTES, MAX_PACKAGED_BYTES, prepare_image
+from .images import MAX_DIMENSION, MAX_DOWNLOAD_BYTES, MAX_PACKAGED_BYTES, prepare_image
 from .models import (
     ArticleImage,
     Item,
@@ -283,6 +284,64 @@ def _safe_image_url(value: object) -> str | None:
     return url
 
 
+_IMAGE_STOPWORDS = frozenset(
+    "a an and are as at be been by can did do for from has have how in into is it its "
+    "of on or our said that the their this to was were what when where which who with "
+    "will would new says said report reports update story image photo credit".split()
+)
+
+
+def _image_terms(value: str) -> set[str]:
+    return {term for term in re.findall(r"[a-z0-9]+", value.casefold())
+            if len(term) > 2 and term not in _IMAGE_STOPWORDS}
+
+
+def _image_relevance(title: str, summary: str, candidate: ArticleImage) -> dict:
+    # ponytail: lexical overlap has no synonym model; change only if reader reviews show repeated misses.
+    title_terms = _image_terms(title)
+    summary_terms = _image_terms(summary)
+    caption_terms = _image_terms(candidate.caption + " " + candidate.alt)
+    link_terms = _image_terms(candidate.source_page_url or "")
+    credit_terms = _image_terms(candidate.credit)
+    matches = {
+        "caption_title_terms": sorted(title_terms & caption_terms),
+        "caption_summary_terms": sorted(summary_terms & caption_terms),
+        "link_title_terms": sorted(title_terms & link_terms),
+        "link_summary_terms": sorted(summary_terms & link_terms),
+        "credit_title_terms": sorted(title_terms & credit_terms),
+        "credit_summary_terms": sorted(summary_terms & credit_terms),
+    }
+    def weight(terms: list[str]) -> int:
+        return sum(min(len(term), 12) for term in terms)
+
+    score = (
+        4 * weight(matches["caption_title_terms"])
+        + 2 * weight(matches["caption_summary_terms"])
+        + weight(matches["link_title_terms"])
+        + weight(matches["link_summary_terms"])
+        + weight(matches["credit_title_terms"] + matches["credit_summary_terms"]) // 2
+    )
+    return {"score": score, "evidence": matches}
+
+
+def _rank_image_candidates(
+    title: str, summary: str, candidates: Iterable[ArticleImage],
+) -> tuple[ArticleImage, ...]:
+    # Kagi story images compete on caption evidence; source-article images stay fallbacks.
+    values = tuple(candidates)
+    ranked = sorted(enumerate(values), key=lambda row: (
+        row[1].provenance_type == "source_article",
+        -_image_relevance(title, summary, row[1])["score"],
+        0 if row[1].provenance_type == "story_primary" else 1,
+        row[0],
+    ))
+    story_images = [image for _, image in ranked if image.provenance_type != "source_article"]
+    article_image = next(
+        (image for _, image in ranked if image.provenance_type == "source_article"), None,
+    )
+    return tuple(story_images + ([article_image] if article_image else []))
+
+
 def _image_candidates(raw: dict) -> tuple[ArticleImage, ...]:
     candidates = []
     seen = set()
@@ -377,6 +436,106 @@ def _load_cached_images(root: Path, stories: tuple[Story, ...]) -> tuple[Story, 
     return tuple(hydrated)
 
 
+def _prepare_kagi_image(
+    candidate: ArticleImage, data: bytes, content_type: str,
+) -> tuple[ArticleImage, int]:
+    try:
+        return prepare_image(candidate, data, content_type), 1
+    except ValueError as error:
+        if str(error) != "resized image exceeded the package size cap":
+            raise
+        last_error = error
+
+    with Image.open(BytesIO(data), formats=("JPEG", "PNG")) as source:
+        source.load()
+        original = ImageOps.exif_transpose(source).copy()
+    dimension = min(MAX_DIMENSION, max(original.size))
+    image_type = content_type.split(";", 1)[0].strip().lower()
+    expected = {"image/jpeg": "JPEG", "image/png": "PNG"}[image_type]
+    retries = (
+        ((1.0, 74), (0.9, 80), (0.9, 74), (0.8, 74), (0.7, 72))
+        if image_type == "image/jpeg"
+        else ((0.9, 80), (0.8, 80), (0.7, 80), (0.6, 80))
+    )
+    attempts = 1
+    for scale, quality in retries:
+        attempts += 1
+        image = original.copy()
+        image.thumbnail((max(1, round(dimension * scale)),) * 2, Image.Resampling.LANCZOS)
+        alpha = "A" in image.getbands() or "transparency" in image.info
+        image = image.convert("RGBA" if expected == "PNG" and alpha else "RGB")
+        image.info.clear()
+        output = BytesIO()
+        image.save(output, format=expected, **(
+            {"quality": quality} if expected == "JPEG" else {"compress_level": 6}
+        ))
+        data = output.getvalue()
+        if len(data) <= MAX_PACKAGED_BYTES:
+            return replace(
+                candidate, data=data,
+                media_type="image/jpeg" if expected == "JPEG" else "image/png",
+                width=image.width, height=image.height,
+            ), attempts
+    raise last_error
+
+
+def _image_candidate_report(story: Story, candidate: ArticleImage, entries: dict[str, dict]) -> dict:
+    relevance = _image_relevance(
+        story.title,
+        " ".join(block.text for block in story.content_blocks if block.kind == "summary"),
+        candidate,
+    )
+    cached = entries.get(candidate.source_url, {})
+    return {
+        "url": candidate.source_url,
+        "provenance_type": candidate.provenance_type,
+        "caption": candidate.caption,
+        "credit": candidate.credit,
+        "source_page_url": candidate.source_page_url,
+        "relevance_score": relevance["score"],
+        "relevance_evidence": relevance["evidence"],
+        "cache_status": cached.get("status", "pending"),
+        "cache_reason": cached.get("reason"),
+        "sha256": cached.get("sha256"),
+        "cache_path": cached.get("path"),
+        "optimization_attempts": cached.get("optimization_attempts"),
+    }
+
+
+def _image_selection_reason(candidate: ArticleImage, report: dict, preferred: dict) -> str:
+    evidence = report["relevance_evidence"]
+    terms = list(dict.fromkeys(
+        evidence["caption_title_terms"] + evidence["caption_summary_terms"]
+        + evidence["link_title_terms"] + evidence["link_summary_terms"]
+        + evidence["credit_title_terms"] + evidence["credit_summary_terms"]
+    ))
+    if terms:
+        fields = []
+        if evidence["caption_title_terms"] or evidence["caption_summary_terms"]:
+            fields.append("caption")
+        if evidence["link_title_terms"] or evidence["link_summary_terms"]:
+            fields.append("source link")
+        if evidence["credit_title_terms"] or evidence["credit_summary_terms"]:
+            fields.append("credit")
+        if candidate.provenance_type == "source_article":
+            prefix = ("no Kagi story-level image was supplied; using source-article fallback"
+                      if preferred["provenance_type"] == "source_article" else
+                      "preferred Kagi story-level image was unavailable; using source-article fallback")
+            return prefix + " via " + ", ".join(fields) + ": " + ", ".join(terms)
+        if candidate.source_url != preferred["url"]:
+            return ("preferred image was unavailable; fallback matches story metadata via "
+                    + ", ".join(fields) + ": " + ", ".join(terms))
+        return ("best-matching Kagi story-level image via " + ", ".join(fields) + ": "
+                + ", ".join(terms))
+    if candidate.source_url != preferred["url"]:
+        return "preferred image was unavailable; using the next cached candidate"
+    if candidate.provenance_type == "story_primary":
+        return "no story-specific metadata match; primary image wins the stable tie"
+    if candidate.provenance_type == "story_secondary":
+        return "no story-specific metadata match; secondary image is the available story image"
+    return "no usable Kagi story-level image; using the strongest source-article fallback"
+
+
 def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -> tuple[dict, ...]:
     """Download only selected Kagi-supplied images; persist successes and failures for replay."""
     root = Path(snapshot)
@@ -417,7 +576,9 @@ def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -
                             body.extend(chunk)
                             if len(body) > MAX_DOWNLOAD_BYTES:
                                 raise ValueError("image response exceeded size limit")
-                        image = prepare_image(candidate, bytes(body), response.headers.get("content-type", ""))
+                        image, optimization_attempts = _prepare_kagi_image(
+                            candidate, bytes(body), response.headers.get("content-type", ""),
+                        )
                     digest = _sha256(image.data)
                     suffix = "jpg" if image.media_type == "image/jpeg" else "png"
                     relative = Path("image-cache") / f"{digest}.{suffix}"
@@ -430,6 +591,7 @@ def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -
                     entries[url] = {
                         "status": "embedded", "path": relative.as_posix(), "sha256": digest,
                         "media_type": image.media_type, "width": image.width, "height": image.height,
+                        "optimization_attempts": optimization_attempts,
                     }
                     _write_image_cache(root, entries)
                     chosen_url = url
@@ -451,9 +613,13 @@ def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -
 
 def image_cache_diagnostic(snapshot: Path, story: Story) -> dict:
     entries = _read_image_cache(Path(snapshot))
+    evaluations = [_image_candidate_report(story, candidate, entries)
+                   for candidate in story.image_candidates]
+    preferred = evaluations[0] if evaluations else None
     for candidate in story.image_candidates:
         entry = entries.get(candidate.source_url)
         if entry and entry.get("status") == "embedded":
+            evaluation = next(row for row in evaluations if row["url"] == candidate.source_url)
             failed_before = []
             for previous in story.image_candidates:
                 if previous.source_url == candidate.source_url:
@@ -468,6 +634,11 @@ def image_cache_diagnostic(snapshot: Path, story: Story) -> dict:
                 "source_page_url": candidate.source_page_url,
                 "caption": candidate.caption, "credit": candidate.credit,
                 "sha256": entry.get("sha256"), "cache_path": entry.get("path"),
+                "optimization_attempts": entry.get("optimization_attempts", 1),
+                "candidate_evaluations": evaluations,
+                "preferred_candidate": preferred,
+                "selected_candidate": evaluation,
+                "selection_reason": _image_selection_reason(candidate, evaluation, preferred),
                 "prior_failures": failed_before,
             }
     failures = [
@@ -475,9 +646,21 @@ def image_cache_diagnostic(snapshot: Path, story: Story) -> dict:
         for candidate in story.image_candidates
         if candidate.source_url in entries and entries[candidate.source_url].get("status") == "failed"
     ]
+    pending = [row for row in evaluations if row["cache_status"] == "pending"]
     return {
-        "status": "failed" if failures else ("pending" if story.image_candidates else "not_supplied"),
+        "status": ("not_supplied" if not story.image_candidates else
+                   "pending" if pending else "failed"),
         "attempted": failures,
+        "candidate_evaluations": evaluations,
+        "preferred_candidate": preferred,
+        "selected_candidate": None,
+        "selection_reason": (
+            "no Kagi image candidate was supplied" if not story.image_candidates else
+            f"{len(failures)} candidate(s) failed; remaining candidates are pending capture"
+            if pending and failures else
+            "preferred candidate is pending capture" if pending else
+            "all supplied image candidates failed; story remains publishable"
+        ),
     }
 
 
@@ -724,7 +907,10 @@ def normalize_story(
         scope="global", public_importance=1, confidence=2,
         options=(PresentationOption("standard", 1),),
         content_blocks=tuple(blocks), provenance=(provenance,),
-        image_candidates=_image_candidates(raw),
+        image_candidates=_rank_image_candidates(
+            title.strip(), " ".join(block.text for block in blocks if block.kind == "summary"),
+            _image_candidates(raw),
+        ),
     )
     from .kaagu_composition import rendered_story_cost
     seconds, _ = rendered_story_cost(story)
@@ -787,16 +973,10 @@ def merge_category_duplicates(stories: tuple[Story, ...]) -> tuple[Story, ...]:
         for story in group:
             for image in story.image_candidates:
                 image_candidates.setdefault(image.source_url, image)
-        ordered_images = sorted(
-            image_candidates.items(),
-            key=lambda row: {"story_primary": 0, "story_secondary": 1,
-                             "source_article": 2}.get(row[1].provenance_type, 3),
+        summary = " ".join(block.text for block in blocks if block.kind == "summary")
+        image_candidates = _rank_image_candidates(
+            representative.title, summary, image_candidates.values(),
         )
-        # ponytail: one source-article fallback bounds image requests; raw Kagi records retain every candidate.
-        story_images = [image for _, image in ordered_images if image.provenance_type != "source_article"]
-        article_image = next((image for _, image in ordered_images
-                              if image.provenance_type == "source_article"), None)
-        image_candidates = tuple(story_images + ([article_image] if article_image else []))
         merged_urls = sorted({item.canonical_url for item in source_items.values()
                               if item.canonical_url})
         merged = replace(
