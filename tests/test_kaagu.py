@@ -553,6 +553,11 @@ def test_nearby_local_utility_is_weaker_than_city_and_exclusions_still_apply():
         title="Balkans research workshop opens applications",
         summary="Students can apply to attend the workshop in the Balkans.",
     ), "science", "Science", CREATED)
+    remote_in_local_category = normalize_story(_raw_story(
+        title="Foreign leader announces a workshop",
+        summary="The event will take place in New York.",
+        location="New York, United States",
+    ), "kosovo", "Kosovo", CREATED)
     city = normalize_story(_raw_story(
         title="Prishtina research workshop opens applications",
         summary="Students can apply to attend the workshop in Prishtina.",
@@ -564,6 +569,7 @@ def test_nearby_local_utility_is_weaker_than_city_and_exclusions_still_apply():
     ), "kosovo", "Kosovo", CREATED)
 
     assert profile_relevance(nearby, profile)["local_relevance"]["scope"] == "nearby"
+    assert profile_relevance(remote_in_local_category, profile)["local_relevance"]["scope"] == "non_local"
     assert profile_relevance(nearby, profile)["local_fit_score"] < profile_relevance(
         city, profile)["local_fit_score"]
     result = compose_corpus(_corpus((excluded, city)), profile, "test", now=NOW)

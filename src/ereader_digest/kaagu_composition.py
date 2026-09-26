@@ -685,8 +685,9 @@ def _local_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
                                         if block.kind == "summary")
     places = [("story_location", value) for value in story.locations]
     places.append(("title_summary", lead))
+    # Category provenance is a fallback when the record has no place metadata.
     groups = [("category_provenance", value.group_label) for value in story.provenance
-              if value.group_label]
+              if value.group_label and not story.locations]
     country = profile.country_region or (profile.location if not profile.city else "")
     city_hits = [(kind, value) for kind, value in places
                  if profile.city and _place_match(value, profile.city, city=True)]
