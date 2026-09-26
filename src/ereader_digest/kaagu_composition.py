@@ -8,6 +8,7 @@ import html
 import json
 import math
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
 from .continuity import (
@@ -82,6 +83,40 @@ _SPECIFIC_FIT_MULTIPLIER = 2.0
 _BROAD_FIT_MULTIPLIER = 0.6
 _SPECIFIC_FIT_FACTORS = (1.0, 0.35, 0.15)
 _BROAD_FIT_FACTORS = (1.0, 0.2)
+# Profile category labels describe useful local subjects; they are not Kagi categories.
+_LOCAL_USEFUL_TERMS = {
+    "education": ("school", "teaching", "classroom", "education"),
+    "university": ("university", "campus", "faculty"),
+    "science_research": ("research", "scientist", "laboratory", "study"),
+    "technology_engineering": ("engineering", "technology", "prototype", "software"),
+    "startups": ("startup", "start-up", "founder"),
+    "maker_spaces": ("makerspace", "maker space", "maker workshop"),
+    "student_opportunities": ("student opportunity", "internship", "fellowship"),
+    "scholarships_grants": ("scholarship", "student grant", "research grant", "grant program", "funding call"),
+    "conferences_workshops": ("conference", "workshop", "seminar"),
+    "public_events": ("public event", "exhibition", "festival", "concert", "lecture"),
+    "design_art_culture": ("design", "museum", "gallery", "art exhibition", "culture"),
+    "civic_infrastructure": ("road", "transit", "bridge", "water supply", "power grid"),
+    "public_services": ("public service", "hospital", "clinic", "bus service", "water service"),
+    "local_economy": ("local business", "jobs", "employment", "factory", "investment"),
+}
+_LOCAL_ACTION = re.compile(
+    r"\b(?:open(?:s|ed|ing)?|launch(?:es|ed)?|publish(?:es|ed)?|discover(?:s|ed)?|"
+    r"develop(?:s|ed)?|expand(?:s|ed)?|fund(?:s|ed|ing)?|award(?:s|ed)?|"
+    r"offer(?:s|ed)?|host(?:s|ed)?|announc(?:es|ed)|clos(?:es|ed|ure)|"
+    r"chang(?:e|es|ed)|cancel(?:s|led)|postpon(?:e|es|ed)|"
+    r"disrupt(?:s|ed|ion)|outage|apply|application|register|deadline|attend|"
+    r"participat(?:e|ion)|available|new access)\b", re.I,
+)
+_LOCAL_UTILITY = re.compile(
+    r"\b(?:apply|application|register|deadline|attend|participat(?:e|ion)|"
+    r"scholarship|grant|workshop|conference|exhibition|festival|jobs|"
+    r"outage|closure|service disruption|new access)\b", re.I,
+)
+_LOCAL_EXCEPTION = re.compile(
+    r"\b(?:evacuation|emergency|earthquake|flood warning|critical outage|"
+    r"scholarship deadline|application deadline)\b", re.I,
+)
 _LOW_VALUE_FACT = re.compile(r"\b(?:matters to|could benefit|may benefit|is important|what to know|key takeaway)\b", re.I)
 _GENERIC_CONTEXT = {"business context", "business angle", "industry impact", "what happens next",
                     "future outlook", "did you know", "economic implications"}
@@ -633,8 +668,88 @@ def _fit_evidence_quality(match: dict[str, object]) -> tuple[float, str]:
     return round(quality, 3), breadth
 
 
+def _place_match(text: str, place: str, *, city: bool = False) -> bool:
+    def folded(value: str) -> str:
+        return "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
+                       if not unicodedata.combining(c))
+
+    name = folded(place)
+    variants = {name, name.replace("sh", "s")} if city else {name}
+    return any(bool(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", folded(text)))
+               for value in variants if value)
+
+
+def _local_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
+    local = profile.local_information
+    lead = story.title + " " + " ".join(block.text for block in story.content_blocks
+                                        if block.kind == "summary")
+    places = [("story_location", value) for value in story.locations]
+    places.append(("title_summary", lead))
+    groups = [("category_provenance", value.group_label) for value in story.provenance
+              if value.group_label]
+    country = profile.country_region or (profile.location if not profile.city else "")
+    city_hits = [(kind, value) for kind, value in places
+                 if profile.city and _place_match(value, profile.city, city=True)]
+    country_hits = [(kind, value) for kind, value in places + groups
+                    if country and _place_match(value, country)]
+    nearby_hits = [(kind, value) for kind, value in places + groups
+                   if any(region.casefold() != country.casefold() and _place_match(value, region)
+                          for region in profile.nearby_regions)]
+    scope, hits = (
+        ("city", city_hits) if city_hits else ("country", country_hits) if country_hits else
+        ("nearby", nearby_hits) if nearby_hits else ("non_local", [])
+    )
+    texts = [("title", story.title)]
+    texts.extend((block.kind, block.text) for block in story.content_blocks
+                 if block.kind != "sources")
+    lead_texts = [(kind, value) for kind, value in texts if kind in {"title", "summary"}]
+    usefulness = []
+    for category in local.useful_categories:
+        vocabulary = _LOCAL_USEFUL_TERMS.get(category, (category.replace("_", " "),))
+        match = next(((kind, value, term) for kind, value in lead_texts for term in vocabulary
+                      if has_term(value, (term,))), None)
+        if match:
+            kind, value, term = match
+            usefulness.append({"category": category, "kind": kind, "term": term,
+                               "text": value[:220]})
+    material = " ".join(value for _, value in texts)
+    action = _LOCAL_ACTION.search(material)
+    utility = _LOCAL_UTILITY.search(material)
+    exception = _LOCAL_EXCEPTION.search(material)
+    qualifies = (local.appetite > 0 and local.policy != "none" and scope != "non_local"
+                 and (local.policy != "exception_only" or bool(exception))
+                 and (local.policy != "utility_only" or bool(utility))
+                 and bool(exception or (usefulness and action)))
+    if qualifies:
+        reason = ("exceptional local development allowed by policy" if exception and not usefulness
+                  else "local development has configured usefulness and a concrete action or consequence")
+    elif local.appetite == 0 or local.policy == "none":
+        reason = "local information disabled by ReaderProfile"
+    elif scope == "non_local":
+        reason = "no configured local or nearby place evidence"
+    elif local.policy == "exception_only" and not exception:
+        reason = "local policy requires an exceptional development"
+    elif local.policy == "utility_only" and not utility:
+        reason = "local policy requires actionable reader utility"
+    else:
+        reason = "locality without a configured useful subject and concrete development"
+    contribution = round(local.appetite * {"city": 1.0, "country": 0.8,
+                                            "nearby": 0.5, "non_local": 0.0}[scope]
+                         * (1.0 if utility or exception else 0.8), 3) if qualifies else 0.0
+    return {
+        "scope": scope,
+        "scope_evidence": [{"kind": kind, "text": value[:220]} for kind, value in hits[:3]],
+        "appetite": local.appetite, "policy": local.policy,
+        "usefulness_evidence": usefulness,
+        "action_evidence": action.group(0) if action else None,
+        "utility_evidence": utility.group(0) if utility else None,
+        "exception_evidence": exception.group(0) if exception else None,
+        "qualifies": qualifies, "contribution": contribution, "reason": reason,
+    }
+
+
 def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
-    """Project agu ReaderProfile interests onto supplied Kagi story evidence."""
+    """Project topical and local ReaderProfile preferences onto a rich Story."""
     configured = []
     configured.extend((topic, weight, "specific")
                       for topic, weight in profile.specific_interests.items() if weight)
@@ -688,7 +803,9 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
         if supported:
             supported_broad.append(match)
 
-    passed = bool(admitted_specific or ai_substantive or supported_broad)
+    topical_passed = bool(admitted_specific or ai_substantive or supported_broad)
+    local_relevance = _local_relevance(story, profile)
+    passed = topical_passed or local_relevance["qualifies"]
     if admitted_specific:
         specificity = "specific"
         reason = "matches configured specific interest(s): " + ", ".join(
@@ -702,6 +819,9 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
         reason = "broad interest is supported by substantive supplied content: " + ", ".join(
             match["interest"] for match in supported_broad
         )
+    elif local_relevance["qualifies"]:
+        specificity = "local"
+        reason = local_relevance["reason"]
     elif matches:
         specificity = "insufficient"
         reason = "text mentions only broad or unsupported interests; no meaningful specific material"
@@ -767,7 +887,7 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
                                if match["level"] == "specific"), 3)
     broad_score = round(sum(match["fit_contribution"] for match in scored_matches
                             if match["level"] == "broad"), 3)
-    score = round(specific_score + broad_score, 3)
+    score = round(specific_score + broad_score + local_relevance["contribution"], 3)
     return {
         "matched_interests": scored_matches,
         "evidence_terms": list(dict.fromkeys(
@@ -775,11 +895,14 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
         )),
         "relevance": "relevant" if passed else "insufficient",
         "specificity": specificity,
+        "topical_passed": topical_passed,
         "passed": passed,
         "score": score,
         "profile_fit_score": score,
         "specific_interest_score": specific_score,
         "broad_interest_score": broad_score,
+        "local_fit_score": local_relevance["contribution"],
+        "local_relevance": local_relevance,
         "reason": reason,
     }
 
@@ -860,6 +983,9 @@ def compose_corpus(
             "profile_fit_score": fit_score,
             "specific_interest_score": assessment["specific_interest_score"],
             "broad_interest_score": assessment["broad_interest_score"],
+            "local_fit_score": assessment["local_fit_score"],
+            "local_relevance": assessment["local_relevance"],
+            "topical_gate_passed": assessment["topical_passed"],
             "kagi_rank_prior": kagi_prior,
             "personalized_order_score": round(fit_score + kagi_prior, 3),
             "matched_profile_interests": [match["interest"]
@@ -873,7 +999,8 @@ def compose_corpus(
             "profile_gate_passed": assessment["passed"],
             "final_order_reason": (
                 f"profile fit {fit_score:.3f} (specific {assessment['specific_interest_score']:.3f} + "
-                f"broad {assessment['broad_interest_score']:.3f}) plus Kagi-rank prior "
+                f"broad {assessment['broad_interest_score']:.3f} + "
+                f"local {assessment['local_fit_score']:.3f}) plus Kagi-rank prior "
                 f"{kagi_prior:.3f} = {fit_score + kagi_prior:.3f}"
             ),
         }

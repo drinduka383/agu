@@ -442,6 +442,137 @@ def test_composite_broad_profile_interest_uses_rich_story_evidence():
     assert "health" in result["evidence_terms"]
 
 
+def test_local_profile_admits_useful_story_without_topical_match():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = replace(
+        _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
+        interests={}, specific_interests={}, broad_interests={},
+        nearby_regions=("Balkans",),
+        local_information=LocalInformationPreferences(
+            appetite=3, policy="ordinary", useful_categories=("conferences_workshops",),
+        ),
+    )
+    story = normalize_story(_raw_story(
+        title="University opens a workshop in Pristina",
+        summary="Students can apply for the hands-on workshop by October 2.",
+        location="Pristina, Kosovo",
+    ), "kosovo", "Kosovo", CREATED)
+
+    result = profile_relevance(story, profile)
+    assert result["topical_passed"] is False
+    assert result["passed"] is True
+    assert result["local_relevance"]["scope"] == "city"
+    assert result["local_relevance"]["qualifies"] is True
+    assert result["local_fit_score"] > 0
+    assert result["local_relevance"]["usefulness_evidence"]
+
+
+def test_locality_alone_does_not_admit_routine_news_or_override_policy():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = replace(
+        _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
+        interests={}, specific_interests={}, broad_interests={},
+        local_information=LocalInformationPreferences(
+            appetite=3, policy="ordinary", useful_categories=("public_events",),
+        ),
+    )
+    football = normalize_story(_raw_story(
+        title="Kosovo wins a football match",
+        summary="The team won its match in Pristina on Thursday.",
+    ), "kosovo", "Kosovo", CREATED)
+    workshop = normalize_story(_raw_story(
+        title="Prishtina museum opens a public exhibition",
+        summary="The exhibition opens Saturday and visitors can attend without charge.",
+    ), "kosovo", "Kosovo", CREATED)
+    protest = normalize_story(_raw_story(
+        title="Protesters demand a legal change in Pristina",
+        summary="Thousands gathered to protest a court ruling.",
+        perspectives=[{"text": "Students from the university faculty announced a march."}],
+    ), "kosovo", "Kosovo", CREATED)
+
+    assert profile_relevance(football, profile)["passed"] is False
+    assert profile_relevance(protest, replace(
+        profile, local_information=replace(profile.local_information,
+                                           useful_categories=("university",)),
+    ))["passed"] is False
+    assert profile_relevance(workshop, profile)["passed"] is True
+    assert profile_relevance(workshop, replace(
+        profile, local_information=replace(profile.local_information, policy="none"),
+    ))["passed"] is False
+    assert profile_relevance(workshop, replace(
+        profile, local_information=replace(profile.local_information, appetite=0),
+    ))["passed"] is False
+
+
+def test_local_policy_and_scope_do_not_change_nonlocal_topical_fit():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = replace(
+        _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
+        local_information=LocalInformationPreferences(
+            appetite=3, policy="utility_only", useful_categories=("scholarships_grants",),
+        ),
+    )
+    local = normalize_story(_raw_story(
+        title="Kosovo university announces a scholarship",
+        summary="Students can apply for the grant until October 8.",
+    ), "kosovo", "Kosovo", CREATED)
+    remote = normalize_story(_raw_story(
+        title="Researchers develop a chip architecture in Tokyo",
+        summary="The chip design adds a new processor mechanism.",
+        technical_details=["The chip uses a new core layout for inference."],
+    ), "tech", "Technology", CREATED)
+
+    assert profile_relevance(local, profile)["passed"] is True
+    assert profile_relevance(local, replace(
+        profile, local_information=replace(profile.local_information, policy="exception_only"),
+    ))["passed"] is False
+    active = profile_relevance(remote, profile)
+    inactive = profile_relevance(remote, replace(
+        profile, local_information=replace(profile.local_information, policy="none"),
+    ))
+    assert active["local_fit_score"] == 0
+    assert active["profile_fit_score"] == inactive["profile_fit_score"]
+    assert active["matched_interests"] == inactive["matched_interests"]
+
+
+def test_nearby_local_utility_is_weaker_than_city_and_exclusions_still_apply():
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = replace(
+        _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
+        nearby_regions=("Balkans",), exclusions=("crime",),
+        interests={}, specific_interests={}, broad_interests={},
+        local_information=LocalInformationPreferences(
+            appetite=3, policy="ordinary", useful_categories=("conferences_workshops",),
+        ),
+    )
+    nearby = normalize_story(_raw_story(
+        title="Balkans research workshop opens applications",
+        summary="Students can apply to attend the workshop in the Balkans.",
+    ), "science", "Science", CREATED)
+    city = normalize_story(_raw_story(
+        title="Prishtina research workshop opens applications",
+        summary="Students can apply to attend the workshop in Prishtina.",
+    ), "kosovo", "Kosovo", CREATED)
+    excluded = normalize_story(_raw_story(
+        title="Prishtina crime workshop opens applications",
+        summary="Students can apply to attend the workshop in Prishtina.",
+        urls=["https://other.example/a", "https://other.example/b"],
+    ), "kosovo", "Kosovo", CREATED)
+
+    assert profile_relevance(nearby, profile)["local_relevance"]["scope"] == "nearby"
+    assert profile_relevance(nearby, profile)["local_fit_score"] < profile_relevance(
+        city, profile)["local_fit_score"]
+    result = compose_corpus(_corpus((excluded, city)), profile, "test", now=NOW)
+    by_title = {row["title"]: row for row in result.decisions}
+    assert by_title[excluded.title]["status"] == "filtered"
+    assert by_title[excluded.title]["filter"] == "crime"
+    assert by_title[city.title]["profile_gate_passed"] is True
+
+
 def _mock_client(monkeypatch, story=None, *, stories=None, image_responder=None, image_requests=None):
     batch_id = "22222222-2222-4222-8222-222222222222"
     category_uuid = "33333333-3333-4333-8333-333333333333"
