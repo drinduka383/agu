@@ -38,6 +38,7 @@ secrets.*
 !/config/phase-2b-events.toml
 !/config/phase-2b-control-2026-09-09-annotations.toml
 !/config/phase-2b-control-2026-09-09-events.toml
+!/config/kaagu-supplemental.toml
 # Local database files, including SQLite journal/WAL/SHM companions.
 *.db
 *.db-*

@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from dataclasses import replace
+import json
+from pathlib import Path
+import zipfile
+
+import httpx
+import pytest
+
+from ereader_digest.kaagu import adapter as kagi
+from ereader_digest.kaagu import supplemental
+from ereader_digest.kaagu.composition import compose_corpus
+from ereader_digest.kaagu.cli import main as kaagu_main
+from ereader_digest.models import LocalInformationPreferences, ReaderProfile
+
+
+def _kagi_transport(monkeypatch):
+    batch = "batch-supplemental"
+    category_uuid = "33333333-3333-4333-8333-333333333333"
+    responses = {
+        "/api/batches/latest/categories": {"batchId": batch, "createdAt": "2026-09-26T08:00:00Z"},
+        f"/api/batches/{batch}/categories": {"batchId": batch, "createdAt": "2026-09-26T08:00:00Z",
+            "categories": [{"id": category_uuid, "categoryId": "tech", "categoryName": "Technology"}]},
+        f"/api/batches/{batch}/categories/{category_uuid}/stories": {"stories": [{
+            "id": "11111111-1111-4111-8111-111111111111", "title": "Kagi robotics update",
+            "short_summary": "Researchers report a new robotics mechanism.",
+            "articles": [{"link": "https://one.example/a", "title": "Report A"},
+                         {"link": "https://two.example/b", "title": "Report B"}],
+        }]},
+    }
+    def handler(request):
+        return httpx.Response(200, json=responses[request.url.path], request=request)
+    real_client = httpx.Client
+    monkeypatch.setattr(kagi.httpx, "Client",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+    return batch
+
+
+def _mock_supplemental_capture(monkeypatch, captured_at):
+    arxiv = b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2609.54321v1</id>
+      <title>Robotics mechanisms improve rehabilitation</title><summary>Researchers test an actuator for rehabilitation robotics.</summary>
+      <published>2026-09-25T00:00:00Z</published><updated>2026-09-25T00:00:00Z</updated>
+      <category term="cs.RO"/></entry></feed>'''
+    pubmed_search = {"esearchresult": {"idlist": ["123456"]}}
+    pubmed_fetch = b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>123456</PMID><Article>
+      <Journal><Title>Rehabilitation Engineering</Title><JournalIssue><PubDate><Year>2026</Year></PubDate></JournalIssue></Journal>
+      <ArticleTitle>Prosthetic hand interface tested</ArticleTitle><Abstract><AbstractText>A prosthetic interface was evaluated.</AbstractText></Abstract>
+      <PublicationTypeList><PublicationType>Clinical Trial</PublicationType></PublicationTypeList>
+      </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>'''
+    eric = {"response": {"docs": [{"id": "EJ123", "title": "Critical thinking intervention tested",
+        "description": "Researchers evaluated a classroom intervention.", "subject": ["Critical Thinking"],
+        "publicationdateyear": "2025", "peerreviewed": "true", "publicationtype": "Journal Articles"}]}}
+    mit = b'''<rss version="2.0"><channel><item><title>MIT researchers build a rehabilitation robot</title>
+      <link>https://news.mit.edu/2026/rehab-robot</link><guid>mit-robot-1</guid>
+      <pubDate>Sat, 26 Sep 2026 08:00:00 GMT</pubDate>
+      <description>Engineers describe a new rehabilitation robot.</description><category>Robotics</category>
+      </item></channel></rss>'''
+
+    def handler(request):
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=arxiv, headers={"content-type": "application/atom+xml"}, request=request)
+        if request.url.host == "eutils.ncbi.nlm.nih.gov":
+            if request.url.path.endswith("esearch.fcgi"):
+                return httpx.Response(200, json=pubmed_search, request=request)
+            return httpx.Response(200, content=pubmed_fetch, headers={"content-type": "application/xml"}, request=request)
+        if request.url.host == "api.ies.ed.gov":
+            return httpx.Response(200, json=eric, request=request)
+        if request.url.host == "news.mit.edu":
+            return httpx.Response(200, content=mit, headers={"content-type": "application/rss+xml"}, request=request)
+        return httpx.Response(404, request=request)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(supplemental.httpx, "AsyncClient",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+
+
+def test_arxiv_record_maps_abstract_and_preprint_provenance():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    raw = b'''<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+      <entry><id>http://arxiv.org/abs/2609.12345v2</id><title> A tendon-driven robot </title>
+      <summary>We test a new actuator for rehabilitation devices.</summary><published>2026-09-20T00:00:00Z</published>
+      <updated>2026-09-24T00:00:00Z</updated><author><name>Researcher One</name></author>
+      <category term="cs.RO"/><category term="cs.HC"/></entry></feed>'''
+    story = supplemental.normalize_arxiv_records(raw, "robotics", captured_at)[0]
+
+    assert story.id.startswith("kaagu:arxiv:")
+    assert story.title == "A tendon-driven robot"
+    assert story.content_blocks[0].kind == "summary"
+    assert story.content_blocks[0].text == "We test a new actuator for rehabilitation devices."
+    assert story.source_items[0].author == "Researcher One"
+    assert story.provenance[0].source_system == "arxiv"
+    assert story.provenance[0].record_id == "2609.12345"
+    assert story.provenance[0].provider_rank is None
+    assert story.provenance[0].record_type == "preprint"
+
+
+def test_pubmed_maps_abstract_authors_journal_and_publication_type():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    raw = b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>123456</PMID>
+      <Article><Journal><Title>Journal of Rehabilitation Engineering</Title><ISOAbbreviation>J Rehabil Eng</ISOAbbreviation>
+      <JournalIssue><PubDate><Year>2026</Year><Month>Sep</Month><Day>20</Day></PubDate></JournalIssue></Journal>
+      <ArticleTitle>EMG control for an assistive hand</ArticleTitle><AuthorList><Author><ForeName>Ada</ForeName><LastName>One</LastName></Author></AuthorList>
+      <Abstract><AbstractText Label="METHODS">We evaluated the interface in a small study.</AbstractText>
+      <AbstractText Label="RESULTS">The classifier improved grasp selection.</AbstractText></Abstract>
+      <PublicationTypeList><PublicationType>Clinical Trial</PublicationType><PublicationType>Journal Article</PublicationType></PublicationTypeList>
+      </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>'''
+    story = supplemental.normalize_pubmed_records(raw, captured_at)[0]
+
+    assert story.id.startswith("kaagu:pubmed:")
+    assert story.provenance[0].record_id == "123456"
+    assert story.content_blocks[0].text == "METHODS: We evaluated the interface in a small study. RESULTS: The classifier improved grasp selection."
+    assert story.source_items[0].author == "Ada One"
+    assert story.source_items[0].published_at == datetime(2026, 9, 20, tzinfo=UTC)
+    assert story.provenance[0].record_type == "Clinical Trial; Journal Article"
+    assert dict(story.provenance[0].record_metadata)["journal"] == "Journal of Rehabilitation Engineering"
+
+
+def test_eric_and_mit_records_map_supplied_metadata_without_scraping():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    eric = supplemental.normalize_eric_records(json.dumps({"response": {"docs": [{
+        "id": "EJ123", "title": "Teaching critical thinking through projects",
+        "author": ["Ada One", "Bea Two"], "description": "A classroom intervention was evaluated.",
+        "subject": ["Critical Thinking", "Project Based Learning"], "peerreviewed": "true",
+        "publicationtype": "Journal Articles", "publicationdateyear": "2025",
+    }]}}).encode(), "critical-thinking", captured_at)[0]
+    assert eric.source_items[0].canonical_url == "https://eric.ed.gov/?id=EJ123"
+    assert eric.source_items[0].published_at == datetime(2025, 1, 1, tzinfo=UTC)
+    assert eric.provenance[0].record_type == "Journal Articles"
+    assert dict(eric.provenance[0].record_metadata)["peerreviewed"] == "true"
+    assert "Critical Thinking" in eric.topics
+
+    rss = b'''<rss version="2.0"><channel><title>MIT News Robotics</title><item>
+      <title>MIT engineers build an unusual robot</title><link>https://news.mit.edu/2026/robot</link>
+      <guid>mit-robot-1</guid><pubDate>Sat, 26 Sep 2026 08:00:00 GMT</pubDate>
+      <description>Engineers built a robot with a new mechanical system.</description>
+      <category>Robotics</category><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Ada One</dc:creator>
+      </item></channel></rss>'''
+    mit = supplemental.normalize_mit_rss(rss, captured_at)[0]
+    assert mit.source_items[0].canonical_url == "https://news.mit.edu/2026/robot"
+    assert mit.source_items[0].author == "Ada One"
+    assert mit.content_blocks[0].text == "Engineers built a robot with a new mechanical system."
+    assert mit.provenance[0].record_type == "institutional_news"
+
+
+def test_direct_provider_has_no_fabricated_kagi_rank_and_kagi_rank_stays_native():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    direct = supplemental.normalize_arxiv_records(
+        b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2609.54321</id>
+        <title>Robotics mechanisms improve rehabilitation</title><summary>We test a new actuator in rehabilitation robotics.</summary>
+        <published>2026-09-25T00:00:00Z</published></entry></feed>''', "robotics", captured_at,
+    )[0]
+    kagi_story = kagi.normalize_story({
+        "id": "11111111-1111-4111-8111-111111111111", "title": "Kagi robotics update",
+        "short_summary": "Researchers report a new robotics mechanism.",
+        "articles": [{"link": "https://one.example/a", "title": "Report A"},
+                     {"link": "https://two.example/b", "title": "Report B"}],
+    }, "tech", "Technology", captured_at)
+    profile = ReaderProfile(
+        target_reading_minutes=11, location="Prishtina", interests={},
+        specific_interests={"robotics": 3}, maximum_reading_minutes=12,
+        local_information=LocalInformationPreferences(),
+    )
+    mixed = replace(kagi.KagiCorpus("batch", captured_at, (("tech", "Technology"),),
+                                    (kagi_story, direct), Path("snapshot")))
+    result = compose_corpus(mixed, profile, "test", now=captured_at)
+    by_title = {row["title"]: row for row in result.decisions}
+
+    assert by_title[direct.title]["provider"] == "arxiv"
+    assert by_title[direct.title]["provider_rank"] is None
+    assert by_title[direct.title]["original_kagi_rank"] is None
+    assert by_title[kagi_story.title]["provider"] == "kagi-news"
+    assert by_title[kagi_story.title]["provider_rank"] == 1
+    assert by_title[kagi_story.title]["original_kagi_rank"] == 1
+
+
+def test_probable_cross_provider_duplicate_is_reported_without_weakening_merge():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    direct = supplemental.normalize_arxiv_records(
+        b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2609.12345</id>
+        <title>Robot actuator study</title><summary>Researchers test a new robotic actuator.</summary></entry></feed>''',
+        "robotics", captured_at,
+    )[0]
+    kagi_story = kagi.normalize_story({
+        "id": "11111111-1111-4111-8111-111111111111", "title": "Robot actuator study reported",
+        "short_summary": "Researchers test a new robotic actuator.",
+        "articles": [{"link": "https://arxiv.org/abs/2609.12345", "title": "Original preprint"},
+                     {"link": "https://news.example/robot", "title": "News report"}],
+    }, "tech", "Technology", captured_at)
+
+    assert len(kagi.merge_category_duplicates((kagi_story, direct))) == 2
+    probable = supplemental._possible_duplicates((kagi_story, direct))
+    assert len(probable) == 1
+    assert probable[0]["merged"] is False
+    assert probable[0]["shared_source_urls"] == ["https://arxiv.org/abs/2609.12345"]
+
+
+def test_supplemental_query_configuration_is_small_and_explicit():
+    config = supplemental._load_config(supplemental.DEFAULT_CONFIG)
+
+    assert len(config["arxiv"]["queries"]) == 4
+    assert len(config["eric"]["queries"]) == 2
+    assert config["arxiv"]["max_results_per_query"] <= 50
+    assert config["pubmed"]["max_results"] <= 100
+
+
+def test_supplemental_snapshot_replays_offline_with_checksums(tmp_path, monkeypatch):
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    _kagi_transport(monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    kagi.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    _mock_supplemental_capture(monkeypatch, captured_at)
+    supplemental.capture_supplemental_snapshot(snapshot, captured_at=captured_at, request_delay=0)
+    corpus, source_report = supplemental.load_combined_snapshot(snapshot)
+    assert {p.source_system for story in corpus.stories for p in story.provenance} >= {
+        "kagi-news", "arxiv", "pubmed", "eric", "mit_news",
+    }
+    assert set(source_report["providers"]) == {"arxiv", "pubmed", "eric", "mit_news"}
+    manifest = json.loads((snapshot / "combined_manifest.json").read_text())
+    assert len(manifest["supplemental_manifest_sha256"]) == 64
+    assert all(len(row["sha256"]) == 64 for row in json.loads(
+        (snapshot / "supplemental/manifest.json").read_text())["responses"] if row.get("path"))
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("offline replay attempted a provider or image network call")
+
+    monkeypatch.setattr(supplemental.httpx, "AsyncClient", no_network)
+    monkeypatch.setattr(kagi.httpx, "Client", no_network)
+    reloaded, replay_report = supplemental.load_combined_snapshot(snapshot)
+    assert [story.id for story in corpus.stories] == [story.id for story in reloaded.stories]
+    assert source_report == replay_report
+    assert source_report["providers"]["arxiv"]["raw_records"] == 4
+    assert source_report["providers"]["arxiv"]["records_after_provider_dedupe"] == 1
+
+    raw_row = json.loads((snapshot / "supplemental/manifest.json").read_text())["responses"][0]
+    raw_path = snapshot / "supplemental" / raw_row["path"]
+    raw_path.write_bytes(raw_path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        supplemental.load_combined_snapshot(snapshot)
+
+
+def test_cli_offline_replay_uses_combined_sources_without_network(tmp_path, monkeypatch, capsys):
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    _kagi_transport(monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    kagi.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    _mock_supplemental_capture(monkeypatch, captured_at)
+    supplemental.capture_supplemental_snapshot(snapshot, captured_at=captured_at, request_delay=0)
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="test"\n\n[interests]\nrobotics=3\n')
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("offline replay attempted a network call")
+
+    monkeypatch.setattr(supplemental.httpx, "AsyncClient", no_network)
+    monkeypatch.setattr(kagi.httpx, "Client", no_network)
+    first = tmp_path / "first.epub"
+    assert kaagu_main(["replay", "--snapshot", str(snapshot), "--profile", str(profile),
+                       "--output", str(first)]) == 0
+    first_report = json.loads(capsys.readouterr().out)
+    replay = tmp_path / "again.epub"
+    assert kaagu_main(["replay", "--snapshot", str(snapshot), "--profile", str(profile),
+                       "--output", str(replay)]) == 0
+    replay_report = json.loads(capsys.readouterr().out)
+    assert first.is_file() and replay.is_file()
+    assert first_report["edition_titles"] == replay_report["edition_titles"]
+    assert first_report["reading_seconds"] == replay_report["reading_seconds"]
+    assert first.read_bytes() == replay.read_bytes()
+    with zipfile.ZipFile(first) as archive:
+        assert archive.testzip() is None
+
+
+def test_live_build_reads_explicit_prior_history_but_writes_current_day(tmp_path, monkeypatch, capsys):
+    _kagi_transport(monkeypatch)
+    prior = tmp_path / "prior" / "history.json"
+    prior.parent.mkdir()
+    prior.write_text('{"schema": 1, "stories": {}}\n', encoding="utf-8")
+    original = prior.read_bytes()
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="Prishtina"\n\n[interests]\nrobotics=3\n')
+    output = tmp_path / "current" / "kaagu.epub"
+
+    assert kaagu_main([
+        "build", "--profile", str(profile), "--category", "tech", "--history", str(prior),
+        "--output", str(output),
+    ]) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    assert prior.read_bytes() == original
+    assert Path(report["history_path"]) == output.parent / "history.json"
+    assert Path(report["history_path"]).is_file()

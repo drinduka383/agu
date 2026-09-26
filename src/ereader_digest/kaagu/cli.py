@@ -18,7 +18,6 @@ from .adapter import (
     capture_selected_images,
     capture_snapshot,
     image_cache_diagnostic,
-    load_snapshot,
     stories_needing_images,
 )
 from .composition import (
@@ -32,6 +31,8 @@ from .composition import (
     representative_sources,
     story_presentation_type,
 )
+from .supplemental import DEFAULT_CONFIG as DEFAULT_SUPPLEMENTAL_CONFIG
+from .supplemental import capture_supplemental_snapshot, load_combined_snapshot
 from ..models import PublicationConfig
 
 
@@ -68,7 +69,7 @@ def _render(
     capture_images: bool = False, only_story_ids: set[str] | None = None,
 ) -> dict:
     profile = load_reader_profile(profile_path)
-    corpus = load_snapshot(snapshot_path)
+    corpus, acquisition = load_combined_snapshot(snapshot_path)
     if only_story_ids is not None:
         corpus = replace(corpus, stories=tuple(s for s in corpus.stories if s.id in only_story_ids))
     saved_history = snapshot_path / "history-input.json"
@@ -84,7 +85,7 @@ def _render(
         if not pending:
             break
         capture_selected_images(snapshot_path, pending)
-        corpus = load_snapshot(snapshot_path)
+        corpus, acquisition = load_combined_snapshot(snapshot_path)
         if only_story_ids is not None:
             corpus = replace(corpus, stories=tuple(s for s in corpus.stories if s.id in only_story_ids))
     language = (profile.languages[0] if profile.languages else "en")
@@ -111,6 +112,15 @@ def _render(
         story_reports.append({
             "title": story.title,
             "story_id": story.id,
+            "provider": decision["provider"],
+            "providers": decision["providers"],
+            "provider_rank": decision["provider_rank"],
+            "record_type": decision["record_type"],
+            "provider_metadata": decision["provider_metadata"],
+            "provider_records": decision["provider_records"],
+            "source_url": decision["provider_url"] or next(
+                (source.canonical_url for source in story.source_items if source.canonical_url), None
+            ),
             "category": plan_item.section,
             "reading_seconds": plan_item.estimated_reading_seconds,
             "visible_word_count": rendered_story_word_count(story),
@@ -150,6 +160,8 @@ def _render(
             "inline_citation_glyphs_removed": "↗" not in body,
             "image": {
                 "displayed": bool(shown_image and shown_image.data),
+                "candidate_available": bool(story.image_candidates),
+                "candidate_provenance": [image.provenance_type for image in story.image_candidates],
                 "caption": shown_image.caption if shown_image and shown_image.data else "",
                 "credit": shown_image.credit if shown_image and shown_image.data else "",
                 "source_url": shown_image.source_url if shown_image and shown_image.data else None,
@@ -176,9 +188,17 @@ def _render(
         return {
             "rank": row["personalized_rank"],
             "personalized_rank": row["personalized_rank"],
+            "provider": row["provider"],
+            "providers": row["providers"],
+            "provider_rank": row["provider_rank"],
+            "provider_url": row["provider_url"],
+            "record_type": row["record_type"],
+            "provider_metadata": row["provider_metadata"],
+            "provider_records": row["provider_records"],
             "original_kagi_rank": row["original_kagi_rank"],
             "title": row["title"], "categories": row["categories"],
             "reading_seconds": row["reading_seconds"], "status": row["status"],
+            "selected": row["selected"],
             "matched_profile_interests": row["matched_profile_interests"],
             "matched_specific_interests": row["matched_specific_interests"],
             "matched_broad_interests": row["matched_broad_interests"],
@@ -199,8 +219,31 @@ def _render(
             "ordering_reason": row["final_order_reason"],
         }
 
-    preserved_stories = load_snapshot(snapshot_path).stories
+    preserved_corpus, _ = load_combined_snapshot(snapshot_path)
+    preserved_stories = preserved_corpus.stories
     image_manifest = snapshot_path / "image-cache" / "manifest.json"
+    provider_acquisition = {}
+    for provider, counts in acquisition.get("providers", {}).items():
+        provider_rows = [row for row in decisions if provider in row["providers"]]
+        passed = [row for row in provider_rows if row["profile_gate_passed"]]
+        strongest = sorted(provider_rows, key=lambda row: (
+            not row["profile_gate_passed"], -row["profile_fit_score"], row["personalized_rank"]
+        ))[:5]
+        noise = [row for row in provider_rows if not row["profile_gate_passed"]][:5]
+        provider_acquisition[provider] = {
+            **counts,
+            "records_passing_profile_gate": len(passed),
+            "strongest_candidates": [
+                {"title": row["title"], "profile_fit_score": row["profile_fit_score"],
+                 "status": row["status"], "reason": row["selection_reason"]}
+                for row in strongest
+            ],
+            "obvious_noise_observed": [
+                {"title": row["title"], "reason": row["profile_relevance"]["reason"]}
+                for row in noise
+            ],
+        }
+
     report = {
         "snapshot_path": str(snapshot_path.resolve()),
         "snapshot_manifest_sha256": hashlib.sha256(snapshot_manifest.read_bytes()).hexdigest(),
@@ -218,7 +261,14 @@ def _render(
         "total_stories_considered": len(decisions),
         "eligible_stories_considered": sum(row["status"] in eligible_statuses for row in decisions),
         "profile_gate_passed_count": len(profile_passed),
+        "provider_story_counts": {
+            provider: sum(provider in row["providers"] for row in decisions)
+            for provider in dict.fromkeys(provider for row in decisions for provider in row["providers"])
+        },
+        "provider_acquisition": provider_acquisition,
+        "probable_cross_provider_duplicates": acquisition.get("probable_cross_provider_duplicates", []),
         "ranked_candidate_order": [candidate_report(row) for row in decisions],
+        "top_25_personalized_candidates": [candidate_report(row) for row in decisions[:25]],
         "ranked_eligible_candidates": [candidate_report(row) for row in decisions
                                        if row["profile_gate_passed"]],
         "strongest_profile_rejections": [
@@ -307,6 +357,10 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--snapshot", type=Path)
     build.add_argument("--history", type=Path)
     build.add_argument("--language", default="en")
+    build.add_argument("--supplemental", action="store_true",
+                       help="also capture the configured arXiv, PubMed, ERIC, and MIT Robotics sources")
+    build.add_argument("--supplemental-config", type=Path,
+                       help="explicit bounded supplemental query configuration")
 
     replay = commands.add_parser("replay", help="rebuild offline from a checksummed Kagi snapshot")
     replay.add_argument("--snapshot", type=Path, required=True)
@@ -317,14 +371,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
-            history_path = args.history or args.output.parent / "history.json"
-            history = _read_json(history_path, {"schema": 1, "stories": {}})
+            history_input_path = args.history or args.output.parent / "history.json"
+            history_output_path = args.output.parent / "history.json"
+            history = _read_json(history_input_path, {"schema": 1, "stories": {}})
             snapshot_path = args.snapshot or _default_snapshot_path(args.output)
             capture_snapshot(tuple(args.category), snapshot_path, history=history, language=args.language)
+            if args.supplemental:
+                capture_supplemental_snapshot(
+                    snapshot_path,
+                    config_path=args.supplemental_config or DEFAULT_SUPPLEMENTAL_CONFIG,
+                )
             result = _render(
                 snapshot_path, args.profile, args.output,
                 history_input=snapshot_path / "history-input.json",
-                history_output=history_path, write_history=True, capture_images=True,
+                history_output=history_output_path, write_history=True, capture_images=True,
             )
         else:
             result = _render(

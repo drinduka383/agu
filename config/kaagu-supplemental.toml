@@ -1,0 +1,45 @@
+# Fixed acquisition queries supplement the Kagi corpus; ReaderProfile remains
+# the only downstream personalization source.
+date_window_days = 45
+max_response_bytes = 5000000
+
+[arxiv]
+endpoint = "https://export.arxiv.org/api/query"
+max_results_per_query = 20
+
+[[arxiv.queries]]
+id = "robotics"
+search = "cat:cs.RO AND (all:robot OR all:robotics)"
+
+[[arxiv.queries]]
+id = "assistive-rehabilitation"
+search = "cat:cs.RO AND (all:prosthetic OR all:rehabilitation OR all:assistive)"
+
+[[arxiv.queries]]
+id = "hri-wearables"
+search = "cat:cs.HC AND (all:\"human-robot interaction\" OR all:wearable OR all:interface)"
+
+[[arxiv.queries]]
+id = "mechanisms-control"
+search = "cat:cs.RO AND (all:actuator OR all:mechanism OR all:control OR all:mechatronic)"
+
+[pubmed]
+endpoint = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+max_results = 40
+search = '(prosthetic[Title/Abstract] OR biomechanics[Title/Abstract] OR "rehabilitation robotics"[Title/Abstract] OR "rehabilitation engineering"[Title/Abstract] OR electromyography[Title/Abstract] OR EMG[Title/Abstract] OR biosignal[Title/Abstract] OR "human-machine interface"[Title/Abstract] OR "biomedical engineering"[Title/Abstract])'
+
+[eric]
+endpoint = "https://api.ies.ed.gov/eric/"
+max_results_per_query = 25
+publication_years = 2
+
+[[eric.queries]]
+id = "autonomy-critical-thinking"
+search = '("learner autonomy" OR "self-directed learning" OR "student agency" OR "critical thinking") AND peerreviewed:true'
+
+[[eric.queries]]
+id = "experiential-interventions"
+search = '("project-based learning" OR "experiential learning" OR "hands-on learning" OR "intrinsic motivation" OR "classroom intervention") AND peerreviewed:true'
+
+[mit_news]
+feed_url = "https://news.mit.edu/topic/mitrobotics-rss.xml"

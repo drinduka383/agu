@@ -1057,17 +1057,40 @@ def compose_corpus(
     decisions: list[dict[str, object]] = []
     update_claims_by_id = {}
     for rank, (_, story) in enumerate(indexed, start=1):
+        providers = list(dict.fromkeys(p.source_system for p in story.provenance if p.source_system))
+        has_kagi = "kagi-news" in providers
+        provider = "kagi-news" if has_kagi else (providers[0] if providers else "unknown")
+        source_provenance = next((p for p in story.provenance if p.source_system == provider), None)
+        provider_rank = rank if has_kagi else (source_provenance.provider_rank if source_provenance else None)
+        original_kagi_rank = rank if has_kagi else None
         previous = prior.get(story.id)
         continuity, reason, new_claims = _continuity(story, previous)
         exclusion = _excluded(story, profile)
         assessment = assessments[story.id]
         cost, _ = rendered_story_cost(story)
-        kagi_prior = round(1.5 / math.sqrt(rank), 3)
+        kagi_prior = round(1.5 / math.sqrt(rank), 3) if has_kagi else 0.0
         fit_score = assessment["profile_fit_score"]
         decision = {
             "story_id": story.id, "title": story.title,
             "rank": rank,
-            "original_kagi_rank": rank,
+            "provider": provider,
+            "providers": providers,
+            "provider_rank": provider_rank,
+            "provider_url": source_provenance.provider_url if source_provenance else None,
+            "record_type": (
+                source_provenance.record_type if source_provenance and source_provenance.record_type
+                else "kagi_news_story" if has_kagi else None
+            ),
+            "provider_metadata": dict(source_provenance.record_metadata) if source_provenance else {},
+            "provider_records": [
+                {"provider": p.source_system, "record_id": p.record_id,
+                 "url": p.provider_url, "rank": rank if p.source_system == "kagi-news" else p.provider_rank,
+                 "captured_at": (p.captured_at or corpus.created_at).isoformat(),
+                 "record_type": p.record_type or ("kagi_news_story" if p.source_system == "kagi-news" else None),
+                 "metadata": dict(p.record_metadata)}
+                for p in story.provenance
+            ],
+            "original_kagi_rank": original_kagi_rank,
             "personalized_rank": None,
             "categories": list(dict.fromkeys(p.group_label for p in story.provenance if p.group_label)),
             "continuity": continuity, "continuity_reason": reason,
@@ -1093,8 +1116,9 @@ def compose_corpus(
             "final_order_reason": (
                 f"profile fit {fit_score:.3f} (specific {assessment['specific_interest_score']:.3f} + "
                 f"broad {assessment['broad_interest_score']:.3f} + "
-                f"local {assessment['local_fit_score']:.3f}) plus Kagi-rank prior "
-                f"{kagi_prior:.3f} = {fit_score + kagi_prior:.3f}"
+                f"local {assessment['local_fit_score']:.3f}) plus "
+                + (f"Kagi-rank prior {kagi_prior:.3f}" if has_kagi else "no provider-rank prior")
+                + f" = {fit_score + kagi_prior:.3f}"
             ),
         }
         if exclusion:
@@ -1112,7 +1136,7 @@ def compose_corpus(
         decisions.append(decision)
 
     candidates.sort(key=lambda candidate: (
-        -candidate[2]["personalized_order_score"], candidate[2]["original_kagi_rank"], candidate[0].id,
+        -candidate[2]["personalized_order_score"], candidate[2]["rank"], candidate[0].id,
     ))
     for personalized_rank, (_, _, decision) in enumerate(candidates, start=1):
         decision["personalized_rank"] = personalized_rank
@@ -1121,7 +1145,7 @@ def compose_corpus(
         key=lambda decision: (
             not decision["profile_gate_passed"],
             -decision["personalized_order_score"],
-            decision["original_kagi_rank"],
+            decision["rank"],
             decision["story_id"],
         ),
     )
@@ -1157,7 +1181,8 @@ def compose_corpus(
         items.append(replace(
             representative,
             key="kaagu-" + story.id.removeprefix("kaagu:"),
-            source_id="kagi-news", source_name="Kagi News", source_priority=0,
+            source_id=representative.source_id, source_name=representative.source_name,
+            source_priority=representative.source_priority,
             source_item_id=story.id, canonical_url=representative.canonical_url,
             title=story.title, author=None, published_at=story.published_at,
             first_seen_at=corpus.created_at, body_xhtml=body,

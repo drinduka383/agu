@@ -2,7 +2,7 @@
 
 Use two Git worktrees: `~/Projects/e-reader_app` on `main` for native agu and `~/Projects/e-reader_app-kaagu` on `experiment/kaagu` for the Kagi experiment. Both are the same Git repository and share the canonical `Story`, `Edition`, continuity, ReaderProfile, and EPUB infrastructure. Native discovery stays on `main`; Ka’agu’s adapter, composition, and CLI live under `src/ereader_digest/kaagu/`.
 
-Ka’agu captures one morning under `output/kaagu/YYYY-MM-DD/`: `snapshot/` holds immutable raw Kagi responses, manifests/checksums, captured history input, and the image cache; keep these for deterministic replay. `history.json` is continuity state and should also be preserved. `kaagu.epub`, `presentation.json`, and `diagnostics.json` are reproducible build outputs and may be replaced or regenerated.
+Ka’agu captures one morning under `output/kaagu/YYYY-MM-DD/`: `snapshot/` holds immutable raw Kagi responses, manifests/checksums, captured history input, and the image cache; keep these for deterministic replay. A build with `--supplemental` also stores the arXiv, PubMed, ERIC, and MIT Robotics responses under `snapshot/supplemental/`; `combined_manifest.json` pins both sets of checksums. Their bounded queries are in `config/kaagu-supplemental.toml`. Replays automatically include direct-source records when that manifest exists and make no network requests. `history.json` is continuity state and should also be preserved. `kaagu.epub`, `presentation.json`, and `diagnostics.json` are reproducible build outputs and may be replaced or regenerated.
 
 Create the worktree’s environment once, then replay offline:
 
@@ -12,7 +12,7 @@ python3 -m venv .venv
 ```
 
 ```bash
-.venv/bin/python -m ereader_digest.kaagu replay \
+.venv/bin/kaagu replay \
   --snapshot output/kaagu/2026-09-25/snapshot \
   --profile config/alpha-prishtina.toml \
   --output /tmp/kaagu.epub

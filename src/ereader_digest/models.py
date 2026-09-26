@@ -159,12 +159,17 @@ class StoryContentBlock:
 
 @dataclass(frozen=True, slots=True)
 class StoryProvenance:
-    """Upstream record/category identity retained without provider-specific fields."""
+    """Source-neutral origin and upstream-record metadata for a Story."""
 
     source_system: str
     record_id: str | None = None
     group_id: str | None = None
     group_label: str | None = None
+    provider_url: str | None = None
+    provider_rank: int | None = None
+    captured_at: datetime | None = None
+    record_type: str | None = None
+    record_metadata: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
