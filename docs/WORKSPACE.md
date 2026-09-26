@@ -4,7 +4,12 @@ Use two Git worktrees: `~/Projects/e-reader_app` on `main` for native agu and `~
 
 Ka’agu captures one morning under `output/kaagu/YYYY-MM-DD/`: `snapshot/` holds immutable raw Kagi responses, manifests/checksums, captured history input, and the image cache; keep these for deterministic replay. `history.json` is continuity state and should also be preserved. `kaagu.epub`, `presentation.json`, and `diagnostics.json` are reproducible build outputs and may be replaced or regenerated.
 
-Replay offline from the Ka’agu worktree with:
+Create the worktree’s environment once, then replay offline:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+```
 
 ```bash
 .venv/bin/python -m ereader_digest.kaagu replay \
