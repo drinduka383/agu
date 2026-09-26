@@ -63,6 +63,16 @@ def sample_edition() -> Edition:
     )
 
 
+def test_editions_without_exact_seconds_keep_native_per_item_estimates():
+    edition = replace(sample_edition(), items=(
+        replace(sample_item(), estimated_reading_minutes=2),
+        replace(sample_item(), key="c" * 64, estimated_reading_minutes=3),
+    ))
+
+    assert edition.reading_time_seconds is None
+    assert edition.estimated_reading_minutes == 5
+
+
 def quality_edition() -> Edition:
     fixtures = Path(__file__).parent / "fixtures"
     return replace(sample_edition(), items=tuple(

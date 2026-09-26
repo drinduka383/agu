@@ -27,6 +27,7 @@ from .models import (
     ReaderProfile,
     Story,
     StoryContentBlock,
+    StoryCitation,
 )
 
 
@@ -58,7 +59,10 @@ _SOURCE_LABELS = {
 _AGGREGATORS = {"news.google.com", "google.com", "reddit.com", "x.com", "twitter.com"}
 _TIMELINE_CUES = re.compile(r"\b(?:war|conflict|ceasefire|election|trial|investigation|protest|talks|negotiation|strike|crisis|continues|ongoing|developing|escalates|reaches category|breaks record|amid)\b", re.I)
 _MILESTONE_CUES = re.compile(r"\b(?:first|began|founded|established|started|since|origin|announced|approved|signed|released|launched|filed|completed|ended)\b", re.I)
-_CONTRAST_CUES = re.compile(r"\b(?:while|whereas|but|however|in contrast|disagrees?|criticizes?|denies|unlike|different)\b", re.I)
+_CONTRAST_CUES = re.compile(
+    r"\b(?:whereas|however|in contrast|disagrees?|criticizes?|denies|unlike|opposes?|rejects?)\b",
+    re.I,
+)
 _BACKGROUND_CUES = re.compile(r"\b(?:first|previously|formerly|for decades|since|history|origins?|long-standing|began)\b", re.I)
 _INCOMPLETE_END = re.compile(r"(?:—|–|-|:|;|…|\.{2,})\s*$")
 _AI_MECHANISM = re.compile(
@@ -127,24 +131,101 @@ def _terms(value: str) -> set[str]:
             if len(term) > 2 and term not in _STOPWORDS}
 
 
-def _topic_preference(story: Story) -> tuple[str, ...]:
-    topics = " ".join(story.topics).casefold()
-    title = story.title.casefold()
-    science = ("science", "paleontology", "biology", "physics", "chemistry", "research", "medicine")
-    technology = ("technology", "tech", "computer", "engineering", "semiconductor", "chip",
-                  "software", "hardware", "artificial intelligence")
-    # ponytail: fixed category cues keep selection deterministic; expand only if Kobo reads expose misses.
-    if any(term in topics or term in title for term in science):
-        return ("scientific_detail", "technical_detail")
-    if (any(term in topics or term in title for term in technology)
-            or re.search(r"\bai\b", topics + " " + title)):
-        return ("technical_detail", "scientific_detail")
-    return ()
-
-
 def _is_complete(block: StoryContentBlock) -> bool:
     text = block.text.rstrip()
     return bool(text) and not _INCOMPLETE_END.search(text)
+
+
+_ABBREVIATION_END = re.compile(
+    r"\b(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Dr|Mr|Mrs|Ms|Prof|etc|vs)\.$|"
+    r"\b(?:U\.S|U\.K|e\.g|i\.e)\.$", re.I,
+)
+
+
+def _sentences(text: str) -> tuple[tuple[int, int], ...]:
+    spans = []
+    start = 0
+    for index, char in enumerate(text):
+        if char not in ".!?。！？" or (char == "." and index and text[index - 1].isdigit()
+                                     and index + 1 < len(text) and text[index + 1].isdigit()):
+            continue
+        end = index + 1
+        if char == "." and _ABBREVIATION_END.search(text[max(start, end - 8):end]):
+            continue
+        while end < len(text) and text[end] in '”’\"\')]}':
+            end += 1
+        if end < len(text) and not text[end].isspace():
+            continue
+        left = start
+        while left < end and text[left].isspace():
+            left += 1
+        right = end
+        while right > left and text[right - 1].isspace():
+            right -= 1
+        if left < right:
+            spans.append((left, right))
+        start = end
+    left = start
+    while left < len(text) and text[left].isspace():
+        left += 1
+    right = len(text.rstrip())
+    if left < right and not _INCOMPLETE_END.search(text[left:right]):
+        spans.append((left, right))
+    return tuple(spans)
+
+
+def lead_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
+    """Return complete, nonredundant summary sentences while retaining source links."""
+    result = []
+    seen: list[set[str]] = []
+    subject = _terms(story.title)
+    for block in story.content_blocks:
+        if block.kind != "summary":
+            continue
+        parts = []
+        citations = []
+        for start, end in _sentences(block.text):
+            sentence = block.text[start:end]
+            words = _terms(sentence)
+            if not words or _INCOMPLETE_END.search(sentence):
+                continue
+            duplicate = any(
+                " ".join(sorted(words)) == " ".join(sorted(previous))
+                or min(len(words), len(previous)) >= 7
+                and len(words & previous) / min(len(words), len(previous)) >= 0.72
+                or min(len(words), len(previous)) >= 7
+                and len(words & previous & subject) >= 2
+                and len(words & previous) / min(len(words), len(previous)) >= 0.32
+                for previous in seen
+            )
+            if duplicate:
+                continue
+            seen.append(words)
+            offset = sum(len(part) for part in parts) + max(0, len(parts) - 1)
+            leading_trim = len(sentence) - len(sentence.lstrip())
+            parts.append(sentence.strip())
+            for citation in block.citations:
+                if citation.offset is None:
+                    if not any(value.offset is None for value in citations):
+                        citations.append(citation)
+                elif start <= citation.offset <= end:
+                    citations.append(StoryCitation(
+                        citation.source_item_key,
+                        offset + max(0, citation.offset - start - leading_trim),
+                    ))
+        if parts:
+            result.append(replace(block, text=" ".join(parts), citations=tuple(citations)))
+    if len(result) <= 2:
+        return tuple(result)
+    text = result[1].text
+    citations = list(result[1].citations)
+    for block in result[2:]:
+        offset = len(text) + 1
+        text += " " + block.text
+        citations.extend(StoryCitation(c.source_item_key,
+                                       offset + c.offset if c.offset is not None else None)
+                         for c in block.citations)
+    return result[0], replace(result[1], text=text, citations=tuple(citations))
 
 
 def incomplete_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
@@ -154,7 +235,7 @@ def incomplete_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
 def _ranked_blocks(
     story: Story, blocks: list[StoryContentBlock], *, limit: int,
 ) -> tuple[StoryContentBlock, ...]:
-    summaries = _terms(" ".join(block.text for block in story.content_blocks if block.kind == "summary"))
+    summaries = _terms(" ".join(block.text for block in lead_blocks(story)))
     subject = _terms(story.title + " " + " ".join(story.topics))
     ranked = []
     for index, block in enumerate(blocks):
@@ -166,7 +247,21 @@ def _ranked_blocks(
         numbers = len(re.findall(r"\b\d+(?:\.\d+)?(?:%|°[CF]?|[A-Za-z]{1,4})?\b", block.text))
         score = len(novel) * 2 + relevance * 5 + min(numbers, 4) * 4 + len(block.citations) * 3
         ranked.append((score, relevance, len(novel), -index, block))
-    return tuple(row[-1] for row in sorted(ranked, reverse=True)[:limit])
+    selected = []
+    selected_terms = []
+    for row in sorted(ranked, reverse=True):
+        terms = _terms(row[-1].text)
+        if any(
+            min(len(terms), len(previous)) >= 7
+            and len(terms & previous) / min(len(terms), len(previous)) >= 0.72
+            for previous in selected_terms
+        ):
+            continue
+        selected.append(row[-1])
+        selected_terms.append(terms)
+        if len(selected) == limit:
+            break
+    return tuple(selected)
 
 
 def _timeline_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
@@ -199,16 +294,9 @@ def _timeline_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
 
 def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], str | None]:
     original = [block for block in story.content_blocks if _is_complete(block)]
-    summaries = [block for block in original if block.kind == "summary"]
+    summaries = list(lead_blocks(story))
     summary_text = " ".join(block.text for block in summaries)
-    topic_order = _topic_preference(story)
     selected: list[StoryContentBlock] = []
-
-    def add(blocks, limit: int | None = None) -> None:
-        for block in blocks:
-            if block not in selected and (limit is None or len(selected) < limit):
-                selected.append(block)
-
     all_timeline = [block for block in original if block.kind == "timeline"]
     all_dates = {block.iso_date or block.display_date for block in all_timeline
                  if block.iso_date or block.display_date}
@@ -217,45 +305,15 @@ def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], 
         and bool(_TIMELINE_CUES.search(story.title + " " + summary_text))
     )
     timeline = _timeline_blocks(story) if developing else ()
-    if developing:
-        add(timeline)
-
     technical = [block for block in original if block.kind == "technical_detail"]
     scientific = [block for block in original if block.kind == "scientific_detail"]
-    if topic_order and topic_order[0] == "scientific_detail":
-        details = (*_ranked_blocks(story, scientific, limit=2),
-                   *_ranked_blocks(story, technical, limit=2))
-    elif topic_order and topic_order[0] == "technical_detail":
-        details = _ranked_blocks(story, technical, limit=3)
-        if not details:
-            details = _ranked_blocks(story, scientific, limit=2)
-    else:
-        details = _ranked_blocks(story, technical + scientific, limit=2)
-    add(details, 6 if developing else None)
-
     talking = [block for block in original
                if block.kind == "talking_point" and not _LOW_VALUE_FACT.search(block.text)]
-    add(_ranked_blocks(story, talking, limit=2), 6 if developing else None)
-
     perspectives = [block for block in original if block.kind == "perspective"]
     labels = {block.text.split(":", 1)[0].strip().casefold()
               for block in perspectives if ":" in block.text}
     contrastive = [block for block in perspectives if _CONTRAST_CUES.search(block.text)]
-    if len(labels) >= 2 and contrastive:
-        # Keep a contrasting interpretation and, where available, one distinct counterpart.
-        primary_label = next((label for label in sorted(labels) if label in story.title.casefold()), None)
-        counterparts = [block for block in perspectives
-                        if block.text.split(":", 1)[0].strip().casefold() == primary_label]
-        ranked_contrast = _ranked_blocks(story, contrastive, limit=2)
-        add(ranked_contrast[:1], 6 if developing else None)
-        if counterparts:
-            add(counterparts[:1], 6 if developing else None)
-        else:
-            other = [block for block in perspectives if block not in selected]
-            add(_ranked_blocks(story, other, limit=1), 6 if developing else None)
-
     corrections = [block for block in original if block.kind == "context" and block.heading == "Correction"]
-    add(corrections, 6 if developing else None)
     background = [
         block for block in original
         if block.kind == "background" or (
@@ -263,21 +321,44 @@ def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], 
             and block.heading != "Correction"
         )
     ]
-    if (background and _BACKGROUND_CUES.search(story.title + " " + summary_text)
-            and len(selected) < 6):
-        add(_ranked_blocks(story, background, limit=1), 6)
+
+    science_details = _ranked_blocks(story, scientific, limit=3)
+    technical_details = _ranked_blocks(story, technical, limit=3)
+    if science_details:
+        selected.extend(science_details)
+    elif technical_details:
+        selected.extend(technical_details)
+    elif len(labels) >= 2 and contrastive:
+        primary_label = next((label for label in sorted(labels) if label in story.title.casefold()), None)
+        counterpart = next((block for block in perspectives
+                            if block.text.split(":", 1)[0].strip().casefold() == primary_label), None)
+        selected.extend(_ranked_blocks(story, contrastive, limit=1))
+        if counterpart and counterpart not in selected:
+            selected.append(counterpart)
+        elif not counterpart:
+            remaining = [block for block in perspectives if block not in selected]
+            selected.extend(_ranked_blocks(story, remaining, limit=1))
+    elif developing:
+        selected.extend(timeline)
+    else:
+        selected.extend(_ranked_blocks(story, talking, limit=2))
+
+    if corrections:
+        selected.extend(block for block in corrections if block not in selected)
+    if (not selected and background and _BACKGROUND_CUES.search(story.title + " " + summary_text)):
+        selected.extend(_ranked_blocks(story, background, limit=1))
 
     reasons = []
-    if developing and timeline:
+    if developing and timeline and all(block in selected for block in timeline):
         reasons.append("developing chronology retained as a three-entry timeline")
     selected_details = [block for block in selected
                         if block.kind in {"technical_detail", "scientific_detail"}]
     if selected_details:
-        family = "scientific" if topic_order and topic_order[0] == "scientific_detail" else "technical"
+        family = "scientific" if any(block.kind == "scientific_detail" for block in selected_details) else "technical"
         reasons.append(f"selected {len(selected_details)} nonredundant {family} details")
     if any(block.kind == "talking_point" for block in selected):
         reasons.append("added novel factual talking points")
-    if contrastive and len(labels) >= 2:
+    if contrastive and len(labels) >= 2 and any(block.kind == "perspective" for block in selected):
         reasons.append("included distinct perspectives")
     if background and len(selected) and any(block in selected for block in background):
         reasons.append("added specific background needed to explain the development")
@@ -287,6 +368,18 @@ def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], 
 def contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], str | None]:
     """Return the compact optional section and the deterministic selection reason."""
     return _contextual_selection(story)
+
+
+def story_presentation_type(story: Story) -> str:
+    selected, _ = _contextual_selection(story)
+    kinds = {block.kind for block in selected}
+    if "perspective" in kinds:
+        return "contested/interpretive"
+    if "scientific_detail" in kinds:
+        return "scientific/academic"
+    if "technical_detail" in kinds:
+        return "technical"
+    return "ordinary"
 
 
 def _source_host(item: Item) -> str:
@@ -329,8 +422,7 @@ def representative_sources(
 ) -> tuple[tuple[Item, str], ...]:
     """Choose up to two story-specific sources: first-party when available, then independent."""
     blocks = visible_blocks or tuple(
-        [block for block in story.content_blocks if block.kind == "summary" and _is_complete(block)]
-        + list(_contextual_selection(story)[0])
+        list(lead_blocks(story)) + list(_contextual_selection(story)[0])
     )
     citations: dict[str, int] = {}
     for block in blocks:
@@ -378,40 +470,17 @@ def representative_sources(
 
 
 def _render_cited_text(block: StoryContentBlock, sources: dict[str, Item]) -> str:
-    citations = sorted(
-        (citation for citation in block.citations if citation.offset is not None),
-        key=lambda citation: citation.offset or 0,
-    )
-    chunks: list[str] = []
-    cursor = 0
-    text = block.text
-    for citation in citations:
+    for citation in block.citations:
         item = sources.get(citation.source_item_key)
         if item is None or not item.canonical_url:
             raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
-        offset = max(cursor, min(len(text), int(citation.offset or 0)))
-        chunks.append(html.escape(text[cursor:offset]))
-        label = html.escape(_source_label(item), quote=True)
-        url = html.escape(item.canonical_url, quote=True)
-        chunks.append(f'<sup><a href="{url}" aria-label="Source: {label}">↗</a></sup>')
-        cursor = offset
-    chunks.append(html.escape(text[cursor:]))
-    for citation in block.citations:
-        if citation.offset is None:
-            item = sources.get(citation.source_item_key)
-            if item is None or not item.canonical_url:
-                raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
-            label = html.escape(_source_label(item), quote=True)
-            url = html.escape(item.canonical_url, quote=True)
-            chunks.append(f' <sup><a href="{url}" aria-label="Source: {label}">↗</a></sup>')
-    return "".join(chunks)
+    return html.escape(re.sub(r"\s+([,.;:!?])", r"\1", block.text))
 
 
 def render_story_xhtml(story: Story) -> str:
     source_items = tuple(story.source_items)
     sources = {item.key: item for item in source_items}
-    summaries = [block for block in story.content_blocks
-                 if block.kind == "summary" and _is_complete(block)]
+    summaries = list(lead_blocks(story))
     supporting, _ = _contextual_selection(story)
     visible_blocks = tuple(summaries + list(supporting))
     output: list[str] = []
@@ -1091,7 +1160,7 @@ def compose_corpus(
     ).hexdigest()
     edition = Edition(
         edition_id, profile_name, generated_at, corpus.created_at.date(),
-        profile.target_reading_minutes, tuple(items),
+        profile.target_reading_minutes, tuple(items), reading_time_seconds=used,
     )
     return CompositionResult(
         edition, tuple(plan), next_history,

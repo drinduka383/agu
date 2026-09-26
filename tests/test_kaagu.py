@@ -101,6 +101,9 @@ def test_timeline_dates_and_inline_citations_resolve_to_source_items():
     source = next(item for item in story.source_items if item.source_name == "example.com")
     assert timeline.citations[0].source_item_key == source.key
     assert timeline.text == "The regulator approved the launch ."
+    body = render_story_xhtml(story)
+    assert "approved the launch." in body
+    assert "approved the launch ." not in body
 
 
 def test_cross_category_merge_requires_strong_canonical_url_overlap():
@@ -673,7 +676,10 @@ def test_continuity_reopens_when_a_structured_citation_relationship_changes():
 
 
 def test_cost_is_exact_rendered_text_and_maximum_is_hard():
-    overlong = " ".join(["The regulator approved the launch and published technical results in 2026."] * 100)
+    overlong = " ".join(
+        "The regulator approved launch. " + f"Distinct report fact number {index + 100}."
+        for index in range(100)
+    )
     story = normalize_story(_raw_story(summary=overlong), "tech", "Technology", CREATED)
     seconds, rendered = rendered_story_cost(story)
     assert story.options[0].reading_seconds == seconds
@@ -694,6 +700,124 @@ def test_cost_is_exact_rendered_text_and_maximum_is_hard():
                           _profile(target=1, maximum=2), "test", now=NOW)
     assert soft.used_seconds > 0
     assert soft.used_seconds <= soft.maximum_seconds
+    assert soft.edition.estimated_reading_minutes == (soft.used_seconds + 59) // 60
+
+
+def test_summary_paragraphs_deduplicate_at_sentence_boundaries_without_losing_novel_sentences():
+    story = normalize_story(_raw_story(
+        title="Google launches Gemini avatars",
+        summary=("Google launched Gemini 3.8 Live with Live Avatar on Sept. 24 [example.com#1], a feature that "
+                 "generates visual personas that speak and respond with synchronized lip "
+                 "movements and facial expressions. The feature is generally available to "
+                 "Gemini Enterprise customers and supports 97 languages.\n\nGoogle made "
+                 "Gemini 3.8 Live with Live Avatar generally available through Gemini Enterprise "
+                 "on September 24, 2026. The system combines live dialogue with generated video "
+                 "to create animated personas."),
+    ), "tech", "Technology", CREATED)
+
+    body = render_story_xhtml(story)
+    assert body.count("Gemini 3.8 Live with Live Avatar") == 1
+    assert "Google made Gemini 3.8 Live" not in body
+    assert "combines live dialogue with generated video" in body
+    assert "↗" not in body
+    assert any(block.citations for block in story.content_blocks if block.kind == "summary")
+    assert "Sources:" in body and "Read original" not in body
+
+
+def test_many_summary_fragments_render_as_two_complete_paragraphs():
+    story = normalize_story(_raw_story(
+        summary=("The team opened a new research laboratory in Pristina.\n\n"
+                 "The laboratory will host engineers and university students.\n\n"
+                 "Applications for its first workshop close on Friday."),
+    ), "tech", "Technology", CREATED)
+
+    body = render_story_xhtml(story)
+    assert body.count('class="summary"') == 2
+    assert "opened a new research laboratory" in body
+    assert "host engineers and university students" in body
+    assert "Applications for its first workshop close on Friday" in body
+
+
+def test_story_type_selects_concise_technical_and_scientific_support():
+    from ereader_digest.kaagu_composition import story_presentation_type
+
+    technical = normalize_story(_raw_story(
+        title="Linux preview enables Snapdragon X2 developers",
+        summary="Qualcomm released a Linux developer preview for Snapdragon X2 laptops.",
+        technical_details=[
+            "Kernel support: The preview uses Debian 13 with a custom kernel.",
+            "GPU support: Qualcomm submitted an Adreno X2-85 driver patch.",
+            "NPU throughput: The NPU is rated at 80 trillion operations per second.",
+            "Boot support: The image starts with systemd-boot and enables USB and PCIe.",
+            "GPU support: Qualcomm submitted an Adreno X2-85 driver patch.",
+        ],
+        talking_points=["Marketing: The company called the release a major milestone."],
+        historical_background=["In 2024 the first generation received an early Linux preview."],
+    ), "linux", "Linux & OSS", CREATED)
+    scientific = normalize_story(_raw_story(
+        title="Study measures AI tutoring learning gains",
+        summary="Researchers compared AI and human GRE tutoring in 2,383 participants.",
+        scientific_significance=[
+            "Result: AI tutoring produced gains statistically equivalent to expert human tutoring.",
+            "Limitation: The study does not establish long-term outcomes or generalization to other subjects.",
+        ],
+        talking_points=["Trivia: The platform collected 175,000 messages."],
+    ), "science", "Science", CREATED)
+
+    technical_blocks, _ = contextual_selection(technical)
+    scientific_blocks, _ = contextual_selection(scientific)
+    technical_body = render_story_xhtml(technical)
+    scientific_body = render_story_xhtml(scientific)
+    assert story_presentation_type(technical) == "technical"
+    assert len(technical_blocks) == 3 and all(b.kind == "technical_detail" for b in technical_blocks)
+    assert "Technical details" in technical_body and "Talking points" not in technical_body
+    assert "historical" not in technical_body
+    assert story_presentation_type(scientific) == "scientific/academic"
+    assert len(scientific_blocks) == 2 and all(b.kind == "scientific_detail" for b in scientific_blocks)
+    assert "Scientific significance" in scientific_body and "Trivia" not in scientific_body
+
+
+def test_ordinary_facts_are_unheaded_and_perspectives_need_real_contrast():
+    from ereader_digest.kaagu_composition import story_presentation_type
+
+    ordinary = normalize_story(_raw_story(
+        title="Chrome adds study tools",
+        summary="Chrome adds resume-on-device tabs and Gemini study features.",
+        talking_points=[
+            "Quiz creation: Gemini can create quizzes from notes and webpages.",
+            "Tab handoff: Chrome preserves scroll position and unfinished forms.",
+            "Side panel: Students can keep their notes beside the lesson.",
+        ],
+    ), "tech", "Technology", CREATED)
+    uncontroversial = normalize_story(_raw_story(
+        title="Officials announce a new policy",
+        summary="Officials announced a new policy on Thursday.",
+        perspectives=[
+            {"text": "Officials: The policy begins next month."},
+            {"text": "Researchers: While the policy begins next month, the agency should publish more data."},
+        ],
+    ), "world", "World", CREATED)
+    contested = normalize_story(_raw_story(
+        title="Officials dispute a new policy",
+        summary="The policy will change how agencies review applications.",
+        perspectives=[
+            {"text": "Officials: The change is necessary to protect applicants."},
+            {"text": "Researchers: However, the evidence does not support the change."},
+            {"text": "Advocates: The policy may burden applicants without improving safety."},
+        ],
+    ), "world", "World", CREATED)
+
+    ordinary_blocks, _ = contextual_selection(ordinary)
+    ordinary_body = render_story_xhtml(ordinary)
+    uncontroversial_blocks, _ = contextual_selection(uncontroversial)
+    contested_blocks, _ = contextual_selection(contested)
+    contested_body = render_story_xhtml(contested)
+    assert story_presentation_type(ordinary) == "ordinary"
+    assert len(ordinary_blocks) == 2 and "Talking points" not in ordinary_body
+    assert story_presentation_type(uncontroversial) == "ordinary" and not uncontroversial_blocks
+    assert story_presentation_type(contested) == "contested/interpretive"
+    assert len(contested_blocks) == 2 and all(b.kind == "perspective" for b in contested_blocks)
+    assert "Perspectives" in contested_body
 
 
 def test_sources_choose_primary_plus_independent_deterministically():
@@ -811,6 +935,17 @@ def test_incomplete_dangling_block_is_removed_without_slicing_other_prose():
     assert "shifts memory toward" not in body and "—" not in body
     assert "The design lowers heat around the most demanding components." in body
     assert "The design lowers heat around the most demanding components." in story.content_blocks[2].text
+
+
+def test_complete_summary_sentence_survives_before_incomplete_upstream_tail():
+    story = normalize_story(_raw_story(
+        summary="Researchers published complete results. The explanation stops here—",
+    ), "science", "Science", CREATED)
+
+    body = render_story_xhtml(story)
+    assert "Researchers published complete results." in body
+    assert "The explanation stops here" not in body
+    assert "—" not in body
 
 
 def test_kagi_story_images_map_to_source_neutral_primary_then_secondary():

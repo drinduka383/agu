@@ -78,8 +78,8 @@ semiconductors = 1
 computer_engineering = 1
 "3d_technology" = 2
 
-# Ka’agu's Kagi profile projection currently ignores this block. Native agu
-# uses location, appetite, and policy; useful_categories remain descriptive.
+# Native agu and Ka’agu use location, appetite, and policy to assess local
+# stories; useful_categories describe the kinds of local developments wanted.
 [local_information]
 appetite = 3
 policy = "ordinary"

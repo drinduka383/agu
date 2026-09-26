@@ -85,9 +85,12 @@ class Edition:
     publication_date: date
     target_reading_minutes: int | None
     items: tuple[Item, ...]
+    reading_time_seconds: int | None = None
 
     @property
     def estimated_reading_minutes(self) -> int:
+        if self.reading_time_seconds is not None:
+            return (self.reading_time_seconds + 59) // 60
         return sum(item.estimated_reading_minutes for item in self.items)
 
 

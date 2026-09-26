@@ -26,10 +26,12 @@ from .kaagu_composition import (
     compose_corpus,
     contextual_selection,
     incomplete_blocks,
+    lead_blocks,
     render_story_xhtml,
     rendered_story_cost,
     rendered_story_word_count,
     representative_sources,
+    story_presentation_type,
 )
 from .models import PublicationConfig
 
@@ -99,12 +101,12 @@ def _render(
         story = plan_item.story
         decision = decision_by_id[story.id]
         support, selection_reason = contextual_selection(story)
-        summaries = [block for block in story.content_blocks if block.kind == "summary"
-                     and block not in incomplete_blocks(story)]
+        summaries = lead_blocks(story)
+        original_summaries = [block for block in story.content_blocks if block.kind == "summary"]
         incomplete = incomplete_blocks(story)
         body = render_story_xhtml(story)
         sources_match = re.search(r'<p class="sources">(.*?)</p>', body)
-        visible_blocks = tuple(summaries + list(support))
+        visible_blocks = (*summaries, *support)
         reps = representative_sources(story, visible_blocks)
         shown_image = item.image
         story_reports.append({
@@ -113,8 +115,18 @@ def _render(
             "category": plan_item.section,
             "reading_seconds": plan_item.estimated_reading_seconds,
             "visible_word_count": rendered_story_word_count(story),
+            "presentation_type": story_presentation_type(story),
+            "lead_word_count": len(re.findall(r"\b[\w'-]+\b", " ".join(b.text for b in summaries))),
+            "lead_paragraph_count": len(summaries),
             "profile_relevance": decision["profile_relevance"],
             "summary_retained": [block.text for block in summaries],
+            "summary_source_block_count": len(original_summaries),
+            "summary_source_blocks_not_rendered_verbatim": [
+                block.text for block in original_summaries
+                if " ".join(block.text.split()) not in " ".join(
+                    value.text for value in summaries
+                )
+            ],
             "supporting_blocks_selected": [
                 {"kind": block.kind, "heading": block.heading,
                  "display_date": block.display_date, "iso_date": block.iso_date, "text": block.text}
@@ -126,13 +138,17 @@ def _render(
                 if block.kind != "summary" and block not in support
             ],
             "selection_reason": selection_reason,
-            "incomplete_or_dangling_blocks_removed": [
+            "upstream_blocks_with_dangling_endings": [
                 {"kind": block.kind, "heading": block.heading, "text": block.text}
                 for block in incomplete
             ],
             "reader_visible_ends_are_complete": not any(
-                block in incomplete for block in summaries + list(support)
+                re.search(r"(?:—|–|-|:|;|…|\.{2,})\s*$", block.text)
+                for block in (*summaries, *support)
             ),
+            "visible_headings": [html.unescape(value) for value in
+                                 re.findall(r"<h3>(.*?)</h3>", body)],
+            "inline_citation_glyphs_removed": "↗" not in body,
             "image": {
                 "displayed": bool(shown_image and shown_image.data),
                 "caption": shown_image.caption if shown_image and shown_image.data else "",
