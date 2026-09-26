@@ -394,7 +394,7 @@ def test_bounded_fit_keeps_existing_profile_gate_semantics():
     assert profile_relevance(generic, profile)["passed"] is False
 
 
-def test_canonical_profile_matches_research_based_learning_interests():
+def test_canonical_profile_matches_research_learning_without_parenting_tips():
     from ereader_digest.config import load_reader_profile
     from ereader_digest.kaagu_composition import profile_relevance
 
@@ -413,6 +413,12 @@ def test_canonical_profile_matches_research_based_learning_interests():
 
     assert result["passed"] is True
     assert {"learner_autonomy", "critical_thinking", "curiosity_driven_learning"} <= matched
+
+    parenting_tips = normalize_story(_raw_story(
+        title="Screen use and learning: child development tips for parents",
+        summary="A parenting guide shares five ways to limit screen time.",
+    ), "science", "Science", CREATED)
+    assert profile_relevance(parenting_tips, profile)["passed"] is False
 
 
 def test_composite_broad_profile_interest_uses_rich_story_evidence():

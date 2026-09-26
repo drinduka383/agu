@@ -37,7 +37,6 @@ def test_prishtina_alpha_profile_compiles_deterministically():
         "curiosity_driven_learning": 3, "project_based_learning": 3,
         "hands_on_learning": 3, "educational_interventions": 3,
         "evidence_based_education": 3, "intrinsic_motivation": 2,
-        "child_development": 2, "screen_use_and_learning": 2,
         "technical_art": 2, "research_labs": 2, "design": 3,
         "interfaces": 3, "tactile_computing": 3, "physical_computing": 3,
         "philosophy": 2, "psychology": 2, "engineering": 3,

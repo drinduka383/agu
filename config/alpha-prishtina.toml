@@ -25,6 +25,8 @@ culture_arts = 2
 education = 3
 travel = 0
 
+# Child development and screen-use stay contextual under education/psychology:
+# this flat schema cannot require a learning link or research evidence.
 [specific_interests]
 robotics = 3
 biorobotics = 3
@@ -56,8 +58,6 @@ hands_on_learning = 3
 educational_interventions = 3
 evidence_based_education = 3
 intrinsic_motivation = 2
-child_development = 2
-screen_use_and_learning = 2
 design = 3
 interfaces = 3
 tactile_computing = 3
