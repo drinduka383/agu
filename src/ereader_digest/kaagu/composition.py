@@ -11,16 +11,16 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-from .continuity import (
+from ..continuity import (
     material_update_claims,
     merge_update_claims,
     new_update_claims,
     stored_update_claims,
     update_fingerprint,
 )
-from .discovery import has_term, profile_topic_matches, terms as profile_terms
-from .kaagu import KagiCorpus, canonical_source_url
-from .models import (
+from ..discovery import has_term, profile_topic_matches, terms as profile_terms
+from .adapter import KagiCorpus, canonical_source_url
+from ..models import (
     Edition,
     EditionItem,
     Item,

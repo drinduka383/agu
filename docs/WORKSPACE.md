@@ -1,0 +1,16 @@
+# Workspace layout
+
+Use two Git worktrees: `~/Projects/e-reader_app` on `main` for native agu and `~/Projects/e-reader_app-kaagu` on `experiment/kaagu` for the Kagi experiment. Both are the same Git repository and share the canonical `Story`, `Edition`, continuity, ReaderProfile, and EPUB infrastructure. Native discovery stays on `main`; Ka’agu’s adapter, composition, and CLI live under `src/ereader_digest/kaagu/`.
+
+Ka’agu captures one morning under `output/kaagu/YYYY-MM-DD/`: `snapshot/` holds immutable raw Kagi responses, manifests/checksums, captured history input, and the image cache; keep these for deterministic replay. `history.json` is continuity state and should also be preserved. `kaagu.epub`, `presentation.json`, and `diagnostics.json` are reproducible build outputs and may be replaced or regenerated.
+
+Replay offline from the Ka’agu worktree with:
+
+```bash
+.venv/bin/python -m ereader_digest.kaagu replay \
+  --snapshot output/kaagu/2026-09-25/snapshot \
+  --profile config/alpha-prishtina.toml \
+  --output /tmp/kaagu.epub
+```
+
+The root-level untracked `cool` path is unrelated user data; do not inspect, move, stage, delete, or modify it.

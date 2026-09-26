@@ -14,10 +14,10 @@ import httpx
 import pytest
 from PIL import Image
 
-from ereader_digest import kaagu
+from ereader_digest.kaagu import adapter as kaagu
 from ereader_digest.epub import build_epub
 from ereader_digest.kaagu import KagiCorpus, normalize_story
-from ereader_digest.kaagu_composition import (
+from ereader_digest.kaagu.composition import (
     compose_corpus,
     contextual_selection,
     incomplete_blocks,
@@ -26,7 +26,7 @@ from ereader_digest.kaagu_composition import (
     rendered_story_cost,
     rendered_story_word_count,
 )
-from ereader_digest.kaagu_cli import main as kaagu_main
+from ereader_digest.kaagu.cli import _default_snapshot_path, main as kaagu_main
 from ereader_digest.models import (
     LocalInformationPreferences,
     ArticleImage,
@@ -38,6 +38,12 @@ from ereader_digest.models import (
 
 NOW = datetime(2026, 9, 24, 8, tzinfo=UTC)
 CREATED = datetime(2026, 9, 23, 12, tzinfo=UTC)
+
+
+def test_default_snapshot_path_uses_dated_kaagu_folder():
+    output = Path("output/kaagu/2026-09-26/kaagu.epub")
+
+    assert _default_snapshot_path(output) == Path("output/kaagu/2026-09-26/snapshot")
 
 
 def _profile(target=1, maximum=2):
@@ -153,7 +159,7 @@ def test_merged_image_candidates_keep_all_story_images_before_article_fallbacks(
 
 
 def test_profile_gate_uses_story_content_and_rejects_category_only_or_generic_ai():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = ReaderProfile(
         target_reading_minutes=11, location="Prishtina", interests={
@@ -206,7 +212,7 @@ def test_profile_gate_preserves_input_ranking_among_relevant_stories():
 
 
 def test_profile_fit_rewards_specific_rich_evidence_over_generic_broad_mentions():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = replace(
         _profile(), interests={},
@@ -298,7 +304,7 @@ def _fit_profile():
 
 
 def test_profile_fit_bounds_weak_interest_accumulation_in_large_roundups():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = _fit_profile()
     strong = normalize_story(_raw_story(
@@ -328,7 +334,7 @@ def test_profile_fit_bounds_weak_interest_accumulation_in_large_roundups():
 
 
 def test_multiple_strong_specific_matches_improve_bounded_fit():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = _fit_profile()
     robotics = normalize_story(_raw_story(
@@ -353,7 +359,7 @@ def test_multiple_strong_specific_matches_improve_bounded_fit():
 
 
 def test_profile_fit_is_unchanged_by_repeated_blocks_or_irrelevant_sources():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     story = normalize_story(_raw_story(
         title="Researchers publish an unusual mechanism note",
@@ -380,7 +386,7 @@ def test_profile_fit_is_unchanged_by_repeated_blocks_or_irrelevant_sources():
 
 
 def test_bounded_fit_keeps_existing_profile_gate_semantics():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = _fit_profile()
     relevant = normalize_story(_raw_story(
@@ -399,7 +405,7 @@ def test_bounded_fit_keeps_existing_profile_gate_semantics():
 
 def test_canonical_profile_matches_research_learning_without_parenting_tips():
     from ereader_digest.config import load_reader_profile
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = load_reader_profile("config/alpha-prishtina.toml")
     story = normalize_story(_raw_story(
@@ -425,7 +431,7 @@ def test_canonical_profile_matches_research_learning_without_parenting_tips():
 
 
 def test_composite_broad_profile_interest_uses_rich_story_evidence():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = ReaderProfile(
         target_reading_minutes=11, location="Prishtina", interests={"health_medicine": 2},
@@ -446,7 +452,7 @@ def test_composite_broad_profile_interest_uses_rich_story_evidence():
 
 
 def test_local_profile_admits_useful_story_without_topical_match():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = replace(
         _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
@@ -472,7 +478,7 @@ def test_local_profile_admits_useful_story_without_topical_match():
 
 
 def test_locality_alone_does_not_admit_routine_news_or_override_policy():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = replace(
         _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
@@ -510,7 +516,7 @@ def test_locality_alone_does_not_admit_routine_news_or_override_policy():
 
 
 def test_local_policy_and_scope_do_not_change_nonlocal_topical_fit():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = replace(
         _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
@@ -542,7 +548,7 @@ def test_local_policy_and_scope_do_not_change_nonlocal_topical_fit():
 
 
 def test_nearby_local_utility_is_weaker_than_city_and_exclusions_still_apply():
-    from ereader_digest.kaagu_composition import profile_relevance
+    from ereader_digest.kaagu.composition import profile_relevance
 
     profile = replace(
         _profile(), city="Prishtina", country_region="Kosovo", location="Prishtina, Kosovo",
@@ -739,7 +745,7 @@ def test_many_summary_fragments_render_as_two_complete_paragraphs():
 
 
 def test_story_type_selects_concise_technical_and_scientific_support():
-    from ereader_digest.kaagu_composition import story_presentation_type
+    from ereader_digest.kaagu.composition import story_presentation_type
 
     technical = normalize_story(_raw_story(
         title="Linux preview enables Snapdragon X2 developers",
@@ -778,7 +784,7 @@ def test_story_type_selects_concise_technical_and_scientific_support():
 
 
 def test_ordinary_facts_are_unheaded_and_perspectives_need_real_contrast():
-    from ereader_digest.kaagu_composition import story_presentation_type
+    from ereader_digest.kaagu.composition import story_presentation_type
 
     ordinary = normalize_story(_raw_story(
         title="Chrome adds study tools",
@@ -1199,6 +1205,10 @@ def test_live_build_captures_only_selected_images_and_offline_replay_uses_cache(
         "--category", "tech", "--output", str(output),
     ]) == 0
     payload = json.loads(capsys.readouterr().out)
+    assert Path(payload["history_path"]) == tmp_path / "history.json"
+    assert Path(payload["history_path"]).is_file()
+    assert Path(payload["presentation_path"]).name == "presentation.json"
+    assert Path(payload["diagnostics_path"]).name == "diagnostics.json"
     report = json.loads(Path(payload["presentation_path"]).read_text())
     cache = json.loads((snapshot / "image-cache" / "manifest.json").read_text())
 
@@ -1355,6 +1365,8 @@ def test_cli_replay_makes_no_network_calls(tmp_path, monkeypatch, capsys):
     ]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert output.is_file()
+    assert Path(payload["presentation_path"]).name == "presentation.json"
+    assert Path(payload["diagnostics_path"]).name == "diagnostics.json"
     assert payload["snapshot_path"] == str(snapshot.resolve())
     first_epub = output.read_bytes()
     first_report = json.loads(Path(payload["presentation_path"]).read_text())

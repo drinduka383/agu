@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import UTC, datetime
 from dataclasses import replace
 import hashlib
 import html
@@ -13,16 +12,16 @@ import sys
 
 import httpx
 
-from .config import load_reader_profile
-from .epub import build_epub
-from .kaagu import (
+from ..config import load_reader_profile
+from ..epub import build_epub
+from .adapter import (
     capture_selected_images,
     capture_snapshot,
     image_cache_diagnostic,
     load_snapshot,
     stories_needing_images,
 )
-from .kaagu_composition import (
+from .composition import (
     compose_corpus,
     contextual_selection,
     incomplete_blocks,
@@ -33,7 +32,7 @@ from .kaagu_composition import (
     representative_sources,
     story_presentation_type,
 )
-from .models import PublicationConfig
+from ..models import PublicationConfig
 
 
 def _read_json(path: Path, default: dict) -> dict:
@@ -255,9 +254,9 @@ def _render(
             "image_candidates": sum(len(story.image_candidates) for story in preserved_stories),
         },
     }
-    presentation_path = output.with_suffix(".presentation.json")
+    presentation_path = output.parent / "presentation.json"
     _write_json(presentation_path, report)
-    diagnostics_path = output.with_suffix(".diagnostics.json")
+    diagnostics_path = output.parent / "diagnostics.json"
     diagnostics = {
         "batch_id": corpus.batch_id,
         "snapshot_path": str(snapshot_path.resolve()),
@@ -294,8 +293,7 @@ def _render(
 
 
 def _default_snapshot_path(output: Path) -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    return output.parent / "kaagu-snapshots" / stamp
+    return output.parent / "snapshot"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -319,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
-            history_path = args.history or args.output.parent / f"{args.profile.stem}-kaagu-history.json"
+            history_path = args.history or args.output.parent / "history.json"
             history = _read_json(history_path, {"schema": 1, "stories": {}})
             snapshot_path = args.snapshot or _default_snapshot_path(args.output)
             capture_snapshot(tuple(args.category), snapshot_path, history=history, language=args.language)

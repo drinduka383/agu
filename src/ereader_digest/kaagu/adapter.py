@@ -14,9 +14,9 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 import httpx
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .http_client import safe_error
-from .images import MAX_DIMENSION, MAX_DOWNLOAD_BYTES, MAX_PACKAGED_BYTES, prepare_image
-from .models import (
+from ..http_client import safe_error
+from ..images import MAX_DIMENSION, MAX_DOWNLOAD_BYTES, MAX_PACKAGED_BYTES, prepare_image
+from ..models import (
     ArticleImage,
     Item,
     Story,
@@ -267,7 +267,7 @@ def load_snapshot(path: Path) -> KagiCorpus:
                 stories.append(story)
     merged = merge_category_duplicates(tuple(stories))
     merged = _load_cached_images(root, merged)
-    from .kaagu_composition import rendered_story_cost
+    from .composition import rendered_story_cost
     merged = tuple(replace(story, options=(PresentationOption("standard", rendered_story_cost(story)[0]),))
                     for story in merged)
     return KagiCorpus(str(manifest["batch_id"]), created_at, tuple(categories), merged, root)
@@ -912,7 +912,7 @@ def normalize_story(
             _image_candidates(raw),
         ),
     )
-    from .kaagu_composition import rendered_story_cost
+    from .composition import rendered_story_cost
     seconds, _ = rendered_story_cost(story)
     return replace(story, options=(PresentationOption("standard", seconds),))
 
@@ -986,7 +986,7 @@ def merge_category_duplicates(stories: tuple[Story, ...]) -> tuple[Story, ...]:
             content_blocks=tuple(blocks), provenance=provenance,
             image_candidates=image_candidates,
         )
-        from .kaagu_composition import rendered_story_cost
+        from .composition import rendered_story_cost
         seconds, _ = rendered_story_cost(merged)
         result.append(replace(merged, options=(PresentationOption("standard", seconds),)))
     return tuple(result)

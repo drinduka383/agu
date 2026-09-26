@@ -93,6 +93,10 @@ Open the issue from a file manager, or with Calibre:
 ebook-viewer output/agu-morning-edition-YYYY-MM-DD.epub
 ```
 
+## Workspaces
+
+See [the workspace guide](docs/WORKSPACE.md) for the native agu and Ka’agu worktree layout, shared code, captured snapshots, offline replay, and generated-output policy.
+
 ## Architecture
 
 The distribution and primary command are named `agu`. The Python package remains
