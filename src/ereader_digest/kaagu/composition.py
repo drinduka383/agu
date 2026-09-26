@@ -65,6 +65,13 @@ _CONTRAST_CUES = re.compile(
 )
 _BACKGROUND_CUES = re.compile(r"\b(?:first|previously|formerly|for decades|since|history|origins?|long-standing|began)\b", re.I)
 _INCOMPLETE_END = re.compile(r"(?:—|–|-|:|;|…|\.{2,})\s*$")
+_PROSE_CLAUSE = re.compile(
+    r"\b(?:am|is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|may|might|must|"
+    r"says?|uses?|finds?|found|shows?|reports?|adds?|allows?|provides?|supports?|includes?|delivers?|"
+    r"links?|creates?|compares?|measures?|describes?|announces?|reaches?|suggests?|indicates?|offers?|"
+    r"estimates?|warns?|expects?|produces?|reduces?|improves?)\b|\b[a-z]{4,}ed\b", re.I,
+)
+_SPECIFICATION_VALUE = re.compile(r":\s*\d[\d,.]*(?:\s+[a-z][\w%/.-]*){0,5}$", re.I)
 _AI_MECHANISM = re.compile(
     r"\b(?:agent|algorithm|architecture|benchmark|code|dataset|evaluation|GPU|inference|"
     r"machine learning|model|neural|parameter|reasoning|token|training|transformer|weight)\b",
@@ -474,7 +481,23 @@ def _render_cited_text(block: StoryContentBlock, sources: dict[str, Item]) -> st
         item = sources.get(citation.source_item_key)
         if item is None or not item.canonical_url:
             raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
-    return html.escape(re.sub(r"\s+([,.;:!?])", r"\1", block.text))
+    text = re.sub(r"\s+([,.;:!?])", r"\1", block.text)
+    trimmed = text.rstrip()
+    quote_trimmed = re.sub(r"[\"'’”»]+$", "", trimmed)
+    terminal = re.search(r"[.!?。！？][\"'’”»)\]}]*$", trimmed)
+    words = re.findall(r"\b[\w'-]+\b", trimmed)
+    if (not terminal and not _INCOMPLETE_END.search(quote_trimmed)
+            and len(words) >= 4 and _PROSE_CLAUSE.search(trimmed)
+            and not (len(words) <= 10 and _SPECIFICATION_VALUE.search(trimmed))
+            and not re.fullmatch(r"(?:https?://|www\.)\S+", trimmed, re.I)
+            and not (trimmed.startswith("`") and trimmed.endswith("`"))):
+        closing_quotes = re.search(r"[\"'’”»]+$", trimmed)
+        if closing_quotes:
+            trimmed = trimmed[:closing_quotes.start()] + "." + closing_quotes.group()
+        else:
+            trimmed += "."
+        text = trimmed + text[len(text.rstrip()):]
+    return html.escape(text)
 
 
 def render_story_xhtml(story: Story) -> str:

@@ -943,6 +943,32 @@ def test_incomplete_dangling_block_is_removed_without_slicing_other_prose():
     assert "The design lowers heat around the most demanding components." in story.content_blocks[2].text
 
 
+def test_reader_prose_gets_terminal_period_without_punctuating_fragments():
+    story = normalize_story(_raw_story(
+        title="Snapdragon cache redesign improves task handoffs",
+        summary="Qualcomm described a cache redesign for AI workloads",
+        technical_details=[
+            "FlexCache cache: The sixth-generation Snapdragon 8 series uses a shared cache pool for handoffs",
+            "NPU throughput: 80 trillion operations per second",
+            "Short hardware label",
+        ],
+    ), "tech", "Technology", CREATED)
+    story = replace(story, content_blocks=story.content_blocks + (
+        StoryContentBlock(kind="summary", text="The benchmark changed?"),
+        StoryContentBlock(kind="summary", text="The researchers announced a second result!"),
+    ))
+
+    body = render_story_xhtml(story)
+
+    assert "Qualcomm described a cache redesign for AI workloads." in body
+    assert "shared cache pool for handoffs." in body
+    assert "80 trillion operations per second</li>" in body
+    assert "Short hardware label</li>" in body
+    assert "The benchmark changed? The researchers announced a second result!</p>" in body
+    assert "The benchmark changed?." not in body
+    assert "The researchers announced a second result!</p>" in body
+
+
 def test_complete_summary_sentence_survives_before_incomplete_upstream_tail():
     story = normalize_story(_raw_story(
         summary="Researchers published complete results. The explanation stops here—",
