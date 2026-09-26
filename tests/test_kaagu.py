@@ -394,6 +394,27 @@ def test_bounded_fit_keeps_existing_profile_gate_semantics():
     assert profile_relevance(generic, profile)["passed"] is False
 
 
+def test_canonical_profile_matches_research_based_learning_interests():
+    from ereader_digest.config import load_reader_profile
+    from ereader_digest.kaagu_composition import profile_relevance
+
+    profile = load_reader_profile("config/alpha-prishtina.toml")
+    story = normalize_story(_raw_story(
+        title=("Controlled classroom study measures learner autonomy, critical thinking, "
+               "and curiosity driven learning"),
+        summary=("Researchers compared teaching approaches and measured learner autonomy, "
+                 "critical thinking, and curiosity driven learning."),
+        scientific_significance=("The classroom intervention reported measurable learning outcomes "
+                                 "from a project-based activity."),
+    ), "science", "Science", CREATED)
+
+    result = profile_relevance(story, profile)
+    matched = {match["interest"] for match in result["matched_interests"]}
+
+    assert result["passed"] is True
+    assert {"learner_autonomy", "critical_thinking", "curiosity_driven_learning"} <= matched
+
+
 def test_composite_broad_profile_interest_uses_rich_story_evidence():
     from ereader_digest.kaagu_composition import profile_relevance
 

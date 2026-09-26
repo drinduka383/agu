@@ -22,31 +22,38 @@ def test_prishtina_alpha_profile_compiles_deterministically():
     assert first.broad_interests == {
         "local_community": 0, "national_affairs": 1, "world_affairs": 1,
         "politics_government": 0, "business_economy": 1, "technology": 2,
-        "science": 3, "health_medicine": 3, "environment_climate": 1,
+        "science": 3, "health_medicine": 2, "environment_climate": 1,
         "sports": 0, "culture_arts": 2, "education": 3, "travel": 0,
     }
     assert first.specific_interests == {
         "robotics": 3, "biorobotics": 3, "prosthetics": 3, "biomechanics": 3,
         "biomedical": 3, "rehabilitation_engineering": 3, "mechatronics": 3,
         "human_machine_interfaces": 3, "wearable_assistive_systems": 3,
-        "tendon_driven_mechanisms": 3, "actuators": 2, "control_systems": 2,
-        "electromyography": 3, "emg": 3, "biosignals": 3, "bioinformatics": 3,
-        "open_source": 3,
-        "software_projects": 2, "artificial_intelligence": 3,
-        "engineering_education": 3, "pedagogy": 3, "academic_culture": 2,
-        "student_agency": 2, "design": 3, "interfaces": 2,
-        "tactile_computing": 2, "physical_computing": 2, "philosophy": 2,
-        "psychology": 2, "engineering": 3, "computer_architecture": 1,
+        "tendon_driven_mechanisms": 3, "actuators": 3, "control_systems": 2,
+        "emg": 3, "biosignals": 3, "bioinformatics": 3,
+        "open_source": 3, "software_projects": 3, "artificial_intelligence": 3,
+        "engineering_education": 3, "pedagogy": 3, "academic_culture": 3,
+        "student_agency": 3, "learner_autonomy": 3, "critical_thinking": 3,
+        "curiosity_driven_learning": 3, "project_based_learning": 3,
+        "hands_on_learning": 3, "educational_interventions": 3,
+        "evidence_based_education": 3, "intrinsic_motivation": 2,
+        "child_development": 2, "screen_use_and_learning": 2,
+        "technical_art": 2, "research_labs": 2, "design": 3,
+        "interfaces": 3, "tactile_computing": 3, "physical_computing": 3,
+        "philosophy": 2, "psychology": 2, "engineering": 3,
+        "computer_architecture": 1,
         "risc_v": 1, "fpga": 1, "nvidia": 1, "arm": 1,
-        "apple_silicon": 1, "intel": 1, "semiconductors": 2,
-        "computer_engineering": 2, "3d_technology": 2,
+        "apple_silicon": 1, "intel": 1, "semiconductors": 1,
+        "computer_engineering": 1, "3d_technology": 2,
     }
     assert first.exclusions == ("influencers", "crime")
     assert first.world_news_appetite == 1
     assert first.local_information == LocalInformationPreferences(
-        appetite=2, policy="ordinary", useful_categories=(
-            "education", "science", "research", "culture", "maker_projects",
-            "university", "design", "art", "opportunities",
+        appetite=3, policy="ordinary", useful_categories=(
+            "education", "university", "science_research", "technology_engineering",
+            "startups", "maker_spaces", "student_opportunities", "scholarships_grants",
+            "conferences_workshops", "public_events", "design_art_culture",
+            "civic_infrastructure", "public_services", "local_economy",
         ),
     )
 
