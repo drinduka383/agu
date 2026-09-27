@@ -72,6 +72,36 @@ _PROSE_CLAUSE = re.compile(
     r"estimates?|warns?|expects?|produces?|reduces?|improves?)\b|\b[a-z]{4,}ed\b", re.I,
 )
 _SPECIFICATION_VALUE = re.compile(r":\s*\d[\d,.]*(?:\s+[a-z][\w%/.-]*){0,5}$", re.I)
+_TECHNICAL_DETAIL_FEATURES = (
+    ("mechanism and control", re.compile(
+        r"\b(?:actuator|mechanism|controller|control policy|torque|sensor|tendon|"
+        r"closed.loop|feedback|signal|interface|motor|coupling|workaround|"
+        r"link.shortener|shortened URLs?|screenshot service|screenshot channel|"
+        r"split code|escape route)\b", re.I,
+    )),
+    ("architecture and implementation", re.compile(
+        r"\b(?:architecture|implemented|integration|integrated|hardware|firmware|"
+        r"protocol|algorithm|pipeline|simulation|sim.to.real|API|inference|sandbox|"
+        r"network access|message board|package.management|identity|computing environment|"
+        r"workspace|service account|memory)\b", re.I,
+    )),
+    ("experimental setup", re.compile(
+        r"\b(?:experiment|experimental|trial|participants|subjects|tested|evaluation|"
+        r"protocol|gait speed|simulation|sim.to.real)\b", re.I,
+    )),
+    ("quantitative result", re.compile(
+        r"\b\d+(?:,\d{3})*(?:\.\d+)?\b",
+    )),
+    ("constraint or limitation", re.compile(
+        r"\b(?:constraint|limitation|limited|trade.?off|latency|power budget|"
+        r"energy use|error rate|failure mode|robustness|accuracy|variability)\b", re.I,
+    )),
+)
+_BASIC_TECHNICAL_EXPLANATION = re.compile(
+    r"\b(?:is|refers to|defined as)\s+(?:a|an|the)\s+"
+    r"(?:[\w-]+\s+){0,2}(?:type|kind|form|wearable|device|system)\b",
+    re.I,
+)
 _AI_MECHANISM = re.compile(
     r"\b(?:agent|algorithm|architecture|benchmark|code|dataset|evaluation|GPU|inference|"
     r"machine learning|model|neural|parameter|reasoning|token|training|transformer|weight)\b",
@@ -186,8 +216,13 @@ def lead_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
     result = []
     seen: list[set[str]] = []
     subject = _terms(story.title)
+    preserve_source_abstract = any(p.source_system == "pubmed" for p in story.provenance)
     for block in story.content_blocks:
         if block.kind != "summary":
+            continue
+        if block.heading or preserve_source_abstract:
+            if block.text.strip() and not _INCOMPLETE_END.search(block.text):
+                result.append(block)
             continue
         parts = []
         citations = []
@@ -222,7 +257,7 @@ def lead_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
                     ))
         if parts:
             result.append(replace(block, text=" ".join(parts), citations=tuple(citations)))
-    if len(result) <= 2:
+    if len(result) <= 2 or preserve_source_abstract or any(block.heading for block in result):
         return tuple(result)
     text = result[1].text
     citations = list(result[1].citations)
@@ -253,6 +288,11 @@ def _ranked_blocks(
         relevance = len(terms & subject)
         numbers = len(re.findall(r"\b\d+(?:\.\d+)?(?:%|°[CF]?|[A-Za-z]{1,4})?\b", block.text))
         score = len(novel) * 2 + relevance * 5 + min(numbers, 4) * 4 + len(block.citations) * 3
+        if block.kind == "technical_detail":
+            features = _technical_detail_features(block.text)
+            score += min(len(features), 3) * 14
+            if _BASIC_TECHNICAL_EXPLANATION.search(block.text):
+                score -= 24
         ranked.append((score, relevance, len(novel), -index, block))
     selected = []
     selected_terms = []
@@ -269,6 +309,56 @@ def _ranked_blocks(
         if len(selected) == limit:
             break
     return tuple(selected)
+
+
+def _technical_detail_features(text: str) -> tuple[str, ...]:
+    return tuple(label for label, pattern in _TECHNICAL_DETAIL_FEATURES if pattern.search(text))
+
+
+def block_selection_basis(block: StoryContentBlock) -> str:
+    if block.kind == "technical_detail":
+        features = _technical_detail_features(block.text)
+        if features:
+            return "preferred for " + ", ".join(features)
+        return "novel technical detail not repeated in the lead"
+    if block.kind == "scientific_detail":
+        return "source-supplied scientific result, limitation, or interpretation"
+    if block.kind == "talking_point":
+        return "useful fact not already stated in the lead"
+    if block.kind == "timeline":
+        return "material milestone needed to explain the current development"
+    if block.kind == "perspective":
+        return "distinct interpretation relevant to the development"
+    return "specific context needed to understand the development"
+
+
+def navigation_title(title: str) -> str | None:
+    """Create a faithful short TOC label only when the supplied title is too long."""
+    if len(title) <= 72:
+        return None
+    value = title.rstrip(".")
+    review = re.match(r"^From .*?:\s*A Critical Review of\s+(.+)$", value, re.I)
+    learning = re.match(r"^Learning a\s+(.+?)\s+Via\s+(.+)$", value, re.I)
+    benchmark = re.match(r"^([^:]+):\s*Benchmarking\s+(.+?)\s+Across\s+.+$", value, re.I)
+    neural = re.match(
+        r"^Neural Interfaces for Bidirectional Sensory Restoration in Limb Prostheses",
+        value, re.I,
+    )
+    if review:
+        value = review.group(1)
+        value = re.sub(r"([\w-]+) Fusion Brain-Computer Interfaces", r"\1 interfaces", value)
+        value = re.sub(r"\bfor\s+(.+)$", lambda match: "for " + match.group(1).lower(), value)
+    elif learning:
+        subject = re.sub(r"\s+Control Policy$", "", learning.group(1), flags=re.I)
+        value = f"{subject} via {learning.group(2)}"
+    elif benchmark:
+        value = f"{benchmark.group(1)}: {benchmark.group(2)}"
+    elif neural:
+        value = "Neural interfaces for sensory restoration in limb prostheses"
+    if len(value) <= 72:
+        return value
+    value = value[:72].rsplit(" ", 1)[0].rstrip(" ,:;—-")
+    return value or title[:72]
 
 
 def _timeline_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
@@ -363,6 +453,11 @@ def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], 
     if selected_details:
         family = "scientific" if any(block.kind == "scientific_detail" for block in selected_details) else "technical"
         reasons.append(f"selected {len(selected_details)} nonredundant {family} details")
+        if family == "technical":
+            reasons.append(
+                "prioritized mechanism, implementation, experimental setup, quantitative results, "
+                "and constraints where supplied"
+            )
     if any(block.kind == "talking_point" for block in selected):
         reasons.append("added novel factual talking points")
     if contrastive and len(labels) >= 2 and any(block.kind == "perspective" for block in selected):
@@ -509,16 +604,17 @@ def render_story_xhtml(story: Story) -> str:
     output: list[str] = []
     for block in summaries:
         cited = _render_cited_text(block, sources)
-        output.append(f'<p class="summary">{cited}</p>')
+        label = f"<strong>{html.escape(block.heading)}:</strong> " if block.heading else ""
+        output.append(f'<p class="summary">{label}{cited}</p>')
 
     technical = [block for block in supporting if block.kind == "technical_detail"]
     if technical:
-        output.append('<section><h3>Technical details</h3><ul>')
+        output.append('<section><h3 class="editorial-label">Technical details</h3><ul>')
         output.extend(f"<li>{_render_cited_text(block, sources)}</li>" for block in technical)
         output.append("</ul></section>")
     scientific = [block for block in supporting if block.kind == "scientific_detail"]
     if scientific:
-        output.append('<section><h3>Scientific significance</h3><ul>')
+        output.append('<section><h3 class="editorial-label">Scientific significance</h3><ul>')
         output.extend(f"<li>{_render_cited_text(block, sources)}</li>" for block in scientific)
         output.append("</ul></section>")
 
@@ -1187,7 +1283,7 @@ def compose_corpus(
             title=story.title, author=None, published_at=story.published_at,
             first_seen_at=corpus.created_at, body_xhtml=body,
             has_full_feed_content=False, estimated_reading_minutes=max(1, (cost + 30) // 60),
-            image=image, section=section,
+            image=image, section=section, navigation_title=navigation_title(story.title),
         ))
 
     next_history = {"schema": 1, "stories": dict(prior)}

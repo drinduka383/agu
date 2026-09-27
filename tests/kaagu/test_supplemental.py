@@ -11,7 +11,7 @@ import pytest
 
 from ereader_digest.kaagu import adapter as kagi
 from ereader_digest.kaagu import supplemental
-from ereader_digest.kaagu.composition import compose_corpus
+from ereader_digest.kaagu.composition import compose_corpus, render_story_xhtml
 from ereader_digest.kaagu.cli import main as kaagu_main
 from ereader_digest.models import LocalInformationPreferences, ReaderProfile
 
@@ -110,11 +110,47 @@ def test_pubmed_maps_abstract_authors_journal_and_publication_type():
 
     assert story.id.startswith("kaagu:pubmed:")
     assert story.provenance[0].record_id == "123456"
-    assert story.content_blocks[0].text == "METHODS: We evaluated the interface in a small study. RESULTS: The classifier improved grasp selection."
+    assert [(block.heading, block.text) for block in story.content_blocks] == [
+        ("METHODS", "We evaluated the interface in a small study."),
+        ("RESULTS", "The classifier improved grasp selection."),
+    ]
+    body = render_story_xhtml(story)
+    assert '<strong>METHODS:</strong> We evaluated the interface in a small study.' in body
+    assert '<strong>RESULTS:</strong> The classifier improved grasp selection.' in body
     assert story.source_items[0].author == "Ada One"
     assert story.source_items[0].published_at == datetime(2026, 9, 20, tzinfo=UTC)
     assert story.provenance[0].record_type == "Clinical Trial; Journal Article"
     assert dict(story.provenance[0].record_metadata)["journal"] == "Journal of Rehabilitation Engineering"
+
+
+def test_pubmed_preserves_inline_abstract_labels_but_not_unstructured_abstracts():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    raw = b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>111</PMID><Article>
+      <ArticleTitle>Neural interface review</ArticleTitle><Abstract><AbstractText>
+      Background: Sensory feedback can improve prosthetic function. Methods: The authors reviewed clinical studies.
+      Results: Small trials showed improved recognition. Conclusions: Long-term outcomes remain uncertain.
+      </AbstractText></Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>'''
+    structured = supplemental.normalize_pubmed_records(raw, captured_at)[0]
+    assert [(block.heading, block.text) for block in structured.content_blocks] == [
+        ("Background", "Sensory feedback can improve prosthetic function."),
+        ("Methods", "The authors reviewed clinical studies."),
+        ("Results", "Small trials showed improved recognition."),
+        ("Conclusions", "Long-term outcomes remain uncertain."),
+    ]
+    body = render_story_xhtml(structured)
+    assert body.count('class="summary"') == 4
+    assert body.count("<strong>") == 4
+
+    unstructured = supplemental.normalize_pubmed_records(
+        b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>112</PMID><Article>
+        <ArticleTitle>EEG-EMG rehabilitation review</ArticleTitle><Abstract><AbstractText>
+        This review studies wearable EEG and EMG fusion for stroke rehabilitation.
+        </AbstractText></Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>''',
+        captured_at,
+    )[0]
+    assert len(unstructured.content_blocks) == 1
+    assert unstructured.content_blocks[0].heading is None
+    assert "<strong>" not in render_story_xhtml(unstructured)
 
 
 def test_eric_and_mit_records_map_supplied_metadata_without_scraping():

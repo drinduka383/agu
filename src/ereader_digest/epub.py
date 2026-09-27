@@ -22,6 +22,7 @@ article { margin: 0 0 2em; }
 .meta { font-size: 0.85em; font-style: italic; }
 .issue-date { font-style: italic; }
 .section-label { font-weight: 700; }
+.editorial-label { font-family: sans-serif; font-size: 0.95em; font-weight: 700; margin: 0.6em 0 0.25em; }
 .source-link, .code-note { font-size: 0.9em; }
 figure { margin: 1em 0; }
 figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
@@ -122,7 +123,7 @@ def _navigation(
         target = f"section-{index:03d}-{_slug(source)}.xhtml"
         articles = "".join(
             f'<li><a href="{target}#{_article_id(item)}">'
-            f'{html.escape(textwrap.shorten(item.title, width=72, placeholder="…"))}</a></li>'
+            f'{html.escape(textwrap.shorten(item.navigation_title or item.title, width=72, placeholder="…"))}</a></li>'
             for item in items
         )
         entries.append(

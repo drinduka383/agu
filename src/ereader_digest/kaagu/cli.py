@@ -21,6 +21,7 @@ from .adapter import (
     stories_needing_images,
 )
 from .composition import (
+    block_selection_basis,
     compose_corpus,
     contextual_selection,
     incomplete_blocks,
@@ -111,6 +112,7 @@ def _render(
         shown_image = item.image
         story_reports.append({
             "title": story.title,
+            "navigation_title": item.navigation_title or story.title,
             "story_id": story.id,
             "provider": decision["provider"],
             "providers": decision["providers"],
@@ -129,6 +131,9 @@ def _render(
             "lead_paragraph_count": len(summaries),
             "profile_relevance": decision["profile_relevance"],
             "summary_retained": [block.text for block in summaries],
+            "summary_sections": [
+                {"heading": block.heading, "text": block.text} for block in summaries
+            ],
             "summary_source_block_count": len(original_summaries),
             "summary_source_blocks_not_rendered_verbatim": [
                 block.text for block in original_summaries
@@ -138,7 +143,8 @@ def _render(
             ],
             "supporting_blocks_selected": [
                 {"kind": block.kind, "heading": block.heading,
-                 "display_date": block.display_date, "iso_date": block.iso_date, "text": block.text}
+                 "display_date": block.display_date, "iso_date": block.iso_date,
+                 "text": block.text, "selection_basis": block_selection_basis(block)}
                 for block in support
             ],
             "supporting_blocks_omitted": [
@@ -156,7 +162,7 @@ def _render(
                 for block in (*summaries, *support)
             ),
             "visible_headings": [html.unescape(value) for value in
-                                 re.findall(r"<h3>(.*?)</h3>", body)],
+                                 re.findall(r"<h3\b[^>]*>(.*?)</h3>", body)],
             "inline_citation_glyphs_removed": "↗" not in body,
             "image": {
                 "displayed": bool(shown_image and shown_image.data),

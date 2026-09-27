@@ -81,6 +81,7 @@ def _story(
     author: str | None = None, group_id: str, group_label: str,
     record_type: str, metadata: tuple[tuple[str, str], ...] = (),
     topics: tuple[str, ...] = (),
+    summary_blocks: tuple[StoryContentBlock, ...] | None = None,
 ) -> Story | None:
     title = _plain(title)
     canonical = canonical_source_url(url)
@@ -94,7 +95,9 @@ def _story(
         first_seen_at=captured_at, body_xhtml="", has_full_feed_content=False,
         estimated_reading_minutes=1, section=group_label,
     )
-    blocks = (StoryContentBlock("summary", _plain(summary)),) if _plain(summary) else ()
+    blocks = summary_blocks if summary_blocks is not None else (
+        (StoryContentBlock("summary", _plain(summary)),) if _plain(summary) else ()
+    )
     provenance = StoryProvenance(
         provider, record_id, group_id, group_label, canonical, None, captured_at,
         record_type, metadata,
@@ -164,6 +167,35 @@ def _pubmed_date(node: ET.Element | None) -> datetime | None:
         return datetime(int(match.group()), 1, 1, tzinfo=UTC)
 
 
+_ABSTRACT_LABELS = (
+    "Background", "Objective", "Purpose", "Importance", "Methods", "Design",
+    "Participants", "Intervention", "Results", "Findings", "Conclusions",
+)
+_ABSTRACT_LABEL = re.compile(r"(" + "|".join(_ABSTRACT_LABELS) + r")\s*:", re.I)
+
+
+def _pubmed_abstract_sections(text: str) -> tuple[tuple[str | None, str], ...]:
+    """Split only explicit PubMed structured-abstract labels; leave prose intact otherwise."""
+    matches = []
+    for match in _ABSTRACT_LABEL.finditer(text):
+        label = match.group(1)
+        if not (label.isupper() or label[0].isupper()):
+            continue
+        prefix = text[:match.start()].rstrip()
+        if prefix and prefix[-1] not in ".!?":
+            continue
+        matches.append(match)
+    if not matches or matches[0].start() != 0:
+        return ((None, text),) if text else ()
+    sections = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        body = text[match.end():end].strip()
+        if body:
+            sections.append((match.group(1), body))
+    return tuple(sections) or ((None, text),)
+
+
 def normalize_pubmed_records(raw: bytes, captured_at: datetime) -> tuple[Story, ...]:
     root = ET.fromstring(raw)
     result = []
@@ -174,13 +206,19 @@ def normalize_pubmed_records(raw: bytes, captured_at: datetime) -> tuple[Story, 
             continue
         title = _plain("".join(article_node.find("ArticleTitle").itertext())
                        if article_node.find("ArticleTitle") is not None else "")
-        abstract_parts = []
+        abstract_blocks = []
         for part in article_node.findall("./Abstract/AbstractText"):
             text = _plain("".join(part.itertext()))
             label = _plain(part.get("Label"))
             if text:
-                abstract_parts.append(f"{label}: {text}" if label else text)
-        abstract = " ".join(abstract_parts)
+                if label:
+                    text = re.sub(r"^" + re.escape(label) + r"\s*:\s*", "", text, count=1, flags=re.I)
+                    abstract_blocks.append(StoryContentBlock("summary", text, heading=label))
+                else:
+                    abstract_blocks.extend(
+                        StoryContentBlock("summary", body, heading=section)
+                        for section, body in _pubmed_abstract_sections(text)
+                    )
         author_names = []
         for author in article_node.findall("./AuthorList/Author"):
             name = _plain(author.findtext("CollectiveName") or " ".join(filter(None, (
@@ -195,12 +233,13 @@ def normalize_pubmed_records(raw: bytes, captured_at: datetime) -> tuple[Story, 
         record_type = "; ".join(types) or "PubMed record"
         story = _story(
             "pubmed", "PubMed", pmid, title, f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else "",
-            captured_at, summary=abstract, published_at=published,
+            captured_at, published_at=published,
             author="; ".join(author_names) or None, group_id="pubmed", group_label="PubMed",
             record_type=record_type,
             metadata=tuple((key, value) for key, value in (
                 ("journal", journal), ("publication_types", "; ".join(types)),
             ) if value),
+            summary_blocks=tuple(abstract_blocks),
         )
         if story:
             result.append(story)

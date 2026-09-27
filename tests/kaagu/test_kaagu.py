@@ -21,6 +21,7 @@ from ereader_digest.kaagu.composition import (
     compose_corpus,
     contextual_selection,
     incomplete_blocks,
+    navigation_title,
     representative_sources,
     render_story_xhtml,
     rendered_story_cost,
@@ -783,6 +784,70 @@ def test_story_type_selects_concise_technical_and_scientific_support():
     assert "Scientific significance" in scientific_body and "Trivia" not in scientific_body
 
 
+def test_technical_support_prefers_mechanism_measurements_and_constraints():
+    from ereader_digest.kaagu.composition import block_selection_basis
+
+    story = normalize_story(_raw_story(
+        title="Hip exoskeleton control policy",
+        summary="Researchers tested a speed-adaptive hip exoskeleton.",
+        technical_details=[
+            "An exoskeleton is an external wearable device that supports a person's movement. "
+            "The frame weighs 3.2 kg and fits over clothing.",
+            "The controller estimates stance from shoe-pressure sensors and applies hip torque "
+            "120 ms before toe-off.",
+            "A simulated-to-real policy adapts its torque profile to walking speed and step transitions.",
+            "The authors measured assistive torque across three gait speeds and report a peak of 18 N·m.",
+        ],
+    ), "science", "Science", CREATED)
+    selected, reason = contextual_selection(story)
+    texts = [block.text for block in selected]
+
+    assert len(selected) == 3
+    assert all("wearable device" not in text for text in texts)
+    assert any("shoe-pressure sensors" in text for text in texts)
+    assert any("simulated-to-real policy" in text for text in texts)
+    assert any("gait speeds" in text for text in texts)
+    assert "prioritized mechanism, implementation" in reason
+    assert any("mechanism and control" in block_selection_basis(block) for block in selected)
+
+
+def test_academic_navigation_label_is_concise_and_article_title_stays_authoritative(tmp_path):
+    title = (
+        "From Signal Stacking to Dynamic Coupling: A Critical Review of Wearable "
+        "EEG-EMG Fusion Brain-Computer Interfaces for Stroke Rehabilitation."
+    )
+    label = navigation_title(title)
+    assert label and len(label) < 72
+    assert "EEG-EMG" in label and "stroke rehabilitation" in label
+    assert navigation_title("Short, already clear headline") is None
+    assert navigation_title(
+        "Learning a Speed-adaptive Hip Exoskeleton Control Policy Via Sim-to-real Reinforcement Learning"
+    ) == "Speed-adaptive Hip Exoskeleton via Sim-to-real Reinforcement Learning"
+    generic_learning_label = navigation_title(
+        "Learning a Sparse-control Robot Policy for Multi-condition User Preferences Via Online Reinforcement Learning"
+    )
+    assert generic_learning_label and generic_learning_label.startswith("Sparse-control Robot")
+    assert "Speed-adaptive" not in generic_learning_label
+
+    story = normalize_story(_raw_story(title=title), "tech", "Technology", CREATED)
+    profile = replace(_profile(), interests={"technology": 2, "interfaces": 3},
+                      specific_interests={"interfaces": 3})
+    edition = compose_corpus(_corpus((story,)), profile, "test", now=NOW).edition
+    assert edition.items[0].navigation_title == label
+    publication = PublicationConfig(
+        "Ka’agu", "en", "UTC", 24, 100, tmp_path, tmp_path / "unused.sqlite3", 1,
+        5, 30, 10_000_000,
+    )
+    output = tmp_path / "nav-title.epub"
+    build_epub(edition, publication, output)
+    with zipfile.ZipFile(output) as archive:
+        navigation = archive.read("EPUB/nav.xhtml").decode()
+        page = next(archive.read(name).decode() for name in archive.namelist()
+                    if name.startswith("EPUB/section-") and name.endswith(".xhtml"))
+    assert f">{html.escape(label)}</a>" in navigation
+    assert f"<h2>{html.escape(title)}</h2>" in page
+
+
 def test_ordinary_facts_are_unheaded_and_perspectives_need_real_contrast():
     from ereader_digest.kaagu.composition import story_presentation_type
 
@@ -1359,6 +1424,7 @@ def test_epub_contains_compact_story_and_source_presentation(tmp_path):
     assert "Timeline" not in page and 'datetime="2026-09-23"' not in page
     assert "Perspectives" not in page and "Background" not in page
     assert "Technical details" in page and "2 nm process" in page
+    assert '<h3 class="editorial-label">Technical details</h3>' in page
     assert "A. Analyst" not in page and "Analysts expect adoption" not in page
     assert "Talking points" not in page and "phone buyers" not in page
     assert "This is an additional trivia fact" not in page
@@ -1368,6 +1434,9 @@ def test_epub_contains_compact_story_and_source_presentation(tmp_path):
     assert "https://example.com/report-a" in page
     assert len(story.source_items) == 4
     assert any(block.kind == "quote" for block in story.content_blocks)
+    with zipfile.ZipFile(output) as archive:
+        style = archive.read("EPUB/style.css").decode()
+    assert ".editorial-label { font-family: sans-serif; font-size: 0.95em;" in style
     with zipfile.ZipFile(output) as archive:
         title_page = archive.read("EPUB/title.xhtml").decode()
     assert "<title>ka&#x27;agu</title>" in title_page

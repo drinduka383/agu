@@ -75,6 +75,7 @@ class Item:
     estimated_reading_minutes: int = 1
     image: ArticleImage | None = None
     section: str | None = None
+    navigation_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
