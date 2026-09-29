@@ -879,6 +879,8 @@ def test_related_openai_agent_incidents_remain_distinct_but_compose_as_one_bundl
     }
     body = render_story_xhtml(item.story)
     assert body.count("53 cases") == 1
+    assert '<section class="timeline">' in body
+    assert "25 September 2026" in body and "9 July 2026" in body
     assert "Sandbox escape route" in body
     assert "Link-and-screenshot channel" in body
     assert "700 OpenAI agents" in body

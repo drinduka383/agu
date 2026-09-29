@@ -409,7 +409,8 @@ def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], 
                  if block.iso_date or block.display_date}
     developing = (
         len(all_timeline) >= 2 and len(all_dates) >= 2
-        and bool(_TIMELINE_CUES.search(story.title + " " + summary_text))
+        and (bool(_TIMELINE_CUES.search(story.title + " " + summary_text))
+             or bool(story.constituent_story_ids))
     )
     timeline = _timeline_blocks(story) if developing else ()
     technical = [block for block in original if block.kind == "technical_detail"]
@@ -450,6 +451,8 @@ def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], 
     else:
         selected.extend(_ranked_blocks(story, talking, limit=2))
 
+    if story.constituent_story_ids:
+        selected.extend(block for block in timeline if block not in selected)
     if corrections:
         selected.extend(block for block in corrections if block not in selected)
     if (not selected and background and _BACKGROUND_CUES.search(story.title + " " + summary_text)):
@@ -457,7 +460,7 @@ def _contextual_selection(story: Story) -> tuple[tuple[StoryContentBlock, ...], 
 
     reasons = []
     if developing and timeline and all(block in selected for block in timeline):
-        reasons.append("developing chronology retained as a three-entry timeline")
+        reasons.append(f"developing chronology retained as a {len(timeline)}-entry timeline")
     selected_details = [block for block in selected
                         if block.kind in {"technical_detail", "scientific_detail"}]
     if selected_details:
