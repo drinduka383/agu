@@ -41,6 +41,16 @@ class CompositionResult:
     maximum_seconds: int
 
 
+@dataclass(frozen=True, slots=True)
+class _EditionCandidate:
+    story: Story
+    components: tuple[Story, ...]
+    cost: int
+    decision: dict[str, object]
+    bundle_id: str | None = None
+    component_decisions: tuple[dict[str, object], ...] = ()
+
+
 def _text_content(value: str) -> str:
     return html.unescape(re.sub(r"<[^>]*>", " ", value))
 
@@ -713,6 +723,97 @@ def _source_urls(story: Story) -> set[str]:
             if (url := canonical_source_url(item.canonical_url))}
 
 
+_AGENT_TERM = re.compile(r"\bagents?\b", re.I)
+_SECURITY_EVENT = re.compile(
+    r"\b(?:hack\w*|cyber\w*|attack\w*|unauthori[sz]\w*|breach\w*|security|intrusion\w*|rogue|leak\w*)\b",
+    re.I,
+)
+_BUNDLE_TITLE_CUES = re.compile(
+    r"\b(?:investigat\w*|review\w*|rogue|hack\w*|security|attack\w*|leak\w*)\b",
+    re.I,
+)
+
+
+def _agent_incident_relationship(left: Story, right: Story) -> dict[str, object] | None:
+    """Strong, pairwise evidence for one morning story about related agent incidents."""
+    if not all(any(p.source_system == "kagi-news" for p in story.provenance)
+               for story in (left, right)):
+        return None
+    entities = set(re.findall(r"\b[A-Z][A-Za-z0-9]{2,}\b", left.title)) & set(
+        re.findall(r"\b[A-Z][A-Za-z0-9]{2,}\b", right.title)
+    )
+    if not entities or abs((left.published_at - right.published_at).days) > 2:
+        return None
+    texts = [_story_text(story) + " " + story.title for story in (left, right)]
+    if not all(_AGENT_TERM.search(value) and _SECURITY_EVENT.search(value) for value in texts):
+        return None
+    if not all(any(block.kind == "technical_detail" for block in story.content_blocks)
+               for story in (left, right)):
+        return None
+    left_urls, right_urls = _source_urls(left), _source_urls(right)
+    shared = len(left_urls & right_urls)
+    smaller = min(len(left_urls), len(right_urls))
+    if shared < 3 or not smaller or shared / smaller < 0.25:
+        return None
+    return {
+        "shared_title_entities": sorted(entities),
+        "date_distance_days": abs((left.published_at - right.published_at).days),
+        "shared_source_urls": shared,
+        "smaller_source_count": smaller,
+        "source_overlap_ratio": round(shared / smaller, 3),
+        "both_have_technical_details": True,
+        "relationship": "same named organization and agent-security theme, close publication dates, and overlapping reporting",
+    }
+
+
+def _editorial_bundle_title(stories: tuple[Story, ...]) -> str:
+    return max(stories, key=lambda story: len(_BUNDLE_TITLE_CUES.findall(story.title))).title
+
+
+def _editorial_bundle(
+    components: tuple[Story, ...],
+) -> tuple[Story, str]:
+    component_ids = tuple(sorted(story.id for story in components))
+    bundle_id = "kaagu:bundle:" + hashlib.sha256(
+        "\n".join(component_ids).encode()
+    ).hexdigest()
+    lead = components[0]
+    sources = {item.key: item for story in components for item in story.source_items}
+    provenance = []
+    seen_provenance = set()
+    for story in components:
+        for value in story.provenance:
+            identity = (value.source_system, value.record_id, value.group_id,
+                        value.group_label, value.provider_url)
+            if identity not in seen_provenance:
+                seen_provenance.add(identity)
+                provenance.append(value)
+    blocks = list(lead_blocks(lead))
+    signatures = {_block_signature(block) for block in blocks}
+    for story in components:
+        for block in story.content_blocks:
+            if block.kind == "summary":
+                continue
+            signature = _block_signature(block)
+            if signature not in signatures:
+                signatures.add(signature)
+                blocks.append(block)
+    display_story = replace(
+        lead,
+        title=_editorial_bundle_title(components),
+        source_items=tuple(sources.values()),
+        topics=tuple(dict.fromkeys(topic for story in components for topic in story.topics)),
+        locations=tuple(dict.fromkeys(place for story in components for place in story.locations)),
+        broader_consequences=tuple(dict.fromkeys(
+            value for story in components for value in story.broader_consequences
+        )),
+        content_blocks=tuple(blocks),
+        provenance=tuple(provenance),
+        constituent_story_ids=tuple(story.id for story in components),
+    )
+    return display_story, bundle_id
+
+
 def _strong_url_overlap(left: set[str], right: set[str]) -> bool:
     shared = len(left & right)
     smaller = min(len(left), len(right))
@@ -1127,6 +1228,98 @@ def _make_history_entry(story: Story, previous: dict | None, claims: list[dict[s
     }
 
 
+def _bundle_decision(
+    bundle_id: str, story: Story, components: tuple[Story, ...],
+    component_decisions: tuple[dict[str, object], ...], cost: int,
+    evidence: dict[str, object],
+) -> dict[str, object]:
+    active = [(component, decision) for component, decision in
+              zip(components, component_decisions, strict=True)
+              if decision["pre_bundle_status"] == "eligible"]
+    strongest = max(active, key=lambda pair: pair[1]["personalized_order_score"])[1]
+    providers = list(dict.fromkeys(
+        provider for decision in component_decisions for provider in decision["providers"]
+    ))
+    categories = list(dict.fromkeys(
+        category for decision in component_decisions for category in decision["categories"]
+    ))
+    provider_records = []
+    seen_records = set()
+    for decision in component_decisions:
+        for record in decision["provider_records"]:
+            key = (record.get("provider"), record.get("record_id"), record.get("url"))
+            if key not in seen_records:
+                seen_records.add(key)
+                provider_records.append(record)
+    component_status = [
+        {"story_id": component.id, "title": component.title,
+         "status": decision["pre_bundle_status"], "continuity": decision["continuity"],
+         "continuity_reason": decision["continuity_reason"],
+         "profile_fit_score": decision["profile_fit_score"]}
+        for component, decision in zip(components, component_decisions, strict=True)
+    ]
+    fit = strongest["profile_fit_score"]
+    return {
+        **strongest,
+        "story_id": bundle_id,
+        "title": story.title,
+        "rank": min(decision["rank"] for _, decision in active),
+        "provider": "kagi-news" if "kagi-news" in providers else strongest["provider"],
+        "providers": providers,
+        "provider_rank": min((decision["provider_rank"] for _, decision in active
+                               if decision["provider_rank"] is not None), default=None),
+        "provider_url": None,
+        "record_type": "editorial_bundle",
+        "provider_metadata": {},
+        "provider_records": provider_records,
+        "original_kagi_rank": min((decision["original_kagi_rank"] for _, decision in active
+                                    if decision["original_kagi_rank"] is not None), default=None),
+        "personalized_rank": None,
+        "categories": categories,
+        "continuity": "new" if any(decision["continuity"] == "new"
+                                    for _, decision in active) else "updated",
+        "continuity_reason": "Component continuity is retained and evaluated independently.",
+        "selected": False,
+        "reading_seconds": cost,
+        "profile_fit_score": fit,
+        "specific_interest_score": strongest["specific_interest_score"],
+        "broad_interest_score": strongest["broad_interest_score"],
+        "local_fit_score": strongest["local_fit_score"],
+        "kagi_rank_prior": strongest["kagi_rank_prior"],
+        "personalized_order_score": strongest["personalized_order_score"],
+        "matched_profile_interests": list(dict.fromkeys(
+            interest for decision in component_decisions
+            for interest in decision["matched_profile_interests"]
+        )),
+        "matched_specific_interests": list(dict.fromkeys(
+            interest for decision in component_decisions
+            for interest in decision["matched_specific_interests"]
+        )),
+        "matched_broad_interests": list(dict.fromkeys(
+            interest for decision in component_decisions
+            for interest in decision["matched_broad_interests"]
+        )),
+        "relevant_evidence_terms": list(dict.fromkeys(
+            term for decision in component_decisions
+            for term in decision["relevant_evidence_terms"]
+        )),
+        "profile_gate_passed": all(decision["profile_gate_passed"]
+                                   for decision in component_decisions),
+        "final_order_reason": (
+            f"inherits strongest component profile fit {fit:.3f} plus its Kagi prior; "
+            "bundle evidence does not sum component scores"
+        ),
+        "status": "eligible",
+        "selection_reason": "two independently profile-qualified related incidents presented together",
+        "editorial_bundle_id": bundle_id,
+        "is_editorial_bundle": True,
+        "component_story_ids": list(story.constituent_story_ids),
+        "component_story_titles": [component.title for component in components],
+        "component_status": component_status,
+        "bundle_evidence": evidence,
+    }
+
+
 def compose_corpus(
     corpus: KagiCorpus,
     profile: ReaderProfile,
@@ -1231,11 +1424,76 @@ def compose_corpus(
             update_claims_by_id[story.id] = new_claims
         decisions.append(decision)
 
-    candidates.sort(key=lambda candidate: (
+    story_decisions = {decision["story_id"]: decision for decision in decisions}
+    stories_by_id = {story.id: story for story in stories}
+    available_ids = {
+        story_id for story_id, decision in story_decisions.items()
+        if decision["profile_gate_passed"] and decision["status"] in {"eligible", "suppressed"}
+    }
+    candidate_units: list[_EditionCandidate] = []
+    bundled_ids: set[str] = set()
+    ordered_candidates = sorted(candidates, key=lambda candidate: (
         -candidate[2]["personalized_order_score"], candidate[2]["rank"], candidate[0].id,
     ))
-    for personalized_rank, (_, _, decision) in enumerate(candidates, start=1):
-        decision["personalized_rank"] = personalized_rank
+    for story, cost, decision in ordered_candidates:
+        if story.id in bundled_ids:
+            continue
+        related = None
+        evidence = None
+        possible = sorted(
+            (stories_by_id[story_id] for story_id in available_ids
+             if story_id != story.id and story_id not in bundled_ids),
+            key=lambda value: (
+                -story_decisions[value.id]["personalized_order_score"],
+                story_decisions[value.id]["rank"], value.id,
+            ),
+        )
+        for other in possible:
+            candidate_evidence = _agent_incident_relationship(story, other)
+            if candidate_evidence:
+                related, evidence = other, candidate_evidence
+                break
+        if related is None:
+            candidate_units.append(_EditionCandidate(story, (story,), cost, decision))
+            continue
+
+        components = tuple(sorted(
+            (story, related),
+            key=lambda value: (-story_decisions[value.id]["personalized_order_score"],
+                               story_decisions[value.id]["rank"], value.id),
+        ))
+        component_decisions = tuple(story_decisions[value.id] for value in components)
+        for member_decision in component_decisions:
+            member_decision["pre_bundle_status"] = member_decision["status"]
+        display_story, bundle_id = _editorial_bundle(components)
+        bundle_cost, _ = rendered_story_cost(display_story)
+        bundle_decision = _bundle_decision(
+            bundle_id, display_story, components, component_decisions, bundle_cost, evidence,
+        )
+        decisions.append(bundle_decision)
+        for component, member_decision in zip(components, component_decisions, strict=True):
+            bundled_ids.add(component.id)
+            member_decision.update({
+                "status": "bundled_component",
+                "editorial_bundle_id": bundle_id,
+                "editorial_bundle_component": True,
+                "selected": False,
+                "selection_reason": "represented by the combined editorial story",
+            })
+        candidate_units.append(_EditionCandidate(
+            display_story, components, bundle_cost, bundle_decision, bundle_id,
+            component_decisions,
+        ))
+
+    candidate_units.sort(key=lambda candidate: (
+        -candidate.decision["personalized_order_score"],
+        candidate.decision["rank"], candidate.bundle_id or candidate.story.id,
+    ))
+    for personalized_rank, candidate in enumerate(candidate_units, start=1):
+        candidate.decision["personalized_rank"] = personalized_rank
+        for member_decision in candidate.component_decisions:
+            member_decision["personalized_rank"] = personalized_rank
+            member_decision["bundle_personalized_rank"] = personalized_rank
     ranked_remaining = sorted(
         (decision for decision in decisions if decision["personalized_rank"] is None),
         key=lambda decision: (
@@ -1245,12 +1503,13 @@ def compose_corpus(
             decision["story_id"],
         ),
     )
-    for personalized_rank, decision in enumerate(ranked_remaining, start=len(candidates) + 1):
+    for personalized_rank, decision in enumerate(ranked_remaining, start=len(candidate_units) + 1):
         decision["personalized_rank"] = personalized_rank
 
-    chosen: list[tuple[Story, int, dict[str, object]]] = []
+    chosen: list[_EditionCandidate] = []
     used = 0
-    for story, cost, decision in candidates:
+    for candidate in candidate_units:
+        story, cost, decision = candidate.story, candidate.cost, candidate.decision
         if used >= target_seconds:
             decision.update({"status": "after_target", "selection_reason":
                              f"soft target already met at {used}s; ranked later"})
@@ -1259,24 +1518,36 @@ def compose_corpus(
             decision.update({"status": "over_maximum", "selection_reason":
                              f"{used}s used + {cost}s story exceeds {maximum_seconds}s hard maximum"})
             continue
-        chosen.append((story, cost, decision))
+        chosen.append(candidate)
         used += cost
         decision.update({"selected": True, "status": "selected",
                          "selection_reason": "fits hard maximum before ranked soft-target cutoff"})
+        for member_decision in candidate.component_decisions:
+            member_decision["bundle_selected"] = True
+            member_decision["selection_reason"] = "selected within its editorial bundle"
+    for candidate in candidate_units:
+        if not candidate.decision["selected"]:
+            for member_decision in candidate.component_decisions:
+                member_decision["bundle_selected"] = False
 
     generated_at = (now or datetime.now(UTC)).astimezone(UTC)
     plan: list[EditionItem] = []
     items: list[Item] = []
-    for story, cost, _ in chosen:
+    for candidate in chosen:
+        story, cost = candidate.story, candidate.cost
         section = next((p.group_label for p in story.provenance if p.group_label), "Kagi News")
         plan.append(EditionItem(story, section, "standard", cost))
         _, body = rendered_story_cost(story)
         image = next((value for value in story.image_candidates if value.data), None)
         representatives = representative_sources(story)
         representative = representatives[0][0] if representatives else story.source_items[0]
+        item_key = (
+            "kaagu-bundle-" + candidate.bundle_id.removeprefix("kaagu:bundle:")
+            if candidate.bundle_id else "kaagu-" + story.id.removeprefix("kaagu:")
+        )
         items.append(replace(
             representative,
-            key="kaagu-" + story.id.removeprefix("kaagu:"),
+            key=item_key,
             source_id=representative.source_id, source_name=representative.source_name,
             source_priority=representative.source_priority,
             source_item_id=story.id, canonical_url=representative.canonical_url,
@@ -1287,11 +1558,12 @@ def compose_corpus(
         ))
 
     next_history = {"schema": 1, "stories": dict(prior)}
-    for story, _, _ in chosen:
-        previous = prior.get(story.id)
-        next_history["stories"][story.id] = _make_history_entry(
-            story, previous, update_claims_by_id.get(story.id, []), generated_at,
-        )
+    for candidate in chosen:
+        for story in candidate.components:
+            previous = prior.get(story.id)
+            next_history["stories"][story.id] = _make_history_entry(
+                story, previous, update_claims_by_id.get(story.id, []), generated_at,
+            )
     identity_data = {
         "batch_id": corpus.batch_id, "profile": profile_name,
         "items": [(item.key, item.body_xhtml,

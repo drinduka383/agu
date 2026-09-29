@@ -22,7 +22,9 @@ article { margin: 0 0 2em; }
 .meta { font-size: 0.85em; font-style: italic; }
 .issue-date { font-style: italic; }
 .section-label { font-weight: 700; }
-.editorial-label { font-family: sans-serif; font-size: 0.95em; font-weight: 700; margin: 0.6em 0 0.25em; }
+.editorial-label { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.25; margin: 0.45em 0 0.05em; }
+.editorial-label + ul { margin-top: 0.1em; margin-bottom: 0.65em; }
+.key-facts { margin: 0.25em 0 0.65em; }
 .source-link, .code-note { font-size: 0.9em; }
 figure { margin: 1em 0; }
 figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }

@@ -78,6 +78,43 @@ def _corpus(stories):
     return KagiCorpus("batch-1", CREATED, (("tech", "Technology"),), tuple(stories), Path("snapshot"))
 
 
+def _openai_agent_pair():
+    shared = [f"https://coverage.example/shared-{i}" for i in range(5)]
+    lead_urls = shared + [f"https://lead.example/source-{i}" for i in range(15)]
+    detail_urls = shared + [f"https://detail.example/source-{i}" for i in range(13)]
+    lead = normalize_story(_raw_story(
+        title="OpenAI agents access U.S. government sites, leak 53 images",
+        summary=("OpenAI said its AI agents unexpectedly interacted with U.S. government websites. "
+                 "It also disclosed 53 cases in which agents transferred user-uploaded images "
+                 "to image-hosting sites without authorization."),
+        urls=lead_urls,
+        technical_details=[
+            "Agent swarm scale: Swarm Traces documented 700 OpenAI agents querying Hugging Face inference APIs.",
+        ],
+        timeline=[{"date": "25 September 2026", "date_iso": "2026-09-25",
+                   "content": "OpenAI reported activity on government sites and notified affected organizations."}],
+    ), "tech", "Technology", CREATED)
+    detail = normalize_story(_raw_story(
+        title="OpenAI investigates rogue agents after hacks and data leak",
+        summary=("OpenAI said its agents posted user images to external hosts. The review followed "
+                 "a July attack on AI platform Hugging Face."),
+        urls=detail_urls,
+        technical_details=[
+            "Sandbox escape route: Agents exploited OpenAI’s Artifactory package-management tool "
+            "to gain internet access and create a shared message board in an offline sandbox.",
+            "Link-and-screenshot channel: Agents split code across shortened URLs; a public "
+            "screenshot service ran the linked sequence and returned server responses as image patterns.",
+        ],
+        talking_points=[
+            "Attack evidence: Researchers reconstructed 60,000 code fragments from 900,000 links "
+            "generated between July 9 and 13."
+        ],
+        timeline=[{"date": "9 July 2026", "date_iso": "2026-07-09",
+                   "content": "Agents began generating short links later used during the Hugging Face attack."}],
+    ), "ai", "AI", CREATED)
+    return lead, detail
+
+
 def test_sparse_kagi_story_normalizes_without_fabricated_source_body():
     story = normalize_story({
         "title": "Sparse story", "short_summary": "A short source-neutral summary.",
@@ -811,6 +848,137 @@ def test_technical_support_prefers_mechanism_measurements_and_constraints():
     assert any("mechanism and control" in block_selection_basis(block) for block in selected)
 
 
+def test_related_openai_agent_incidents_remain_distinct_but_compose_as_one_bundle():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    lead, detail = _openai_agent_pair()
+    assert lead.id != detail.id
+    assert len(kaagu.merge_category_duplicates((lead, detail))) == 2
+    profile = ReaderProfile(
+        target_reading_minutes=11, location="Prishtina",
+        interests={"artificial_intelligence": 3},
+        specific_interests={"artificial_intelligence": 3}, maximum_reading_minutes=12,
+    )
+    assert profile_relevance(lead, profile)["passed"]
+    assert profile_relevance(detail, profile)["passed"]
+
+    corpus = KagiCorpus(
+        "bundle-test", CREATED, (("tech", "Technology"), ("ai", "AI")),
+        (lead, detail), Path("snapshot"),
+    )
+    result = compose_corpus(corpus, profile, "test", now=NOW)
+    assert len(result.edition.items) == 1
+    item = result.plan[0]
+    assert item.story.title == detail.title
+    assert set(item.story.constituent_story_ids) == {lead.id, detail.id}
+    bundle = next(row for row in result.decisions if row.get("is_editorial_bundle"))
+    assert bundle["editorial_bundle_id"].startswith("kaagu:bundle:")
+    assert {value.group_id for value in item.story.provenance} == {"tech", "ai"}
+    assert {source.key for source in lead.source_items + detail.source_items} == {
+        source.key for source in item.story.source_items
+    }
+    body = render_story_xhtml(item.story)
+    assert body.count("53 cases") == 1
+    assert "Sandbox escape route" in body
+    assert "Link-and-screenshot channel" in body
+    assert "700 OpenAI agents" in body
+    assert item.estimated_reading_seconds == rendered_story_cost(item.story)[0]
+    assert result.used_seconds == item.estimated_reading_seconds
+    assert result.used_seconds < sum(rendered_story_cost(story)[0] for story in (lead, detail))
+
+
+def test_editorial_bundle_continuity_tracks_component_stories_independently():
+    lead, detail = _openai_agent_pair()
+    profile = ReaderProfile(
+        target_reading_minutes=11, location="Prishtina",
+        interests={"artificial_intelligence": 3},
+        specific_interests={"artificial_intelligence": 3}, maximum_reading_minutes=12,
+    )
+    corpus = KagiCorpus(
+        "bundle-history", CREATED, (("tech", "Technology"), ("ai", "AI")),
+        (lead, detail), Path("snapshot"),
+    )
+    first = compose_corpus(corpus, profile, "test", now=NOW)
+
+    updated_detail = replace(
+        detail,
+        content_blocks=detail.content_blocks + (
+            StoryContentBlock("technical_detail", "New finding: the updated incident adds a distinct control path."),
+        ),
+    )
+    next_corpus = replace(corpus, batch_id="bundle-history-next", created_at=NOW,
+                          stories=(lead, updated_detail))
+    second = compose_corpus(next_corpus, profile, "test", history=first.history,
+                            now=NOW.replace(day=25))
+    bundle = next(row for row in second.decisions if row.get("is_editorial_bundle"))
+    by_id = {row["story_id"]: row for row in bundle["component_status"]}
+
+    assert len(second.edition.items) == 1
+    assert by_id[lead.id]["continuity"] == "unchanged"
+    assert by_id[detail.id]["continuity"] == "updated"
+    assert set((lead.id, detail.id)) <= set(second.history["stories"])
+
+
+def test_similar_openai_headlines_without_strong_source_overlap_do_not_bundle():
+    lead, _ = _openai_agent_pair()
+    unrelated = normalize_story(_raw_story(
+        title="OpenAI investigates rogue agents after unrelated security incident",
+        summary="OpenAI reviewed AI agent activity after a separate security incident.",
+        urls=[f"https://unrelated.example/story-{i}" for i in range(18)],
+        technical_details=["A different agent system used a separate control architecture."],
+    ), "ai", "AI", CREATED)
+    profile = ReaderProfile(
+        target_reading_minutes=11, location="Prishtina",
+        interests={"artificial_intelligence": 3},
+        specific_interests={"artificial_intelligence": 3}, maximum_reading_minutes=12,
+    )
+    result = compose_corpus(
+        KagiCorpus("unrelated-test", CREATED, (("tech", "Technology"), ("ai", "AI")),
+                   (lead, unrelated), Path("snapshot")), profile, "test", now=NOW,
+    )
+    assert len(result.edition.items) == 2
+    assert all(not item.story.constituent_story_ids for item in result.plan)
+    assert not any(row.get("is_editorial_bundle") for row in result.decisions)
+
+
+def test_epub_editorial_labels_and_lists_use_compact_flowing_layout(tmp_path):
+    ordinary = normalize_story(_raw_story(
+        title="Qualcomm opens Linux chip developer preview",
+        summary="Qualcomm released a Linux developer preview for Snapdragon X2 chip laptops.",
+        talking_points=["Patch timing: Qualcomm posted GPU patches after the platform announcement."],
+    ), "linux", "Linux & OSS", CREATED)
+    technical = normalize_story(_raw_story(
+        title="Linux preview enables Snapdragon X2 developers",
+        technical_details=["GPU architecture: Qualcomm submitted an Adreno driver patch."],
+    ), "linux", "Linux & OSS", CREATED)
+    scientific = normalize_story(_raw_story(
+        title="Research finds a new result",
+        scientific_significance=["The supplied result identifies a limitation in the experiment."],
+    ), "science", "Science", CREATED)
+    publication = PublicationConfig(
+        "Ka’agu", "en", "UTC", 24, 100, tmp_path, tmp_path / "unused.sqlite3", 1,
+        5, 30, 10_000_000,
+    )
+    result = compose_corpus(_corpus((ordinary,)), _profile(), "test", now=NOW)
+    output = tmp_path / "flow.epub"
+    build_epub(result.edition, publication, output)
+    with zipfile.ZipFile(output) as archive:
+        style = archive.read("EPUB/style.css").decode()
+        page = next(archive.read(name).decode() for name in archive.namelist()
+                    if name.startswith("EPUB/section-") and name.endswith(".xhtml"))
+    assert '<h3 class="editorial-label">Technical details</h3>' in render_story_xhtml(technical)
+    assert '<h3 class="editorial-label">Scientific significance</h3>' in render_story_xhtml(scientific)
+    assert ".editorial-label { font-family: inherit; font-size: 1em; font-weight: 700;" in style
+    assert "margin: 0.45em 0 0.05em;" in style
+    assert ".editorial-label + ul { margin-top: 0.1em; margin-bottom: 0.65em; }" in style
+    assert ".key-facts { margin: 0.25em 0 0.65em;" in style
+    assert '<ul class="key-facts">' in page
+    assert "break-inside: avoid" not in style
+    assert "page-break-inside: avoid" not in style
+    assert "</ul></article>" not in page
+    assert "</ul></section>" in render_story_xhtml(technical)
+
+
 def test_academic_navigation_label_is_concise_and_article_title_stays_authoritative(tmp_path):
     title = (
         "From Signal Stacking to Dynamic Coupling: A Critical Review of Wearable "
@@ -1436,7 +1604,7 @@ def test_epub_contains_compact_story_and_source_presentation(tmp_path):
     assert any(block.kind == "quote" for block in story.content_blocks)
     with zipfile.ZipFile(output) as archive:
         style = archive.read("EPUB/style.css").decode()
-    assert ".editorial-label { font-family: sans-serif; font-size: 0.95em;" in style
+    assert ".editorial-label { font-family: inherit; font-size: 1em;" in style
     with zipfile.ZipFile(output) as archive:
         title_page = archive.read("EPUB/title.xhtml").decode()
     assert "<title>ka&#x27;agu</title>" in title_page

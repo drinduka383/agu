@@ -196,6 +196,7 @@ class Story:
     content_blocks: tuple[StoryContentBlock, ...] = ()
     provenance: tuple[StoryProvenance, ...] = ()
     image_candidates: tuple[ArticleImage, ...] = ()
+    constituent_story_ids: tuple[str, ...] = ()
 
     @property
     def published_at(self) -> datetime:

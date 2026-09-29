@@ -98,9 +98,13 @@ def _render(
 
     story_reports = []
     decision_by_id = {row["story_id"]: row for row in result.decisions}
+    bundle_by_component = {
+        component_id: row for row in result.decisions if row.get("is_editorial_bundle")
+        for component_id in row["component_story_ids"]
+    }
     for plan_item, item in zip(result.plan, result.edition.items, strict=True):
         story = plan_item.story
-        decision = decision_by_id[story.id]
+        decision = bundle_by_component.get(story.id, decision_by_id[story.id])
         support, selection_reason = contextual_selection(story)
         summaries = lead_blocks(story)
         original_summaries = [block for block in story.content_blocks if block.kind == "summary"]
@@ -114,6 +118,9 @@ def _render(
             "title": story.title,
             "navigation_title": item.navigation_title or story.title,
             "story_id": story.id,
+            "editorial_bundle_id": decision.get("editorial_bundle_id"),
+            "constituent_story_ids": list(story.constituent_story_ids) or [story.id],
+            "constituent_story_titles": decision.get("component_story_titles", [story.title]),
             "provider": decision["provider"],
             "providers": decision["providers"],
             "provider_rank": decision["provider_rank"],
@@ -187,8 +194,9 @@ def _render(
     snapshot_manifest = snapshot_path / "manifest.json"
     raw_manifest = json.loads(snapshot_manifest.read_text(encoding="utf-8"))
     decisions = list(result.decisions)
-    eligible_statuses = {"selected", "over_maximum", "after_target", "eligible"}
-    profile_passed = [row for row in decisions if row["profile_gate_passed"]]
+    eligible_statuses = {"selected", "over_maximum", "after_target", "eligible", "bundled_component"}
+    base_decisions = [row for row in decisions if not row.get("is_editorial_bundle")]
+    profile_passed = [row for row in base_decisions if row["profile_gate_passed"]]
 
     def candidate_report(row: dict) -> dict:
         return {
@@ -201,6 +209,12 @@ def _render(
             "record_type": row["record_type"],
             "provider_metadata": row["provider_metadata"],
             "provider_records": row["provider_records"],
+            "is_editorial_bundle": row.get("is_editorial_bundle", False),
+            "editorial_bundle_id": row.get("editorial_bundle_id"),
+            "component_story_ids": row.get("component_story_ids", []),
+            "component_story_titles": row.get("component_story_titles", []),
+            "component_status": row.get("component_status", []),
+            "bundle_evidence": row.get("bundle_evidence"),
             "original_kagi_rank": row["original_kagi_rank"],
             "title": row["title"], "categories": row["categories"],
             "reading_seconds": row["reading_seconds"], "status": row["status"],
@@ -230,7 +244,7 @@ def _render(
     image_manifest = snapshot_path / "image-cache" / "manifest.json"
     provider_acquisition = {}
     for provider, counts in acquisition.get("providers", {}).items():
-        provider_rows = [row for row in decisions if provider in row["providers"]]
+        provider_rows = [row for row in base_decisions if provider in row["providers"]]
         passed = [row for row in provider_rows if row["profile_gate_passed"]]
         strongest = sorted(provider_rows, key=lambda row: (
             not row["profile_gate_passed"], -row["profile_fit_score"], row["personalized_rank"]
@@ -264,19 +278,20 @@ def _render(
         "maximum_seconds": result.maximum_seconds,
         "used_seconds": result.used_seconds,
         "used_time": f"{result.used_seconds // 60}m {result.used_seconds % 60}s",
-        "total_stories_considered": len(decisions),
-        "eligible_stories_considered": sum(row["status"] in eligible_statuses for row in decisions),
+        "total_stories_considered": len(corpus.stories),
+        "eligible_stories_considered": sum(row["status"] in eligible_statuses for row in base_decisions),
         "profile_gate_passed_count": len(profile_passed),
         "provider_story_counts": {
-            provider: sum(provider in row["providers"] for row in decisions)
-            for provider in dict.fromkeys(provider for row in decisions for provider in row["providers"])
+            provider: sum(provider in row["providers"] for row in base_decisions)
+            for provider in dict.fromkeys(provider for row in base_decisions for provider in row["providers"])
         },
         "provider_acquisition": provider_acquisition,
         "probable_cross_provider_duplicates": acquisition.get("probable_cross_provider_duplicates", []),
         "ranked_candidate_order": [candidate_report(row) for row in decisions],
         "top_25_personalized_candidates": [candidate_report(row) for row in decisions[:25]],
         "ranked_eligible_candidates": [candidate_report(row) for row in decisions
-                                       if row["profile_gate_passed"]],
+                                       if row["profile_gate_passed"]
+                                       and not row.get("editorial_bundle_component")],
         "strongest_profile_rejections": [
             {"rank": row["personalized_rank"], "original_kagi_rank": row["original_kagi_rank"],
              "title": row["title"], "categories": row["categories"],
@@ -286,7 +301,7 @@ def _render(
              "specificity": row["specificity"], "decision_status": row["status"],
              "profile_fit_matches": row["profile_relevance"]["matched_interests"],
              "reason": row["profile_relevance"]["reason"]}
-            for row in sorted((row for row in decisions if not row["profile_gate_passed"]),
+            for row in sorted((row for row in base_decisions if not row["profile_gate_passed"]),
                               key=lambda row: (-row["profile_relevance"]["score"],
                                                row["personalized_rank"]))[:10]
         ],
@@ -299,7 +314,8 @@ def _render(
              "matched_profile_interests": row["matched_profile_interests"],
              "profile_fit_matches": row["profile_relevance"]["matched_interests"],
              "reason": row.get("selection_reason")}
-            for row in sorted((row for row in decisions if row["status"] != "selected"),
+            for row in sorted((row for row in decisions if row["status"] != "selected"
+                               and not row.get("editorial_bundle_component")),
                               key=lambda row: row.get("personalized_rank", 0))[:5]
         ],
         "selected_stories": story_reports,
@@ -323,7 +339,10 @@ def _render(
         "used_seconds": result.used_seconds,
         "selected": [
             {"title": item.story.title, "story_id": item.story.id, "section": item.section,
-             "seconds": item.estimated_reading_seconds}
+             "seconds": item.estimated_reading_seconds,
+             "editorial_bundle_id": bundle_by_component[item.story.id]["editorial_bundle_id"]
+             if item.story.id in bundle_by_component else None,
+             "constituent_story_ids": list(item.story.constituent_story_ids) or [item.story.id]}
             for item in result.plan
         ],
         "ranked_candidate_order": report["ranked_candidate_order"],
