@@ -1645,3 +1645,213 @@ def test_cli_replay_makes_no_network_calls(tmp_path, monkeypatch, capsys):
     replay_report = json.loads(Path(replay_payload["presentation_path"]).read_text())
     assert replay_output.read_bytes() == first_epub
     assert replay_report["ranked_candidate_order"] == first_report["ranked_candidate_order"]
+
+
+def test_detailed_research_abstract_is_strong_profile_evidence():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    profile = replace(
+        _profile(), interests={}, specific_interests={"robotics": 3, "biomechanics": 3},
+        broad_interests={},
+    )
+    abstract = (
+        "A bipedal robot cannot avoid obstacles without disturbing its balance. This paper "
+        "presents a hierarchical reinforcement-learning framework for an underactuated biped "
+        "with four actuated joints per leg. A high-level policy observes 36 proximity measurements "
+        "and sends body-velocity commands to a low-level policy that tracks them through "
+        "PD-controlled joint targets. Both policies are trained with Soft Actor-Critic. Across "
+        "100 trials in randomized PyBullet environments, the system reaches the goal in 98% of "
+        "static and 88% of dynamic trials, outperforming planner baselines. Ablations show that "
+        "each observation channel contributes to the result."
+    )
+    story = normalize_story(_raw_story(
+        title="Hierarchical reinforcement learning for collision-free locomotion of an underactuated biped",
+        summary=abstract,
+    ), "science", "Science", CREATED)
+
+    result = profile_relevance(story, profile)
+    matches = {match["interest"]: match for match in result["matched_interests"]}
+
+    assert result["passed"] is True
+    assert matches["robotics"]["evidence_strength"] == "strong"
+    assert "robot" in matches["robotics"]["evidence_terms"]
+    assert matches["robotics"]["summary_detail_evidence"]
+    assert result["profile_fit_score"] >= 9
+
+
+def test_structured_abstract_sections_combine_for_specific_paper_evidence():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    profile = replace(_profile(), interests={}, specific_interests={"prosthetics": 3},
+                      broad_interests={})
+    story = normalize_story(_raw_story(
+        title=("Influence of constraint mechanism on kinematics, contact mechanics, and wear "
+               "in knee prostheses: a finite element study"),
+    ), "science", "Science", CREATED)
+    story = replace(story, content_blocks=(
+        StoryContentBlock("summary", "Severe bone defects following revision knee reconstruction can require highly constrained knee prostheses for stability and reliable movement.",
+                          heading="Background"),
+        StoryContentBlock("summary", "Finite element models of dual-axis hinge and ball-and-socket prostheses were developed and subjected to 5,000,000 gait cycles under ISO loading and motion conditions.",
+                          heading="Methods"),
+        StoryContentBlock("summary", "The designs differed in rotational freedom and polyethylene wear rate. The ball-and-socket design allowed 21.6 degrees of rotation versus 3.2 degrees, but its wear rate reached 10.06 rather than 1.78 cubic millimeters per million cycles.",
+                          heading="Results"),
+        StoryContentBlock("summary", "The finite element comparison suggests greater rotational accommodation carries a wear tradeoff; the design needs further experimental validation and optimization.",
+                          heading="Conclusions"),
+    ))
+
+    result = profile_relevance(story, profile)
+    match = next(row for row in result["matched_interests"] if row["interest"] == "prosthetics")
+
+    assert result["passed"] is True
+    assert match["evidence_strength"] == "strong"
+    assert "experimental setup" in match["summary_detail_evidence"]
+    assert "quantitative result" in match["summary_detail_evidence"]
+    assert any(block["kind"] == "summary" for block in match["evidence_blocks"])
+
+
+def test_exoskeleton_is_evidence_for_wearable_assistive_profile_interest():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    profile = replace(_profile(), interests={},
+                      specific_interests={"wearable_assistive_systems": 3},
+                      broad_interests={})
+    story = normalize_story(_raw_story(
+        title="Learning a speed-adaptive hip exoskeleton control policy via sim-to-real reinforcement learning",
+        summary=("A hip exoskeleton was tested in simulation and on real users. The controller "
+                 "adjusted assistance timing during gait and reduced metabolic cost across trials."),
+    ), "science", "Science", CREATED)
+
+    result = profile_relevance(story, profile)
+    match = next(row for row in result["matched_interests"]
+                 if row["interest"] == "wearable_assistive_systems")
+
+    assert result["passed"] is True
+    assert match["evidence_terms"]
+    assert match["fit_contribution"] > 0
+
+
+def test_incidental_ai_model_mention_does_not_qualify_a_product_launch():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    profile = replace(_profile(), interests={}, specific_interests={"artificial_intelligence": 3},
+                      broad_interests={})
+    product = normalize_story(_raw_story(
+        title="Company launches a new phone assistant",
+        summary="The product uses an AI model to answer common customer questions.",
+        technical_details=["Model launch: The model is available to customers starting today."],
+    ), "tech", "Technology", CREATED)
+
+    result = profile_relevance(product, profile)
+
+    assert result["passed"] is False
+    assert result["profile_fit_score"] == 0
+
+
+def _local_civic_profile():
+    return replace(
+        _profile(target=11, maximum=12), location="Prishtina, Kosovo", city="Prishtina",
+        country_region="Kosovo", interests={}, specific_interests={}, broad_interests={},
+        exclusions=("crime",), nearby_regions=("Balkans",),
+        local_information=LocalInformationPreferences(appetite=3, policy="ordinary"),
+    )
+
+
+def test_major_local_governance_development_passes_civic_path_despite_crime_term():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    story = normalize_story(_raw_story(
+        title="Parliament elects Kosovo president, averting an early election",
+        summary=("Parliament elected a new president shortly after a constitutional deadline. "
+                 "The vote avoided Parliament's dissolution and another snap election after a "
+                 "long institutional deadlock. The related Specialist Chambers debate concerned "
+                 "alleged war crimes."),
+        location="Pristina, Kosovo",
+        urls=["https://reuters.com/world/kosovo/president", "https://apnews.com/article/kosovo-election",
+              "https://balkaninsight.com/2026/10/08/kosovo-president/"],
+    ), "kosovo", "Kosovo", CREATED)
+
+    relevance = profile_relevance(story, _local_civic_profile())
+    result = compose_corpus(_corpus((story,)), _local_civic_profile(), "test", now=NOW)
+    decision = next(row for row in result.decisions if row["story_id"] == story.id)
+
+    civic = relevance["local_relevance"]["civic_significance"]
+    assert relevance["passed"] is True
+    assert civic["qualifies"] is True
+    assert civic["distinct_source_domains"] >= 3
+    assert civic["contribution"] == 15
+    assert "scope factor" in civic["scoring_basis"]
+    assert relevance["local_fit_score"] == 15
+    assert decision["status"] == "selected"
+    assert decision["exclusion_override"] == "crime"
+
+
+def test_routine_local_political_rhetoric_does_not_qualify_as_civic_significance():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    routine = normalize_story(_raw_story(
+        title="Prime minister asks institutions to expedite their work",
+        summary=("The prime minister called for faster work and urged officials to focus on the "
+                 "government programme. The business alliance called for attention to the economy."),
+        location="Kosovo",
+        urls=["https://one.example/a", "https://two.example/b", "https://three.example/c"],
+    ), "kosovo", "Kosovo", CREATED)
+
+    result = profile_relevance(routine, _local_civic_profile())
+
+    assert result["passed"] is False
+    assert result["local_relevance"]["civic_significance"]["qualifies"] is False
+
+
+def test_minor_local_procedural_amendment_does_not_qualify_as_civic_significance():
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    routine = normalize_story(_raw_story(
+        title="Assembly passes an amendment to committee meeting rules",
+        summary=("The amendment changes how committee members schedule meetings and submit "
+                 "agenda items. It does not change the assembly's powers or public services."),
+        location="Kosovo",
+        urls=["https://one.example/a", "https://two.example/b", "https://three.example/c"],
+    ), "kosovo", "Kosovo", CREATED)
+
+    result = profile_relevance(routine, _local_civic_profile())
+
+    assert result["passed"] is False
+    assert result["local_relevance"]["civic_significance"]["qualifies"] is False
+
+
+def test_local_crime_without_governance_subject_remains_excluded():
+    story = normalize_story(_raw_story(
+        title="Woman dies after a fall in Pristina",
+        summary="Police are investigating the death as a possible crime.",
+        location="Pristina, Kosovo",
+    ), "kosovo", "Kosovo", CREATED)
+    result = compose_corpus(_corpus((story,)), _local_civic_profile(), "test", now=NOW)
+    decision = next(row for row in result.decisions if row["story_id"] == story.id)
+
+    assert decision["status"] == "filtered"
+    assert decision["filter"] == "crime"
+    assert decision["local_relevance"]["civic_significance"]["qualifies"] is False
+
+
+@pytest.mark.parametrize(("title", "summary"), [
+    ("Kosovo club wins routine league match", "The Pristina team beat its opponent."),
+    ("Kosovo weekend weather forecast", "Rain is expected across Pristina on Saturday."),
+])
+def test_local_sports_and_weather_do_not_qualify_from_locality_alone(title, summary):
+    from ereader_digest.kaagu.composition import profile_relevance
+
+    story = normalize_story(_raw_story(title=title, summary=summary, location="Pristina, Kosovo"),
+                            "kosovo", "Kosovo", CREATED)
+    relevance = profile_relevance(story, _local_civic_profile())
+
+    assert relevance["passed"] is False
+    assert relevance["local_relevance"]["civic_significance"]["qualifies"] is False
+
+
+def test_edition_issue_date_uses_build_date_not_kagi_batch_date():
+    story = normalize_story(_raw_story(title="Chip update"), "tech", "Technology", CREATED)
+    build_time = datetime(2026, 9, 24, 8, tzinfo=UTC)
+
+    result = compose_corpus(_corpus((story,)), _profile(), "test", now=build_time)
+
+    assert result.edition.publication_date.isoformat() == "2026-09-24"

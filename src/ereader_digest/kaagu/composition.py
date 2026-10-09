@@ -92,12 +92,13 @@ _TECHNICAL_DETAIL_FEATURES = (
     ("architecture and implementation", re.compile(
         r"\b(?:architecture|implemented|integration|integrated|hardware|firmware|"
         r"protocol|algorithm|pipeline|simulation|sim.to.real|API|inference|sandbox|"
+        r"finite.element|"
         r"network access|message board|package.management|identity|computing environment|"
         r"workspace|service account|memory)\b", re.I,
     )),
     ("experimental setup", re.compile(
-        r"\b(?:experiment|experimental|trial|participants|subjects|tested|evaluation|"
-        r"protocol|gait speed|simulation|sim.to.real)\b", re.I,
+        r"\b(?:experiment|experimental|trials?|participants|subjects|tested|evaluation|"
+        r"protocol|gait speed|gait cycles?|simulation|sim.to.real)\b", re.I,
     )),
     ("quantitative result", re.compile(
         r"\b\d+(?:,\d{3})*(?:\.\d+)?\b",
@@ -113,10 +114,16 @@ _BASIC_TECHNICAL_EXPLANATION = re.compile(
     re.I,
 )
 _AI_MECHANISM = re.compile(
-    r"\b(?:agent|algorithm|architecture|benchmark|code|dataset|evaluation|GPU|inference|"
-    r"machine learning|model|neural|parameter|reasoning|token|training|transformer|weight)\b",
+    r"\b(?:agent|algorithm|architecture|benchmark|code|dataset|GPU|inference|"
+    r"machine learning|neural|parameter|reasoning|token|training|transformer|weight)\b",
     re.I,
 )
+_PROFILE_TOPIC_ALIASES = {
+    "robotics": ("robot", "robots", "robotic"),
+    "prosthetics": ("prosthesis", "prostheses"),
+    "wearable_assistive_systems": ("exoskeleton", "exoskeletons"),
+}
+_SUMMARY_WORDS = re.compile(r"\b[\w'-]+\b")
 _FIT_EVIDENCE_QUALITY = {
     "title": 0.35,
     "summary": 0.75,
@@ -168,6 +175,22 @@ _LOCAL_EXCEPTION = re.compile(
     r"\b(?:evacuation|emergency|earthquake|flood warning|critical outage|"
     r"scholarship deadline|application deadline)\b", re.I,
 )
+_CIVIC_TITLE_CONTEXT = re.compile(
+    r"\b(?:parliament|assembly|president(?:ial)?|government|constitutional|"
+    r"specialist chambers|protests?|protesters?)\b", re.I,
+)
+_CIVIC_TITLE_ACTION = re.compile(
+    r"\b(?:elects?|elected|election|approves?|approved|passes?|passed|adopts?|adopted|"
+    r"amends?|amended|limits?|limited|dissolves?|dissolved|forms?|formed|collapses?|"
+    r"resigns?|rules?|strikes? down|clashes?|protests?|marches?|disperses?|dispersed)\b", re.I,
+)
+_CIVIC_CONSEQUENCE = re.compile(
+    r"\b(?:constitutional deadline|dissolution|snap elections?|institutional deadlock|"
+    r"mandate|jurisdiction|maximum sentence|government formation|government collapse|"
+    r"state of emergency|nationwide protests?|mass protests?|clashes? with police|tear gas|"
+    r"water cannons?|thousands of (?:people|protesters))\b", re.I,
+)
+_CIVIC_PROTEST = re.compile(r"\b(?:protest|protester|protesters|clashes? with police)\b", re.I)
 _LOW_VALUE_FACT = re.compile(r"\b(?:matters to|could benefit|may benefit|is important|what to know|key takeaway)\b", re.I)
 _GENERIC_CONTEXT = {"business context", "business angle", "industry impact", "what happens next",
                     "future outlook", "did you know", "economic implications"}
@@ -871,20 +894,28 @@ def _profile_match_text(value: str, topic: str) -> str:
     return text
 
 
+def _profile_topic_match(text: str, topic: str, title: str | None = None) -> bool:
+    if profile_topic_matches(text, topic, title):
+        return True
+    aliases = _PROFILE_TOPIC_ALIASES.get(topic, ())
+    return bool(aliases and has_term(text, aliases)
+                and (title is None or has_term(title, aliases) or topic == "robotics"))
+
+
 def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[str, object]:
     blocks = [("title", story.title)] + [(block.kind, block.text) for block in story.content_blocks]
     content = " ".join(value for _, value in blocks)
     source_metadata = " ".join(item.source_name + " " + item.title for item in story.source_items)
     normalized_text = _profile_match_text(content, topic)
     normalized_title = _profile_match_text(story.title, topic)
-    vocabulary = profile_terms(topic)
+    vocabulary = tuple(dict.fromkeys((*profile_terms(topic), *_PROFILE_TOPIC_ALIASES.get(topic, ()))))
     if broad and vocabulary == (topic.replace("_", " "),) and "_" in topic:
         vocabulary = tuple(part for part in topic.split("_") if part not in {"and", "of"})
-    content_match = profile_topic_matches(normalized_text, topic, normalized_title)
+    content_match = _profile_topic_match(normalized_text, topic, normalized_title)
     if not content_match and broad and vocabulary != profile_terms(topic):
         content_match = any(has_term(normalized_text, (term,)) for term in vocabulary)
     source_text = _profile_match_text(source_metadata, topic)
-    metadata_match = bool(source_metadata) and profile_topic_matches(source_text, topic)
+    metadata_match = bool(source_metadata) and _profile_topic_match(source_text, topic)
     if not metadata_match and broad and vocabulary != profile_terms(topic):
         metadata_match = any(has_term(source_text, (term,)) for term in vocabulary)
     content_terms = [term for term in vocabulary if has_term(normalized_text, (term,))]
@@ -921,26 +952,43 @@ def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[
             topic == "artificial_intelligence" and re.search(r"\bai\b", value, re.I)
         ):
             evidence_blocks.append({"kind": kind, "text": value})
+    summary_blocks = [{"kind": kind, "text": value} for kind, value in blocks
+                      if kind == "summary"]
+    detailed_summary_evidence = _summary_detail_evidence({"evidence_blocks": summary_blocks})
+    if detailed_summary_evidence and _profile_topic_match(normalized_title, topic):
+        evidence_blocks.extend(block for block in summary_blocks if block not in evidence_blocks)
     evidence_blocks.sort(key=lambda block: _FIT_EVIDENCE_QUALITY.get(block["kind"], 0), reverse=True)
     categories = list(dict.fromkeys(
         provenance.group_label for provenance in story.provenance if provenance.group_label
     ))
-    category_evidence = [category for category in categories if profile_topic_matches(
+    category_evidence = [category for category in categories if _profile_topic_match(
         _profile_match_text(category, topic), topic
     )]
     source_evidence = []
     for item in story.source_items:
         source_text = f"{item.source_name} {item.title}"
-        if profile_topic_matches(_profile_match_text(source_text, topic), topic):
+        if _profile_topic_match(_profile_match_text(source_text, topic), topic):
             source_evidence.append({"source": item.source_name, "title": item.title})
     return {
         "interest": topic,
         "evidence_terms": list(dict.fromkeys(evidence_terms)),
-        "evidence_blocks": evidence_blocks[:4],
+        "evidence_blocks": evidence_blocks[:6],
+        "summary_detail_evidence": detailed_summary_evidence,
         "source_metadata_match": metadata_match,
         "source_metadata_evidence": source_evidence[:3],
         "category_evidence": category_evidence,
     }
+
+
+def _summary_detail_evidence(match: dict[str, object]) -> list[str]:
+    if "summary_detail_evidence" in match:
+        return list(match["summary_detail_evidence"])
+    text = " ".join(block["text"] for block in match["evidence_blocks"]
+                    if block["kind"] == "summary")
+    if len(_SUMMARY_WORDS.findall(text)) < 70:
+        return []
+    features = [label for label, pattern in _TECHNICAL_DETAIL_FEATURES if pattern.search(text)]
+    return features if len(features) >= 2 else []
 
 
 def _fit_evidence_quality(match: dict[str, object]) -> tuple[float, str]:
@@ -949,8 +997,13 @@ def _fit_evidence_quality(match: dict[str, object]) -> tuple[float, str]:
         (_FIT_EVIDENCE_QUALITY.get(block["kind"], 0) for block in blocks),
         default=0.0,
     )
+    detailed_summary = _summary_detail_evidence(match)
+    if detailed_summary:
+        quality = max(quality, 1.5)
     kinds = {block["kind"] for block in blocks}
-    if kinds & {"title", "summary"}:
+    if detailed_summary:
+        breadth = "detailed_summary"
+    elif kinds & {"title", "summary"}:
         breadth = "title_or_summary"
     elif blocks:
         breadth = "multiple_supporting_blocks" if len(blocks) > 1 else "single_supporting_block"
@@ -969,6 +1022,41 @@ def _place_match(text: str, place: str, *, city: bool = False) -> bool:
     variants = {name, name.replace("sh", "s")} if city else {name}
     return any(bool(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", folded(text)))
                for value in variants if value)
+
+
+def _local_civic_significance(
+    story: Story, scope: str, appetite: int, policy: str,
+) -> dict[str, object]:
+    title_context = _CIVIC_TITLE_CONTEXT.search(story.title)
+    title_action = _CIVIC_TITLE_ACTION.search(story.title)
+    material = " ".join(
+        block.text for block in story.content_blocks
+        if block.kind in {"summary", "technical_detail", "scientific_detail", "timeline"}
+    )
+    consequence = _CIVIC_CONSEQUENCE.search(material)
+    protest = bool(_CIVIC_PROTEST.search(story.title))
+    domains = sorted({host for item in story.source_items
+                      if (host := _source_host(item)) and host not in _AGGREGATORS
+                      and not any(host.endswith("." + value) for value in _AGGREGATORS)})
+    qualifies = (
+        appetite > 0 and policy != "none" and scope != "non_local"
+        and len(domains) >= 3 and title_context and title_action and consequence
+    )
+    return {
+        "event_type": "protest_or_public_disruption" if protest else "governance_decision",
+        "qualifies": bool(qualifies),
+        "scope": scope,
+        "title_context_evidence": title_context.group(0) if title_context else None,
+        "title_action_evidence": title_action.group(0) if title_action else None,
+        "consequence_evidence": consequence.group(0) if consequence else None,
+        "distinct_source_domains": len(domains),
+        "source_domains": domains[:8],
+        "required_source_domains": 3,
+        "reason": (
+            "material local civic action and consequence supported by at least three source domains"
+            if qualifies else "insufficient combined evidence of local civic consequence"
+        ),
+    }
 
 
 def _local_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
@@ -1009,12 +1097,15 @@ def _local_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
     action = _LOCAL_ACTION.search(material)
     utility = _LOCAL_UTILITY.search(material)
     exception = _LOCAL_EXCEPTION.search(material)
+    civic = _local_civic_significance(story, scope, local.appetite, local.policy)
     qualifies = (local.appetite > 0 and local.policy != "none" and scope != "non_local"
                  and (local.policy != "exception_only" or bool(exception))
                  and (local.policy != "utility_only" or bool(utility))
-                 and bool(exception or (usefulness and action)))
+                 and bool(exception or (usefulness and action))) or civic["qualifies"]
     if qualifies:
-        reason = ("exceptional local development allowed by policy" if exception and not usefulness
+        reason = ("material local civic or governance development with broad source coverage"
+                  if civic["qualifies"] else
+                  "exceptional local development allowed by policy" if exception and not usefulness
                   else "local development has configured usefulness and a concrete action or consequence")
     elif local.appetite == 0 or local.policy == "none":
         reason = "local information disabled by ReaderProfile"
@@ -1026,9 +1117,15 @@ def _local_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
         reason = "local policy requires actionable reader utility"
     else:
         reason = "locality without a configured useful subject and concrete development"
-    contribution = round(local.appetite * {"city": 1.0, "country": 0.8,
-                                            "nearby": 0.5, "non_local": 0.0}[scope]
-                         * (1.0 if utility or exception else 0.8), 3) if qualifies else 0.0
+    ordinary_contribution = (local.appetite * {"city": 1.0, "country": 0.8,
+                                                "nearby": 0.5, "non_local": 0.0}[scope]
+                             * (1.0 if utility or exception else 0.8)) if qualifies else 0.0
+    civic_contribution = (local.appetite * 5.0
+                          * {"city": 1.0, "country": 1.0, "nearby": 0.5,
+                             "non_local": 0.0}[scope]) if civic["qualifies"] else 0.0
+    civic["contribution"] = round(civic_contribution, 3)
+    civic["scoring_basis"] = "local appetite × 5 × scope factor; maxed with ordinary local fit"
+    contribution = round(max(ordinary_contribution, civic_contribution), 3)
     return {
         "scope": scope,
         "scope_evidence": [{"kind": kind, "text": value[:220]} for kind, value in hits[:3]],
@@ -1037,6 +1134,7 @@ def _local_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]:
         "action_evidence": action.group(0) if action else None,
         "utility_evidence": utility.group(0) if utility else None,
         "exception_evidence": exception.group(0) if exception else None,
+        "civic_significance": civic,
         "qualifies": qualifies, "contribution": contribution, "reason": reason,
     }
 
@@ -1146,6 +1244,7 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
             **match,
             "evidence_quality": evidence_quality,
             "evidence_breadth": evidence_breadth,
+            "summary_detail_evidence": _summary_detail_evidence(match),
             "evidence_block_count": len(match["evidence_blocks"]),
             "evidence_strength": strength,
             "gate_qualified": gate_qualified,
@@ -1200,9 +1299,14 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
     }
 
 
-def _excluded(story: Story, profile: ReaderProfile) -> str | None:
+def _excluded(
+    story: Story, profile: ReaderProfile, local_relevance: dict[str, object] | None = None,
+) -> str | None:
     content = (story.title + " " + _story_text(story)).casefold()
-    return next((term for term in profile.exclusions if term.casefold() in content), None)
+    civic = (local_relevance or {}).get("civic_significance", {})
+    return next((term for term in profile.exclusions
+                 if term.casefold() in content
+                 and not (term.casefold() == "crime" and civic.get("qualifies"))), None)
 
 
 def _profile_seconds(profile: ReaderProfile) -> tuple[int, int]:
@@ -1357,8 +1461,8 @@ def compose_corpus(
         original_kagi_rank = rank if has_kagi else None
         previous = prior.get(story.id)
         continuity, reason, new_claims = _continuity(story, previous)
-        exclusion = _excluded(story, profile)
         assessment = assessments[story.id]
+        exclusion = _excluded(story, profile, assessment["local_relevance"])
         cost, _ = rendered_story_cost(story)
         kagi_prior = round(1.5 / math.sqrt(rank), 3) if has_kagi else 0.0
         fit_score = assessment["profile_fit_score"]
@@ -1425,6 +1529,13 @@ def compose_corpus(
             decision["status"] = "eligible"
             candidates.append((story, cost, decision))
             update_claims_by_id[story.id] = new_claims
+            crime_override = any(
+                term.casefold() == "crime"
+                and term.casefold() in (story.title + " " + _story_text(story)).casefold()
+                for term in profile.exclusions
+            ) and assessment["local_relevance"]["civic_significance"]["qualifies"]
+            if crime_override:
+                decision["exclusion_override"] = "crime"
         decisions.append(decision)
 
     story_decisions = {decision["story_id"]: decision for decision in decisions}
@@ -1578,7 +1689,7 @@ def compose_corpus(
         json.dumps(identity_data, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
     edition = Edition(
-        edition_id, profile_name, generated_at, corpus.created_at.date(),
+        edition_id, profile_name, generated_at, generated_at.date(),
         profile.target_reading_minutes, tuple(items), reading_time_seconds=used,
     )
     return CompositionResult(

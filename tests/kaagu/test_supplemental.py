@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 import zipfile
@@ -268,6 +269,9 @@ def test_supplemental_snapshot_replays_offline_with_checksums(tmp_path, monkeypa
     assert source_report == replay_report
     assert source_report["providers"]["arxiv"]["raw_records"] == 4
     assert source_report["providers"]["arxiv"]["records_after_provider_dedupe"] == 1
+    assert source_report["captured_at"] == captured_at.isoformat()
+    assert source_report["kagi_batch_created_at"] == "2026-09-26T08:00:00+00:00"
+    assert source_report["kagi_captured_at"] is not None
 
     raw_row = json.loads((snapshot / "supplemental/manifest.json").read_text())["responses"][0]
     raw_path = snapshot / "supplemental" / raw_row["path"]
@@ -305,6 +309,113 @@ def test_cli_offline_replay_uses_combined_sources_without_network(tmp_path, monk
     assert first.read_bytes() == replay.read_bytes()
     with zipfile.ZipFile(first) as archive:
         assert archive.testzip() is None
+
+
+def test_replay_issue_date_uses_capture_date_and_reports_kagi_batch_date(tmp_path, monkeypatch, capsys):
+    captured_at = datetime(2026, 9, 27, 8, tzinfo=UTC)
+    _kagi_transport(monkeypatch)
+    class SnapshotDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 9, 27, 7, 59, tzinfo=UTC)
+    monkeypatch.setattr(kagi, "datetime", SnapshotDateTime)
+    snapshot = tmp_path / "snapshot"
+    kagi.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    _mock_supplemental_capture(monkeypatch, captured_at)
+    supplemental.capture_supplemental_snapshot(snapshot, captured_at=captured_at, request_delay=0)
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="test"\n\n[interests]\nrobotics=3\n')
+
+    output = tmp_path / "kaagu.epub"
+    assert kaagu_main(["replay", "--snapshot", str(snapshot), "--profile", str(profile),
+                       "--output", str(output)]) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    assert report["freshness"]["edition_date"] == "2026-09-27"
+    assert report["freshness"]["generation_mode"] == "offline_replay"
+    assert report["freshness"]["generated_at"] is None
+    assert report["freshness"]["edition_metadata_timestamp"] == captured_at.isoformat()
+    assert report["freshness"]["kagi_batch_created_at"] == "2026-09-26T08:00:00+00:00"
+    assert report["freshness"]["supplemental_captured_at"] == captured_at.isoformat()
+
+
+def test_collection_health_marks_kagi_only_as_degraded(tmp_path, monkeypatch, capsys):
+    _kagi_transport(monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    kagi.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="test"\n\n[interests]\ntechnology=1\n')
+    output = tmp_path / "kaagu.epub"
+    assert kaagu_main(["replay", "--snapshot", str(snapshot), "--profile", str(profile),
+                       "--output", str(output)]) == 0
+    result = json.loads(capsys.readouterr().out)
+
+    health = result.get("collection_health")
+    assert health is not None
+    assert health["mode"] == "kagi_only"
+    assert health["status"] == "degraded"
+    assert health["missing_providers"] == ["arxiv", "pubmed", "eric", "mit_news"]
+
+
+def test_collection_health_exposes_provider_failure_and_empty_provider(tmp_path, monkeypatch, capsys):
+    captured_at = datetime(2026, 9, 27, 8, tzinfo=UTC)
+    _kagi_transport(monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    kagi.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    _mock_supplemental_capture(monkeypatch, captured_at)
+    supplemental.capture_supplemental_snapshot(snapshot, captured_at=captured_at, request_delay=0)
+    manifest_path = snapshot / "supplemental" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["providers"]["arxiv"].update(
+        failed_requests=1, request_errors=["HTTP 503"],
+    )
+    manifest["providers"]["eric"].update(
+        raw_records=0, records_after_provider_dedupe=0,
+    )
+    manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+    combined_path = snapshot / "combined_manifest.json"
+    combined = json.loads(combined_path.read_text())
+    combined["supplemental_manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    combined_path.write_text(json.dumps(combined, sort_keys=True, indent=2) + "\n")
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="test"\n\n[interests]\nrobotics=3\n')
+    output = tmp_path / "kaagu.epub"
+    assert kaagu_main(["replay", "--snapshot", str(snapshot), "--profile", str(profile),
+                       "--output", str(output)]) == 0
+    result = json.loads(capsys.readouterr().out)
+
+    health = result.get("collection_health")
+    assert health is not None
+    assert health["status"] == "degraded"
+    assert health["providers"]["arxiv"]["status"] == "failed"
+    assert health["providers"]["arxiv"]["request_errors"] == ["HTTP 503"]
+    assert health["providers"]["eric"]["status"] == "empty"
+    assert "eric returned no records" in health["warnings"]
+
+
+def test_live_build_fails_before_fetch_when_snapshot_path_already_exists(
+    tmp_path, monkeypatch, capsys,
+):
+    _kagi_transport(monkeypatch)
+    snapshot = tmp_path / "snapshot"
+    kagi.capture_snapshot(("tech",), snapshot, history={"schema": 1, "stories": {}})
+    manifest_before = (snapshot / "manifest.json").read_bytes()
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("existing snapshot must be rejected before another collection")
+
+    monkeypatch.setattr(kagi.httpx, "Client", no_network)
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="test"\n\n[interests]\ntechnology=1\n')
+    output = tmp_path / "current" / "kaagu.epub"
+
+    assert kaagu_main([
+        "build", "--profile", str(profile), "--category", "tech",
+        "--snapshot", str(snapshot), "--output", str(output),
+    ]) == 1
+    assert "snapshot destination already exists" in capsys.readouterr().err
+    assert (snapshot / "manifest.json").read_bytes() == manifest_before
+    assert not output.exists()
 
 
 def test_live_build_reads_explicit_prior_history_but_writes_current_day(tmp_path, monkeypatch, capsys):

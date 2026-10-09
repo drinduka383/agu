@@ -110,6 +110,11 @@ def capture_snapshot(
         raise ValueError("at least one explicit Kagi category ID is required")
     if len({value.casefold() for value in category_ids}) != len(category_ids):
         raise ValueError("Kagi category IDs must be unique")
+    if destination.exists():
+        raise FileExistsError(f"snapshot destination already exists: {destination}")
+    staging = destination.with_name(destination.name + ".tmp")
+    if staging.exists():
+        raise FileExistsError(f"snapshot staging path already exists: {staging}")
 
     responses: list[tuple[str, str, bytes, dict[str, object]]] = []
     with httpx.Client(timeout=timeout_seconds, follow_redirects=True,
@@ -171,12 +176,12 @@ def capture_snapshot(
                     break
                 offset += count
 
+    captured_at = datetime.now(UTC)
     batch_id = str(latest["batchId"])
     created_at = _batch_datetime(categories_payload.get("createdAt") or latest.get("createdAt"))
     if destination.exists():
         raise FileExistsError(f"snapshot destination already exists: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    staging = destination.with_name(destination.name + ".tmp")
     if staging.exists():
         raise FileExistsError(f"snapshot staging path already exists: {staging}")
     staging.mkdir(parents=True)
@@ -200,6 +205,7 @@ def capture_snapshot(
             "kind": "kaagu-kagi-batch",
             "batch_id": batch_id,
             "created_at": created_at.isoformat(),
+            "captured_at": captured_at.isoformat(),
             "language": language,
             "category_ids": list(category_ids),
             "history_input_sha256": _sha256(history_raw),

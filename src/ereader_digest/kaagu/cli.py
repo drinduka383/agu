@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+from datetime import UTC, datetime
 import hashlib
 import html
 import json
@@ -33,6 +34,7 @@ from .composition import (
     story_presentation_type,
 )
 from .supplemental import DEFAULT_CONFIG as DEFAULT_SUPPLEMENTAL_CONFIG
+from .supplemental import PROVIDERS as SUPPLEMENTAL_PROVIDERS
 from .supplemental import capture_supplemental_snapshot, load_combined_snapshot
 from ..models import PublicationConfig
 
@@ -64,6 +66,92 @@ def _publication(profile, output: Path, language: str) -> PublicationConfig:
     )
 
 
+def _parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _collection_health(acquisition: dict[str, object]) -> dict[str, object]:
+    stats = acquisition.get("providers", {})
+    if not isinstance(stats, dict) or not stats:
+        return {
+            "mode": "kagi_only",
+            "status": "degraded",
+            "kagi": "captured",
+            "providers": {},
+            "missing_providers": list(SUPPLEMENTAL_PROVIDERS),
+            "warnings": ["supplemental provider capture is missing; this is a Kagi-only run"],
+        }
+    providers = {}
+    missing = []
+    warnings = []
+    for provider in SUPPLEMENTAL_PROVIDERS:
+        counts = stats.get(provider)
+        if not isinstance(counts, dict):
+            missing.append(provider)
+            warnings.append(f"{provider} capture diagnostics are missing")
+            continue
+        failures = int(counts.get("failed_requests", 0) or 0)
+        records = int(counts.get("raw_records", 0) or 0)
+        status = "failed" if failures else "empty" if records == 0 else "ok"
+        if status == "failed":
+            warnings.append(f"{provider} had {failures} failed request(s)")
+        elif status == "empty":
+            warnings.append(f"{provider} returned no records")
+        providers[provider] = {
+            "status": status,
+            "requests": int(counts.get("requests", 0) or 0),
+            "raw_records": records,
+            "records_after_provider_dedupe": int(counts.get("records_after_provider_dedupe", 0) or 0),
+            "failed_requests": failures,
+            "request_errors": list(counts.get("request_errors", [])),
+        }
+    degraded = bool(missing or any(value["status"] == "failed" for value in providers.values()))
+    status = ("degraded" if degraded else "complete_with_empty_providers"
+              if any(value["status"] == "empty" for value in providers.values()) else "complete")
+    return {
+        "mode": "combined",
+        "status": status,
+        "kagi": "captured",
+        "providers": providers,
+        "missing_providers": missing,
+        "warnings": warnings,
+    }
+
+
+def _replay_timestamp(corpus, acquisition: dict[str, object]) -> tuple[datetime, str]:
+    candidates = [
+        ("supplemental_capture", _parse_time(acquisition.get("captured_at"))),
+        ("kagi_capture", _parse_time(acquisition.get("kagi_captured_at"))),
+    ]
+    available = [(name, value) for name, value in candidates if value is not None]
+    if available:
+        name, value = max(available, key=lambda row: row[1])
+        return value, name
+    return corpus.created_at, "kagi_batch_timestamp_fallback"
+
+
+def _freshness(corpus, acquisition: dict[str, object], generated_at: datetime,
+               date_basis: str, *, live: bool) -> dict[str, object]:
+    return {
+        "edition_date": generated_at.date().isoformat(),
+        "generation_mode": "live_build" if live else "offline_replay",
+        "generated_at": generated_at.astimezone(UTC).isoformat() if live else None,
+        "edition_metadata_timestamp": generated_at.astimezone(UTC).isoformat(),
+        "publication_timezone": "UTC",
+        "edition_date_basis": date_basis,
+        "kagi_batch_id": acquisition.get("kagi_batch_id", corpus.batch_id),
+        "kagi_batch_created_at": acquisition.get("kagi_batch_created_at", corpus.created_at.isoformat()),
+        "kagi_captured_at": acquisition.get("kagi_captured_at"),
+        "supplemental_captured_at": acquisition.get("captured_at"),
+    }
+
+
 def _render(
     snapshot_path: Path, profile_path: Path, output: Path, *,
     history_input: Path | None, history_output: Path | None, write_history: bool,
@@ -75,10 +163,11 @@ def _render(
         corpus = replace(corpus, stories=tuple(s for s in corpus.stories if s.id in only_story_ids))
     saved_history = snapshot_path / "history-input.json"
     history = _read_json(history_input or saved_history, {"schema": 1, "stories": {}})
+    replay_time, replay_basis = _replay_timestamp(corpus, acquisition)
     while True:
-        # Freeze EPUB metadata to the captured batch during offline replay.
-        replay_time = corpus.created_at if not write_history else None
-        result = compose_corpus(corpus, profile, profile_path.stem, history, now=replay_time)
+        # Replay uses the latest recorded capture time; live builds use the actual build time.
+        composition_time = None if write_history else replay_time
+        result = compose_corpus(corpus, profile, profile_path.stem, history, now=composition_time)
         if not capture_images:
             break
         selected = [item.story for item in result.plan]
@@ -92,6 +181,12 @@ def _render(
     language = (profile.languages[0] if profile.languages else "en")
     publication = _publication(profile, output, language)
     build_epub(result.edition, publication, output)
+    freshness = _freshness(
+        corpus, acquisition, result.edition.generated_at,
+        "build_time_utc" if write_history else replay_basis,
+        live=write_history,
+    )
+    collection_health = _collection_health(acquisition)
 
     def plain(value: str) -> str:
         return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", value)).split())
@@ -229,6 +324,10 @@ def _render(
             "local_fit_score": row["local_fit_score"],
             "local_relevance": row["local_relevance"],
             "topical_gate_passed": row["topical_gate_passed"],
+            "continuity": row["continuity"],
+            "continuity_reason": row["continuity_reason"],
+            "filter": row.get("filter"),
+            "exclusion_override": row.get("exclusion_override"),
             "kagi_rank_prior": row["kagi_rank_prior"],
             "personalized_order_score": row["personalized_order_score"],
             "profile_fit_matches": row["profile_relevance"]["matched_interests"],
@@ -252,6 +351,12 @@ def _render(
         noise = [row for row in provider_rows if not row["profile_gate_passed"]][:5]
         provider_acquisition[provider] = {
             **counts,
+            "responses": [
+                {key: response.get(key) for key in
+                 ("kind", "query_id", "status", "raw_record_count", "error")}
+                for response in acquisition.get("requests", [])
+                if response.get("provider") == provider
+            ],
             "records_passing_profile_gate": len(passed),
             "strongest_candidates": [
                 {"title": row["title"], "profile_fit_score": row["profile_fit_score"],
@@ -278,6 +383,8 @@ def _render(
         "maximum_seconds": result.maximum_seconds,
         "used_seconds": result.used_seconds,
         "used_time": f"{result.used_seconds // 60}m {result.used_seconds % 60}s",
+        "freshness": freshness,
+        "collection_health": collection_health,
         "total_stories_considered": len(corpus.stories),
         "eligible_stories_considered": sum(row["status"] in eligible_statuses for row in base_decisions),
         "profile_gate_passed_count": len(profile_passed),
@@ -334,6 +441,8 @@ def _render(
         "snapshot_path": str(snapshot_path.resolve()),
         "edition_id": result.edition.id,
         "profile": profile_path.stem,
+        "freshness": freshness,
+        "collection_health": collection_health,
         "target_seconds": profile.target_reading_minutes * 60,
         "maximum_seconds": result.maximum_seconds,
         "used_seconds": result.used_seconds,
@@ -363,6 +472,8 @@ def _render(
         "epub_path": str(output.resolve()),
         "diagnostics_path": str(diagnostics_path.resolve()),
         "presentation_path": str(presentation_path.resolve()),
+        "freshness": freshness,
+        "collection_health": collection_health,
         "history_path": str(history_output.resolve()) if write_history and history_output else None,
     }
 

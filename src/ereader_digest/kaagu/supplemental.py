@@ -607,9 +607,16 @@ def load_combined_snapshot(path: Path) -> tuple[KagiCorpus, dict[str, object]]:
     """Load Kagi and optional direct records from checksummed data only."""
     root = Path(path)
     corpus = load_snapshot(root)
+    kagi_manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    kagi_capture = _parse_time(kagi_manifest.get("captured_at"))
+    kagi_diagnostics = {
+        "kagi_batch_id": corpus.batch_id,
+        "kagi_batch_created_at": corpus.created_at.isoformat(),
+        "kagi_captured_at": kagi_capture.isoformat() if kagi_capture else None,
+    }
     combined_path = root / "combined_manifest.json"
     if not combined_path.is_file():
-        return corpus, {}
+        return corpus, kagi_diagnostics
     combined = json.loads(combined_path.read_text(encoding="utf-8"))
     if combined.get("schema") != COMBINED_SCHEMA or combined.get("kind") != "kaagu-combined-corpus":
         raise ValueError("unsupported combined Ka’agu snapshot")
@@ -634,6 +641,7 @@ def load_combined_snapshot(path: Path) -> tuple[KagiCorpus, dict[str, object]]:
             counts[provider] += 1
     diagnostics = {
         **direct.diagnostics,
+        **kagi_diagnostics,
         "kagi_story_count": len(corpus.stories),
         "combined_normalized_story_count": len(merged),
         "stories_by_provider_after_cross_source_merge": dict(counts),
