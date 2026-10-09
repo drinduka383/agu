@@ -999,7 +999,7 @@ def test_academic_navigation_label_is_concise_and_article_title_stays_authoritat
     assert navigation_title("Short, already clear headline") is None
     assert navigation_title(
         "Learning a Speed-adaptive Hip Exoskeleton Control Policy Via Sim-to-real Reinforcement Learning"
-    ) == "Speed-adaptive Hip Exoskeleton via Sim-to-real Reinforcement Learning"
+    ) == "Speed-adaptive Hip Exoskeleton via Sim-to-real…"
     generic_learning_label = navigation_title(
         "Learning a Sparse-control Robot Policy for Multi-condition User Preferences Via Online Reinforcement Learning"
     )

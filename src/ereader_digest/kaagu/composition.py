@@ -624,9 +624,13 @@ def block_selection_basis(block: StoryContentBlock) -> str:
     return "specific context needed to understand the development"
 
 
+_NAVIGATION_TITLE_LIMIT = 56
+_NAVIGATION_TRAILING_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "via", "with"}
+
+
 def navigation_title(title: str) -> str | None:
-    """Create a faithful short TOC label only when the supplied title is too long."""
-    if len(title) <= 72:
+    """Create a faithful, word-safe navigation label for long headlines."""
+    if len(title) <= _NAVIGATION_TITLE_LIMIT:
         return None
     value = title.rstrip(".")
     review = re.match(r"^From .*?:\s*A Critical Review of\s+(.+)$", value, re.I)
@@ -647,10 +651,16 @@ def navigation_title(title: str) -> str | None:
         value = f"{benchmark.group(1)}: {benchmark.group(2)}"
     elif neural:
         value = "Neural interfaces for sensory restoration in limb prostheses"
-    if len(value) <= 72:
+    if len(value) <= _NAVIGATION_TITLE_LIMIT:
         return value
-    value = value[:72].rsplit(" ", 1)[0].rstrip(" ,:;—-")
-    return value or title[:72]
+    if len(value.split()[0]) >= _NAVIGATION_TITLE_LIMIT:
+        return value.split()[0] + "…"
+    value = value[:_NAVIGATION_TITLE_LIMIT - 1].rsplit(" ", 1)[0].rstrip(" ,:;—-")
+    while value and value.split()[-1].casefold() in _NAVIGATION_TRAILING_WORDS:
+        value = value.rsplit(" ", 1)[0].rstrip(" ,:;—-")
+    if not value:
+        return re.match(r"\S+", title).group() + "…"
+    return f"{value}…"
 
 
 def _timeline_blocks(story: Story) -> tuple[StoryContentBlock, ...]:
@@ -903,6 +913,141 @@ def representative_sources(
     return tuple(chosen)
 
 
+_LATEX_FORMATTING = {"emph": "em", "textit": "em", "textbf": "strong", "texttt": "code"}
+_GREEK_SYMBOLS = {
+    "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε",
+    "varepsilon": "ϵ", "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ",
+    "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ",
+    "pi": "π", "varpi": "ϖ", "rho": "ρ", "varrho": "ϱ", "sigma": "σ",
+    "varsigma": "ς", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "ϕ",
+    "chi": "χ", "psi": "ψ", "omega": "ω", "Gamma": "Γ", "Delta": "Δ",
+    "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ",
+    "Upsilon": "Υ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
+}
+_MATH_SYMBOLS = {"%": "%", "times": "×", "cdot": "·", "pm": "±", "leq": "≤",
+                 "geq": "≥", "neq": "≠", "approx": "≈", "infty": "∞", "to": "→"}
+_MATH_OPERATOR_SYMBOLS = {"×", "·", "±", "≤", "≥", "≠", "≈", "→"}
+
+
+def _closing_brace(value: str, start: int) -> int | None:
+    depth = 0
+    index = start
+    while index < len(value):
+        if value[index] == "\\":
+            index += 2
+            continue
+        if value[index] == "{":
+            depth += 1
+        elif value[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _math_atom(value: str, start: int) -> tuple[str, int] | None:
+    if start >= len(value):
+        return None
+    if value[start] == "\\":
+        command = re.match(r"\\([A-Za-z]+|.)", value[start:])
+        if not command:
+            return None
+        symbol = _GREEK_SYMBOLS.get(command.group(1), _MATH_SYMBOLS.get(command.group(1)))
+        return (html.escape(symbol), start + command.end()) if symbol else None
+    if value[start] == "{":
+        end = _closing_brace(value, start)
+        if end is None:
+            return None
+        rendered = _simple_math_xhtml(value[start + 1:end])
+        return (rendered, end + 1) if rendered is not None else None
+    if value[start].isalnum():
+        end = start + 1
+        while end < len(value) and value[end].isalnum():
+            end += 1
+        return html.escape(value[start:end]), end
+    return None
+
+
+def _simple_math_xhtml(value: str) -> str | None:
+    output: list[str] = []
+    index = 0
+    has_base = False
+    previous_value = False
+    while index < len(value):
+        char = value[index]
+        if char.isspace():
+            next_index = index + 1
+            while next_index < len(value) and value[next_index].isspace():
+                next_index += 1
+            if (previous_value and next_index < len(value)
+                    and (value[next_index].isalnum() or value[next_index] in "\\([{")):
+                return None
+            output.append(" ")
+            index += 1
+            continue
+        if char in "_^":
+            atom = _math_atom(value, index + 1)
+            if atom is None or (char == "_" and not has_base):
+                return None
+            output.append(f"<{('sub' if char == '_' else 'sup')}>{atom[0]}</{('sub' if char == '_' else 'sup')}>")
+            index = atom[1]
+            has_base = True
+            previous_value = True
+            continue
+        if char in "()[]{}.,=+-*/|":
+            output.append(html.escape(char))
+            index += 1
+            has_base = char in ")]}."
+            previous_value = char in ")]}"
+            continue
+        atom = _math_atom(value, index)
+        if atom is None:
+            return None
+        output.append(atom[0])
+        index = atom[1]
+        has_base = True
+        previous_value = atom[0] not in _MATH_OPERATOR_SYMBOLS
+    return "".join(output)
+
+
+def _latex_inline_xhtml(value: str) -> str:
+    output: list[str] = []
+    index = 0
+    while index < len(value):
+        if value.startswith(r"\%", index):
+            output.append("%")
+            index += 2
+            continue
+        if value[index] == "\\":
+            command = re.match(r"\\(emph|textit|textbf|texttt)\{", value[index:])
+            if command:
+                group_start = index + command.end() - 1
+                group_end = _closing_brace(value, group_start)
+                if group_end is not None:
+                    tag = _LATEX_FORMATTING[command.group(1)]
+                    body = _latex_inline_xhtml(value[group_start + 1:group_end])
+                    output.append(f"<{tag}>{body}</{tag}>")
+                    index = group_end + 1
+                    continue
+        if value[index] == "$":
+            end = value.find("$", index + 1)
+            if end >= 0:
+                expression = value[index + 1:end]
+                rendered = _simple_math_xhtml(expression)
+                if rendered is not None:
+                    output.append(rendered)
+                    index = end + 1
+                    continue
+                if "\\" in expression or re.search(r"[_^]", expression):
+                    output.append(f'<code class="math-fallback">{html.escape(value[index:end + 1])}</code>')
+                    index = end + 1
+                    continue
+        output.append(html.escape(value[index]))
+        index += 1
+    return "".join(output)
+
+
 def _render_cited_text(block: StoryContentBlock, sources: dict[str, Item]) -> str:
     for citation in block.citations:
         item = sources.get(citation.source_item_key)
@@ -924,7 +1069,7 @@ def _render_cited_text(block: StoryContentBlock, sources: dict[str, Item]) -> st
         else:
             trimmed += "."
         text = trimmed + text[len(text.rstrip()):]
-    return html.escape(text)
+    return _latex_inline_xhtml(text)
 
 
 def render_story_xhtml(story: Story) -> str:
@@ -992,10 +1137,7 @@ def render_story_xhtml(story: Story) -> str:
 
 def rendered_story_cost(story: Story) -> tuple[int, str]:
     body = render_story_xhtml(story)
-    months = ("January", "February", "March", "April", "May", "June", "July", "August",
-              "September", "October", "November", "December")
-    published = story.published_at
-    display_date = f"{published.day} {months[published.month - 1]} {published.year}"
+    display_date = _story_publication_date_label(story)
     image = next((value for value in story.image_candidates if value.data), None)
     image_credit = f"Credit {image.credit}" if image and image.credit else ""
     rendered_text = " ".join(
@@ -1008,10 +1150,7 @@ def rendered_story_cost(story: Story) -> tuple[int, str]:
 
 def rendered_story_word_count(story: Story) -> int:
     body = render_story_xhtml(story)
-    months = ("January", "February", "March", "April", "May", "June", "July", "August",
-              "September", "October", "November", "December")
-    published = story.published_at
-    display_date = f"{published.day} {months[published.month - 1]} {published.year}"
+    display_date = _story_publication_date_label(story)
     image = next((value for value in story.image_candidates if value.data), None)
     credit = f"Credit {image.credit}" if image and image.credit else ""
     text = " ".join(
@@ -1019,6 +1158,25 @@ def rendered_story_word_count(story: Story) -> int:
         f"{image.caption if image else ''} {credit} Read original".split()
     )
     return len(re.findall(r"\b[\w'-]+\b", text))
+
+
+def _story_publication_date_label(story: Story) -> str:
+    for provenance in story.provenance:
+        label = dict(provenance.record_metadata).get("publication_date_display")
+        if label:
+            return label
+    published = story.published_at
+    months = ("January", "February", "March", "April", "May", "June", "July", "August",
+              "September", "October", "November", "December")
+    return f"{published.day} {months[published.month - 1]} {published.year}"
+
+
+def _explicit_story_publication_date_label(story: Story) -> str | None:
+    for provenance in story.provenance:
+        label = dict(provenance.record_metadata).get("publication_date_display")
+        if label:
+            return label
+    return None
 
 
 def _block_signature(block: StoryContentBlock) -> str:
@@ -2104,6 +2262,7 @@ def compose_corpus(
             first_seen_at=corpus.created_at, body_xhtml=body,
             has_full_feed_content=False, estimated_reading_minutes=max(1, (cost + 30) // 60),
             image=image, section=section, navigation_title=navigation_title(story.title),
+            publication_date_display=_explicit_story_publication_date_label(story),
         ))
 
     next_history = {"schema": 1, "stories": dict(prior)}

@@ -167,6 +167,39 @@ def _pubmed_date(node: ET.Element | None) -> datetime | None:
         return datetime(int(match.group()), 1, 1, tzinfo=UTC)
 
 
+def _pubmed_date_display(node: ET.Element | None) -> str | None:
+    if node is None:
+        return None
+    year_text = _plain(node.findtext("Year") or node.findtext("MedlineDate"))
+    match = re.search(r"\b(19|20)\d{2}\b", year_text)
+    if not match:
+        return None
+    year = int(match.group())
+    month_text = _plain(node.findtext("Month"))
+    if month_text:
+        try:
+            month = int(month_text)
+        except ValueError:
+            try:
+                month = datetime.strptime(month_text[:3], "%b").month
+            except ValueError:
+                return str(year)
+        if not 1 <= month <= 12:
+            return str(year)
+        months = ("January", "February", "March", "April", "May", "June",
+                  "July", "August", "September", "October", "November", "December")
+        day_text = _plain(node.findtext("Day"))
+        if day_text:
+            try:
+                day = int(day_text)
+                datetime(year, month, day)
+            except ValueError:
+                return f"{months[month - 1]} {year}"
+            return f"{day} {months[month - 1]} {year}"
+        return f"{months[month - 1]} {year}"
+    return str(year)
+
+
 _ABSTRACT_LABELS = (
     "Background", "Objective", "Purpose", "Importance", "Methods", "Design",
     "Participants", "Intervention", "Results", "Findings", "Conclusions",
@@ -229,7 +262,12 @@ def normalize_pubmed_records(raw: bytes, captured_at: datetime) -> tuple[Story, 
         journal = _plain(article_node.findtext("./Journal/Title"))
         types = tuple(_plain(node.text) for node in article_node.findall("./PublicationTypeList/PublicationType")
                       if _plain(node.text))
-        published = _pubmed_date(article_node.find("./Journal/JournalIssue/PubDate"))
+        pub_date = article_node.find("./Journal/JournalIssue/PubDate")
+        published = _pubmed_date(pub_date)
+        publication_date_display = (
+            _pubmed_date_display(article_node.find("./ArticleDate"))
+            or _pubmed_date_display(pub_date)
+        )
         record_type = "; ".join(types) or "PubMed record"
         story = _story(
             "pubmed", "PubMed", pmid, title, f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else "",
@@ -238,6 +276,7 @@ def normalize_pubmed_records(raw: bytes, captured_at: datetime) -> tuple[Story, 
             record_type=record_type,
             metadata=tuple((key, value) for key, value in (
                 ("journal", journal), ("publication_types", "; ".join(types)),
+                ("publication_date_display", publication_date_display or ""),
             ) if value),
             summary_blocks=tuple(abstract_blocks),
         )

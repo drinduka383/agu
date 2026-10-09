@@ -234,6 +234,7 @@ def _render(
             "provider_url": decision["provider_url"],
             "source_url": item.canonical_url,
             "read_original_url": item.canonical_url,
+            "publication_date_display": item.publication_date_display,
             "category": plan_item.section,
             "reading_seconds": plan_item.estimated_reading_seconds,
             "visible_word_count": rendered_story_word_count(story),

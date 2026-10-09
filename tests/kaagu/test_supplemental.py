@@ -124,6 +124,27 @@ def test_pubmed_maps_abstract_authors_journal_and_publication_type():
     assert dict(story.provenance[0].record_metadata)["journal"] == "Journal of Rehabilitation Engineering"
 
 
+def test_pubmed_publication_display_preserves_source_date_precision():
+    captured_at = datetime(2026, 10, 9, 8, tzinfo=UTC)
+    raw = b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>42846074</PMID><Article>
+      <Journal><JournalIssue><PubDate><Year>2026</Year></PubDate></JournalIssue></Journal>
+      <ArticleDate DateType="Electronic"><Year>2026</Year><Month>09</Month><Day>23</Day></ArticleDate>
+      <ArticleTitle>Knee prosthesis mechanics</ArticleTitle><Abstract><AbstractText>We compare two prosthesis designs.</AbstractText></Abstract>
+      </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>'''
+    story = supplemental.normalize_pubmed_records(raw, captured_at)[0]
+
+    assert dict(story.provenance[0].record_metadata)["publication_date_display"] == "23 September 2026"
+    # The display date is separate so this presentation fix cannot rewrite continuity timestamps.
+    assert story.source_items[0].published_at == datetime(2026, 1, 1, tzinfo=UTC)
+
+    year_only = raw.replace(
+        b'<ArticleDate DateType="Electronic"><Year>2026</Year><Month>09</Month><Day>23</Day></ArticleDate>',
+        b"",
+    ).replace(b"42846074", b"42846075")
+    older = supplemental.normalize_pubmed_records(year_only, captured_at)[0]
+    assert dict(older.provenance[0].record_metadata)["publication_date_display"] == "2026"
+
+
 def test_pubmed_preserves_inline_abstract_labels_but_not_unstructured_abstracts():
     captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
     raw = b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>111</PMID><Article>

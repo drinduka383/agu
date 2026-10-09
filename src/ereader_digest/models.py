@@ -76,6 +76,7 @@ class Item:
     image: ArticleImage | None = None
     section: str | None = None
     navigation_title: str | None = None
+    publication_date_display: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

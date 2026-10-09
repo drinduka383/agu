@@ -125,7 +125,7 @@ def _navigation(
         target = f"section-{index:03d}-{_slug(source)}.xhtml"
         articles = "".join(
             f'<li><a href="{target}#{_article_id(item)}">'
-            f'{html.escape(textwrap.shorten(item.navigation_title or item.title, width=72, placeholder="…"))}</a></li>'
+            f'{html.escape(item.navigation_title or textwrap.shorten(item.title, width=72, placeholder="…"))}</a></li>'
             for item in items
         )
         entries.append(
@@ -148,7 +148,7 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
             value
             for value in (
                 item.source_name,
-                _display_datetime(item.published_at),
+                item.publication_date_display or _display_datetime(item.published_at),
                 f"~{item.estimated_reading_minutes} min",
             )
             if value
