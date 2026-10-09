@@ -1,0 +1,66 @@
+# Ka’agu: ten-morning reliability experiment
+
+Use the positive October 9 reference in [KAAGU_POSITIVE_REFERENCE_2026-10-09.md](KAAGU_POSITIVE_REFERENCE_2026-10-09.md) as a comparison point, not as a lineup to reproduce. For ten ordinary mornings, keep the current profile, providers/categories, ranking, continuity, presentation, and time limits fixed. Record outcomes before considering editorial changes.
+
+## Capture one morning
+
+Run from the Ka’agu worktree root on `experiment/kaagu`. This uses the configured seven-category Kagi corpus plus the existing arXiv, PubMed, ERIC, and MIT Robotics sources. `--supplemental` is important: it loads the bounded provider configuration and captures those providers with Kagi.
+
+```bash
+RUN_DATE="$(date -u +%F)"
+PYTHONPATH=src .venv/bin/kaagu build \
+  --profile config/alpha-prishtina.toml \
+  --category tech \
+  --category ai \
+  --category science \
+  --category linux_oss \
+  --category kosovo \
+  --category china \
+  --category space \
+  --supplemental \
+  --output "output/kaagu/${RUN_DATE}/kaagu.epub" \
+  --history output/kaagu/history.json
+```
+
+The default capture path is `output/kaagu/${RUN_DATE}/snapshot/`. The command writes the canonical `kaagu.epub`, `presentation.json`, and `diagnostics.json` beside that snapshot. Keep the snapshot, its manifests/checksums, captured history input, image cache, and shared `output/kaagu/history.json`; those are required to reproduce the run. The EPUB and two reports are derived outputs.
+
+The build refuses to recapture into an existing snapshot directory. For a rerun of an already captured morning, replay that snapshot to a separate output path instead of editing or replacing the capture:
+
+```bash
+PYTHONPATH=src .venv/bin/kaagu replay \
+  --snapshot "output/kaagu/${RUN_DATE}/snapshot" \
+  --history-input "output/kaagu/${RUN_DATE}/snapshot/history-input.json" \
+  --profile config/alpha-prishtina.toml \
+  --output "output/kaagu/${RUN_DATE}/replay/kaagu.epub"
+```
+
+Replay is offline and does not advance continuity history. A new live morning uses the shared `--history` file; do not use a replay to advance it.
+
+## Check each run
+
+In `diagnostics.json` and `presentation.json`, record:
+
+- run/edition date and generated-at or capture timestamps
+- Kagi batch ID and timestamp, separately from the supplemental capture time
+- each provider's status, request count, record count, failures, and warnings
+- selected story count, ordered titles and source types, exact reading seconds, and any underfill
+- the EPUB and diagnostics paths
+
+An empty provider is different from a failed or missing provider. A published EPUB can still be a degraded run. Do not describe yesterday's Kagi batch as today's reporting: the local issue date follows its configured date basis, while the report exposes each provider's actual capture time. Before Kagi publishes its next daily batch, its newest stories may legitimately be from the previous date.
+
+No recurring timer is installed. For the experiment, run the command manually each morning. If scheduling is useful later, a user-level cron job or systemd timer can invoke the same command; choose a time with the Kagi refresh cadence in mind and review provider freshness before treating the issue as complete.
+
+## Reader evaluation
+
+The local, git-ignored `output/kaagu/10-morning-log.md` is the private place to record feedback. It is not uploaded or sent anywhere. For each morning, note:
+
+- overall rating out of 10
+- genuinely interesting stories
+- uninformative stories
+- repeated information
+- missed consequential developments
+- source/credibility problems
+- formatting problems
+- stories worth sharing or reading further
+
+Classify an observed defect as acquisition, source metadata, candidate relevance, editorial treatment, composition, presentation, or delivery. Keep feedback descriptive; do not change the profile or ranking during the ten-day measurement period.

@@ -4,6 +4,8 @@ Use two Git worktrees: `~/Projects/e-reader_app` on `main` for native agu and `~
 
 Ka’agu captures one morning under `output/kaagu/YYYY-MM-DD/`: `snapshot/` holds immutable raw Kagi responses, manifests/checksums, captured history input, and the image cache; keep these for deterministic replay. A build with `--supplemental` also stores the arXiv, PubMed, ERIC, and MIT Robotics responses under `snapshot/supplemental/`; `combined_manifest.json` pins both sets of checksums. Their bounded queries are in `config/kaagu-supplemental.toml`. Replays automatically include direct-source records when that manifest exists and make no network requests. `history.json` is continuity state and should also be preserved. `kaagu.epub`, `presentation.json`, and `diagnostics.json` are reproducible build outputs and may be replaced or regenerated.
 
+The positive October 9 Kobo reference is recorded in [its checksum note](KAAGU_POSITIVE_REFERENCE_2026-10-09.md). The controlled ten-morning workflow, freshness checks, and private reader-feedback template are in the [Ka’agu reliability experiment guide](KAAGU_10_MORNING_EXPERIMENT.md).
+
 Create the worktree’s environment once, then replay offline:
 
 ```bash
@@ -12,8 +14,9 @@ python3 -m venv .venv
 ```
 
 ```bash
-.venv/bin/kaagu replay \
+PYTHONPATH=src .venv/bin/kaagu replay \
   --snapshot output/kaagu/2026-09-25/snapshot \
+  --history-input output/kaagu/2026-09-25/snapshot/history-input.json \
   --profile config/alpha-prishtina.toml \
   --output /tmp/kaagu.epub
 ```
