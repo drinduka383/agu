@@ -27,6 +27,7 @@ from .composition import (
     contextual_selection,
     incomplete_blocks,
     lead_blocks,
+    reader_visible_story_content,
     render_story_xhtml,
     rendered_story_cost,
     rendered_story_word_count,
@@ -200,8 +201,13 @@ def _render(
     for plan_item, item in zip(result.plan, result.edition.items, strict=True):
         story = plan_item.story
         decision = bundle_by_component.get(story.id, decision_by_id[story.id])
-        support, selection_reason = contextual_selection(story)
-        summaries = lead_blocks(story)
+        policy_support, selection_reason = contextual_selection(story)
+        factual_repetition_suppressed: list[dict[str, str]] = []
+        summary_blocks, support_blocks = reader_visible_story_content(
+            story, suppressed=factual_repetition_suppressed,
+        )
+        summaries = list(summary_blocks)
+        support = list(support_blocks)
         original_summaries = [block for block in story.content_blocks if block.kind == "summary"]
         incomplete = incomplete_blocks(story)
         body = render_story_xhtml(story)
@@ -209,6 +215,9 @@ def _render(
         visible_blocks = (*summaries, *support)
         reps = representative_sources(story, visible_blocks)
         shown_image = item.image
+        visible_words = rendered_story_word_count(story)
+        removed_words = sum(len(re.findall(r"\b[\w'-]+\b", row["text"]))
+                            for row in factual_repetition_suppressed)
         story_reports.append({
             "title": story.title,
             "navigation_title": item.navigation_title or story.title,
@@ -222,9 +231,9 @@ def _render(
             "record_type": decision["record_type"],
             "provider_metadata": decision["provider_metadata"],
             "provider_records": decision["provider_records"],
-            "source_url": decision["provider_url"] or next(
-                (source.canonical_url for source in story.source_items if source.canonical_url), None
-            ),
+            "provider_url": decision["provider_url"],
+            "source_url": item.canonical_url,
+            "read_original_url": item.canonical_url,
             "category": plan_item.section,
             "reading_seconds": plan_item.estimated_reading_seconds,
             "visible_word_count": rendered_story_word_count(story),
@@ -254,6 +263,18 @@ def _render(
                 for block in story.content_blocks
                 if block.kind != "summary" and block not in support
             ],
+            "supporting_blocks_considered": [
+                {"kind": block.kind, "heading": block.heading,
+                 "display_date": block.display_date, "text": block.text}
+                for block in policy_support
+            ],
+            "factual_novelty": {
+                "suppressed_repeated_claims": factual_repetition_suppressed,
+                "suppressed_claim_count": len(factual_repetition_suppressed),
+                "visible_words_after": visible_words,
+                "visible_words_before_dedup_estimate": visible_words + removed_words,
+            },
+            "editorial_information_value": decision["editorial_information_value"],
             "selection_reason": selection_reason,
             "upstream_blocks_with_dangling_endings": [
                 {"kind": block.kind, "heading": block.heading, "text": block.text}
@@ -319,6 +340,7 @@ def _render(
             "matched_broad_interests": row["matched_broad_interests"],
             "relevant_evidence_terms": row["relevant_evidence_terms"],
             "profile_fit_score": row["profile_fit_score"],
+            "editorial_information_value": row["editorial_information_value"],
             "specific_interest_score": row["specific_interest_score"],
             "broad_interest_score": row["broad_interest_score"],
             "local_fit_score": row["local_fit_score"],
@@ -418,6 +440,7 @@ def _render(
              "title": row["title"], "categories": row.get("categories", []),
              "reading_seconds": row["reading_seconds"],
              "profile_fit_score": row["profile_fit_score"],
+             "editorial_information_value": row["editorial_information_value"],
              "matched_profile_interests": row["matched_profile_interests"],
              "profile_fit_matches": row["profile_relevance"]["matched_interests"],
              "reason": row.get("selection_reason")}

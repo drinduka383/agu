@@ -20,6 +20,7 @@ from ereader_digest.kaagu import KagiCorpus, normalize_story
 from ereader_digest.kaagu.composition import (
     compose_corpus,
     contextual_selection,
+    editorial_information_value,
     incomplete_blocks,
     navigation_title,
     representative_sources,
@@ -33,6 +34,7 @@ from ereader_digest.models import (
     ArticleImage,
     PublicationConfig,
     ReaderProfile,
+    StoryCitation,
     StoryContentBlock,
 )
 
@@ -740,8 +742,11 @@ def test_cost_is_exact_rendered_text_and_maximum_is_hard():
     assert not result.edition.items
     assert any(row["status"] == "over_maximum" for row in result.decisions)
 
-    soft = compose_corpus(_corpus((normalize_story(_raw_story(summary=" ".join(["The regulator approved the launch in 2026."] * 12)), "tech", "Technology", CREATED),)),
-                          _profile(target=1, maximum=2), "test", now=NOW)
+    soft = compose_corpus(_corpus((normalize_story(_raw_story(
+        summary=("The regulator approved the chip launch in 2026. The package adds local model control. "
+                 "Developers can configure execution under power limits."),
+    ), "tech", "Technology", CREATED),)),
+                              _profile(target=1, maximum=2), "test", now=NOW)
     assert soft.used_seconds > 0
     assert soft.used_seconds <= soft.maximum_seconds
     assert soft.edition.estimated_reading_minutes == (soft.used_seconds + 59) // 60
@@ -760,8 +765,10 @@ def test_summary_paragraphs_deduplicate_at_sentence_boundaries_without_losing_no
     ), "tech", "Technology", CREATED)
 
     body = render_story_xhtml(story)
-    assert body.count("Gemini 3.8 Live with Live Avatar") == 1
-    assert "Google made Gemini 3.8 Live" not in body
+    assert body.count("Gemini 3.8 Live with Live Avatar") == 2
+    assert "97 languages" in body
+    assert "September 24, 2026" in body
+    assert "Google made Gemini 3.8 Live" in body
     assert "combines live dialogue with generated video" in body
     assert "↗" not in body
     assert any(block.citations for block in story.content_blocks if block.kind == "summary")
@@ -1072,8 +1079,8 @@ def test_sources_choose_primary_plus_independent_deterministically():
     reversed_choices = representative_sources(replace(story, source_items=tuple(reversed(story.source_items))))
 
     assert [item.source_name for item, _ in choices] == ["nvidia.com", "reuters.com"]
-    assert "first-party domain" in choices[0][1]
-    assert "independent publisher" in choices[1][1]
+    assert "cited in 1 visible lead block" in choices[0][1]
+    assert "cited in 1 visible lead block" in choices[1][1]
     assert [item.key for item, _ in reversed_choices] == [item.key for item, _ in choices]
     body = render_story_xhtml(story)
     assert "Sources: <a href=\"https://nvidia.com/news/new-gpu\">NVIDIA</a> · " in body
@@ -1855,3 +1862,291 @@ def test_edition_issue_date_uses_build_date_not_kagi_batch_date():
     result = compose_corpus(_corpus((story,)), _profile(), "test", now=build_time)
 
     assert result.edition.publication_date.isoformat() == "2026-09-24"
+
+
+def test_source_selection_uses_story_citations_not_unrelated_government_domain():
+    story = normalize_story(_raw_story(
+        title="Parliament elects Kosovo president in a late-night vote",
+        summary=("Parliament elected Justina Shiroka-Pula president with 81 votes "
+                 "[abcnews.com#1]. She took office at a state ceremony in Pristina "
+                 "[prishtinainsight.com#1]."),
+        urls=["https://omannews.gov.om/topics/ar/5/show/474676",
+              "https://abcnews.com/International/wireStory/kosovo-president",
+              "https://abcnews.com/world/kosovo-election-followup",
+              "https://prishtinainsight.com/justina-shiroka-pula-inaugurated/"],
+    ), "kosovo", "Kosovo", CREATED)
+
+    chosen = representative_sources(story)
+    body = render_story_xhtml(story)
+
+    assert [item.canonical_url for item, _ in chosen] == [
+        "https://prishtinainsight.com/justina-shiroka-pula-inaugurated",
+        "https://abcnews.com/International/wireStory/kosovo-president",
+    ]
+    assert "wire/syndication route" in chosen[1][1]
+    assert "government or standards-body source" not in " ".join(reason for _, reason in chosen)
+    assert "+1 more" in body
+    assert len(story.source_items) == 4
+
+
+def test_rendered_article_removes_paraphrased_facts_but_keeps_new_result_and_chronology():
+    story = normalize_story(_raw_story(
+        title="Parliament elects president amid institutional crisis",
+        summary=("On October 7, Parliament elected Jana president with 81 votes. "
+                 "The vote ended a 19-month deadlock."),
+        technical_details=[
+            "Election result: Jana was elected president by lawmakers in the October 7 "
+            "parliamentary vote, receiving 81 votes. The election ended the 19-month "
+            "deadlock. Jana will serve a six-year term.",
+        ],
+    ), "kosovo", "Kosovo", CREATED)
+    story = replace(
+        story,
+        content_blocks=story.content_blocks + (
+            StoryContentBlock("timeline", "Parliament elected Jana president on October 7 with 81 votes.",
+                              display_date="7 October 2026", iso_date="2026-10-07"),
+            StoryContentBlock("timeline", "The Assembly published a revised parliamentary timetable.",
+                              display_date="30 September 2026", iso_date="2026-09-30"),
+        ),
+        constituent_story_ids=("source-story-a", "source-story-b"),
+    )
+
+    body = render_story_xhtml(story)
+
+    assert body.casefold().count("81 votes") == 1
+    assert body.casefold().count("19-month deadlock") == 1
+    assert "six-year term" in body
+    assert "revised parliamentary timetable" in body
+
+
+def test_direct_research_candidate_can_replace_weaker_selected_story_within_hard_limit():
+    from ereader_digest.models import StoryProvenance
+
+    generic_text = " ".join(
+        f"The chip product includes configuration detail number {index} and supports local use."
+        for index in range(1, 18)
+    )
+    product = normalize_story(_raw_story(
+        title="Chip product launch adds another local-computing device",
+        summary=generic_text,
+        urls=["https://example.com/chip-launch"],
+    ), "tech", "Technology", CREATED)
+    product = replace(product, provenance=(StoryProvenance("kagi-news", record_id="product"),))
+
+    paper = normalize_story(_raw_story(
+        title="Chip control research measures a new mechanism",
+        summary=("This paper evaluates a chip control mechanism under variable load. "
+                 "Across 60 trials, the controller reduced timing error while preserving "
+                 "operation under a constrained power budget."),
+        urls=["https://arxiv.org/abs/2610.00001"],
+    ), "arxiv", "arXiv", CREATED)
+    paper = replace(paper, provenance=(StoryProvenance(
+        "arxiv", record_id="2610.00001", provider_url="https://arxiv.org/abs/2610.00001",
+        record_type="preprint",
+    ),))
+
+    followup = normalize_story(_raw_story(
+        title="A second chip control study tests adaptation",
+        summary=("This preprint evaluates a second chip control adaptation under changing load. "
+                 "The method was tested across twelve conditions and reduced timing error."),
+        urls=["https://arxiv.org/abs/2610.00002"],
+    ), "arxiv", "arXiv", CREATED)
+    followup = replace(followup, provenance=(StoryProvenance(
+        "arxiv", record_id="2610.00002", provider_url="https://arxiv.org/abs/2610.00002",
+        record_type="preprint",
+    ),))
+
+    result = compose_corpus(_corpus((product, paper, followup)), _profile(target=1, maximum=2),
+                            "test", now=NOW)
+
+    assert [item.story.id for item in result.plan] == [paper.id, followup.id]
+    decisions = {row["story_id"]: row for row in result.decisions}
+    assert decisions[paper.id]["status"] == "selected"
+    assert "replaced" in decisions[paper.id]["selection_reason"]
+    assert decisions[followup.id]["status"] == "selected"
+    assert "after substitution" in decisions[followup.id]["selection_reason"]
+    assert decisions[product.id]["status"] == "replaced"
+    assert decisions[paper.id]["editorial_information_value"]["level"] == "substantial"
+    assert decisions[product.id]["editorial_information_value"]["level"] == "supported"
+    from ereader_digest.kaagu.composition import profile_relevance
+    assert decisions[paper.id]["profile_fit_score"] == profile_relevance(paper, _profile(target=1, maximum=2))[
+        "profile_fit_score"
+    ]
+    assert result.used_seconds <= result.maximum_seconds
+
+
+@pytest.mark.parametrize("provider", ["pubmed", "arxiv"])
+def test_authoritative_research_abstract_is_not_fact_deduplicated(provider):
+    from ereader_digest.models import StoryProvenance
+
+    abstract = "Results: The controller improved gait stability in 60 trials."
+    story = normalize_story(_raw_story(
+        title="A chip control research study",
+        summary="Background: Researchers tested a new controller. " + abstract,
+        urls=[f"https://{provider}.example/record"],
+    ), provider, provider.title(), CREATED)
+    story = replace(
+        story,
+        provenance=(StoryProvenance(
+            provider, record_id="record-1", provider_url=f"https://{provider}.example/record",
+            record_type="preprint" if provider == "arxiv" else "journal_article",
+        ),),
+        content_blocks=story.content_blocks + (
+            StoryContentBlock("summary", abstract, heading="Abstract"),
+        ),
+    )
+
+    body = render_story_xhtml(story)
+
+    assert body.count("The controller improved gait stability in 60 trials.") == 2
+    assert "Background:" in body
+    assert "Results:" in body
+
+
+def test_fact_novelty_matches_negation_paraphrases_and_keeps_distinct_counts():
+    story = normalize_story(_raw_story(
+        title="Researchers assess safeguards for teen accounts",
+        summary=(
+            "OpenAI published 722 manuscripts organized into 372 families. "
+            "The company tested the model on about 4,000 problems. "
+            "The release contained 722 papers arranged in 372 mathematical groups. "
+            "Only 162 manuscripts include a Lean-formalized main result. "
+            "Parent-linked test accounts generated no alerts during self-harm conversations. "
+            "Parent-linked test accounts had self-harm conversations without triggering alerts."
+        ),
+    ), "ai", "AI", CREATED)
+
+    body = render_story_xhtml(story).casefold()
+
+    assert body.count("722") == 1
+    assert body.count("372") == 1
+    assert body.count("4,000") == 1
+    assert body.count("162") == 1
+    assert body.count("alert") == 1
+
+
+def test_fact_novelty_deduplicates_compound_claims_across_lead_sentences():
+    story = normalize_story(_raw_story(
+        title="Mathematics research group reviews model results",
+        summary=(
+            "OpenAI published 722 manuscripts organized into 372 families. "
+            "The model was tested on about 4,000 problems. "
+            "The manuscripts were grouped into 372 families after the model attempted "
+            "about 4,000 problems. "
+            "A separate analysis found that 22% of the results were counterexamples."
+        ),
+    ), "ai", "AI", CREATED)
+
+    body = render_story_xhtml(story)
+
+    assert body.count("372 families") == 1
+    assert body.count("4,000 problems") == 1
+    assert "22% of the results were counterexamples" in body
+
+
+def test_fact_novelty_removes_short_repeated_claims_without_erasing_distinct_facts():
+    story = normalize_story(_raw_story(
+        title="Advisory group evaluates unpublished mathematics",
+        summary=(
+            "The Institute for Advanced Study advisory group said publication began human review, "
+            "not an endorsement of the findings. "
+            "It stressed that publication was not an endorsement. "
+            "OpenAI said it is working toward a responsible release of the model and will use "
+            "community feedback to improve future disclosures. "
+            "The company says it continues to work toward responsible release of the model. "
+            "The release included ten reasoning summaries, but not the prompts used to produce them."
+        ),
+    ), "ai", "AI", CREATED)
+
+    body = render_story_xhtml(story)
+
+    assert body.count("not an endorsement") == 1
+    assert body.count("responsible release") == 1
+    assert "ten reasoning summaries, but not the prompts" in body
+
+
+def test_representative_source_selection_does_not_reward_repeated_citation_frequency():
+    story = normalize_story(_raw_story(
+        title="Parliament elects president Justina Shiroka-Pula in Kosovo",
+        urls=[
+            "https://abcnews.com/International/wireStory/kosovo-president",
+            "https://prishtinainsight.com/justina-shiroka-pula-inaugurated-as-kosovo-president",
+        ],
+    ), "kosovo", "Kosovo", CREATED)
+    wire, local = story.source_items
+    wire = replace(wire, title="Kosovo lawmakers elect president in a late-night vote")
+    local = replace(local, title="Justina Shiroka-Pula inaugurated as Kosovo president")
+    story = replace(
+        story,
+        source_items=(wire, local),
+        content_blocks=(
+            StoryContentBlock("summary", "Parliament elected Justina Shiroka-Pula president with 81 votes.",
+                              citations=(StoryCitation(wire.key),)),
+            StoryContentBlock("summary", "She took office at a state ceremony in Pristina.",
+                              citations=(StoryCitation(wire.key), StoryCitation(local.key))),
+        ),
+    )
+
+    chosen = representative_sources(story)
+
+    assert {citation.source_item_key for citation in story.content_blocks[1].citations} == {
+        wire.key, local.key,
+    }
+    assert [item.key for item, _ in chosen] == [local.key, wire.key]
+
+
+def test_generic_device_specifications_are_supported_not_substantive_value():
+    story = normalize_story(_raw_story(
+        title="Company announces a new local-computing laptop",
+        summary="The company opened orders for a new laptop this week.",
+        technical_details=[
+            "Architecture: The laptop pairs an Arm CPU and GPU with 128 GB of shared memory "
+            "for running local models.",
+        ],
+    ), "technology", "Technology", CREATED)
+
+    value = editorial_information_value(story)
+
+    assert value["level"] == "supported"
+    assert not value["direct_research_records"]
+
+
+def test_visible_provenance_collapses_an_exact_captured_wire_duplicate_only():
+    urls = [
+        "https://local.example/president-elected",
+        "https://wire.example/International/wireStory/president-elected",
+        "https://independent.example/kosovo-parliament",
+    ]
+    story = normalize_story(_raw_story(
+        title="Parliament elects a new president",
+        summary="Parliament elected a new president in a late-night vote.",
+        urls=urls,
+    ), "kosovo", "Kosovo", CREATED)
+    title = "Parliament elects a new president in a late-night vote"
+    story = replace(
+        story,
+        source_items=tuple(replace(item, title=title) for item in story.source_items),
+    )
+
+    body = render_story_xhtml(story)
+    chosen = representative_sources(story)
+
+    assert len(story.source_items) == 3
+    assert all("wire.example" not in (item.canonical_url or "") for item, _ in chosen)
+    assert "wire.example" not in body
+    assert "+1 more" not in body
+
+
+def test_composition_underfills_instead_of_publishing_limited_information():
+    story = normalize_story(_raw_story(
+        title="A chip company announces a service update",
+        summary="The chip company announced a service update on Tuesday.",
+        urls=["https://example.com/company-update"],
+    ), "technology", "Technology", CREATED)
+
+    result = compose_corpus(_corpus((story,)), _profile(target=1, maximum=2), "test", now=NOW)
+
+    assert result.edition.items == ()
+    assert result.used_seconds == 0
+    decision = result.decisions[0]
+    assert decision["status"] == "below_information_value_floor"
