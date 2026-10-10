@@ -38,6 +38,7 @@ from .supplemental import DEFAULT_CONFIG as DEFAULT_SUPPLEMENTAL_CONFIG
 from .supplemental import PROVIDERS as SUPPLEMENTAL_PROVIDERS
 from .supplemental import capture_supplemental_snapshot, load_combined_snapshot
 from ..models import PublicationConfig
+from .publication_history import history_warning, read_history, register_publication
 
 
 def _read_json(path: Path, default: dict) -> dict:
@@ -163,7 +164,9 @@ def _render(
     if only_story_ids is not None:
         corpus = replace(corpus, stories=tuple(s for s in corpus.stories if s.id in only_story_ids))
     saved_history = snapshot_path / "history-input.json"
-    history = _read_json(history_input or saved_history, {"schema": 1, "stories": {}})
+    history = read_history(history_input or saved_history)
+    if write_history and history_output and read_history(history_output) != history:
+        raise ValueError("history changed since capture; refusing publication")
     replay_time, replay_basis = _replay_timestamp(corpus, acquisition)
     while True:
         # Replay uses the latest recorded capture time; live builds use the actual build time.
@@ -485,7 +488,8 @@ def _render(
     }
     _write_json(diagnostics_path, diagnostics)
     if write_history and history_output:
-        _write_json(history_output, result.history)
+        register_publication(output, history_output, result.edition.publication_date.isoformat(),
+                             expected_history=history)
     return {
         "edition_titles": [item.title for item in result.edition.items],
         "sections": list(dict.fromkeys(item.section or item.source_name for item in result.edition.items)),
@@ -528,12 +532,30 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("--output", type=Path, required=True)
     replay.add_argument("--history-input", type=Path)
 
+    registration = commands.add_parser("register-publication",
+                                       help="explicitly record an actually delivered edition (offline)")
+    registration.add_argument("--edition", type=Path, required=True)
+    registration.add_argument("--history", type=Path, required=True)
+    registration.add_argument("--date", required=True, help="preserved issue date, YYYY-MM-DD")
+    registration.add_argument("--reference-lock", type=Path)
+    registration.add_argument("--dry-run", action="store_true")
+    registration.add_argument("--prior-history", type=Path,
+                              help="preserve validated legacy state when initializing missing canonical history")
+
     args = parser.parse_args(argv)
     try:
-        if args.command == "build":
+        if args.command == "register-publication":
+            result = register_publication(
+                args.edition, args.history, args.date,
+                reference_lock=args.reference_lock, dry_run=args.dry_run, prior_history=args.prior_history,
+            )
+        elif args.command == "build":
             history_input_path = args.history or args.output.parent / "history.json"
-            history_output_path = args.output.parent / "history.json"
-            history = _read_json(history_input_path, {"schema": 1, "stories": {}})
+            history_output_path = history_input_path
+            warning = history_warning(history_input_path, args.output)
+            if warning:
+                print(warning, file=sys.stderr)
+            history = read_history(history_input_path)
             snapshot_path = args.snapshot or _default_snapshot_path(args.output)
             capture_snapshot(tuple(args.category), snapshot_path, history=history, language=args.language)
             if args.supplemental:
@@ -553,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (OSError, ValueError, httpx.HTTPError) as error:
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as error:
         print(f"kaagu: {error}", file=sys.stderr)
         return 1
 

@@ -17,7 +17,7 @@ from ereader_digest.kaagu.cli import main as kaagu_main
 from ereader_digest.models import LocalInformationPreferences, ReaderProfile
 
 
-def _kagi_transport(monkeypatch):
+def _kagi_transport(monkeypatch, *, technical_details=()):
     batch = "batch-supplemental"
     category_uuid = "33333333-3333-4333-8333-333333333333"
     responses = {
@@ -27,6 +27,7 @@ def _kagi_transport(monkeypatch):
         f"/api/batches/{batch}/categories/{category_uuid}/stories": {"stories": [{
             "id": "11111111-1111-4111-8111-111111111111", "title": "Kagi robotics update",
             "short_summary": "Researchers report a new robotics mechanism.",
+            "technical_details": list(technical_details),
             "articles": [{"link": "https://one.example/a", "title": "Report A"},
                          {"link": "https://two.example/b", "title": "Report B"}],
         }]},
@@ -439,7 +440,7 @@ def test_live_build_fails_before_fetch_when_snapshot_path_already_exists(
     assert not output.exists()
 
 
-def test_live_build_reads_explicit_prior_history_but_writes_current_day(tmp_path, monkeypatch, capsys):
+def test_live_build_reads_and_writes_explicit_history(tmp_path, monkeypatch, capsys):
     _kagi_transport(monkeypatch)
     prior = tmp_path / "prior" / "history.json"
     prior.parent.mkdir()
@@ -455,6 +456,283 @@ def test_live_build_reads_explicit_prior_history_but_writes_current_day(tmp_path
     ]) == 0
     report = json.loads(capsys.readouterr().out)
 
-    assert prior.read_bytes() == original
-    assert Path(report["history_path"]) == output.parent / "history.json"
+    assert prior.read_bytes() != original
+    assert Path(report["history_path"]) == prior
+    assert not (output.parent / "history.json").exists()
     assert Path(report["history_path"]).is_file()
+
+
+@pytest.fixture
+def delivered_edition(tmp_path, monkeypatch, capsys):
+    """Synthetic captured publication; no Kagi or publisher text in fixtures."""
+    _kagi_transport(monkeypatch)
+    _mock_supplemental_capture(monkeypatch, datetime(2026, 10, 9, 8, tzinfo=UTC))
+    from ereader_digest.kaagu import cli
+    capture = supplemental.capture_supplemental_snapshot
+    monkeypatch.setattr(cli, "capture_supplemental_snapshot",
+                        lambda path, **kwargs: capture(path, request_delay=0, **kwargs))
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=11\nlocation="Prishtina"\n\n[interests]\nrobotics=3\nprosthetic=3\n')
+    epub = tmp_path / "day" / "kaagu.epub"
+    assert kaagu_main(["build", "--profile", str(profile), "--category", "tech",
+                       "--supplemental", "--output", str(epub)]) == 0
+    capsys.readouterr()
+    return epub, profile
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_explicit_history_is_reused_following_day(tmp_path, monkeypatch, capsys, relative):
+    _kagi_transport(monkeypatch, technical_details=(
+        "The robotics actuator uses a closed-loop torque controller running at 500 Hz.",
+        "In 20 experiments, the mechanism reduced energy consumption by 15 percent.",
+    ))
+    monkeypatch.chdir(tmp_path)
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="Prishtina"\n\n[interests]\nrobotics=3\n')
+    shared = Path("shared/history.json") if relative else tmp_path / "shared/history.json"
+    from ereader_digest.kaagu import cli
+    compose = cli.compose_corpus
+    for day_index, day in enumerate(["one", "two"], start=9):
+        monkeypatch.setattr(cli, "compose_corpus", lambda *args, **kwargs: compose(
+            *args, now=datetime(2026, 10, day_index, 8, tzinfo=UTC)))
+        output = tmp_path / day / "kaagu.epub"
+        assert kaagu_main(["build", "--profile", str(profile), "--category", "tech",
+                           "--history", str(shared), "--output", str(output)]) == 0
+        capsys.readouterr()
+    first = json.loads((tmp_path / "one/snapshot/history-input.json").read_text())
+    second = json.loads((tmp_path / "two/snapshot/history-input.json").read_text())
+    assert not first["stories"]
+    assert second["stories"]
+    assert not (tmp_path / "two/history.json").exists()
+    diagnostics = json.loads((tmp_path / "two/diagnostics.json").read_text())
+    assert any(d["continuity"] == "unchanged" for d in diagnostics["decisions"])
+    assert len(json.loads(shared.read_text())["publications"]) == 2
+
+
+def test_failed_publication_does_not_advance_history(tmp_path, monkeypatch, capsys):
+    from ereader_digest.kaagu import cli
+    _kagi_transport(monkeypatch)
+    profile = tmp_path / "profile.toml"
+    profile.write_text('target_reading_minutes=1\nlocation="Prishtina"\n\n[interests]\nrobotics=3\n')
+    history = tmp_path / "shared.json"
+    history.write_text('{"schema":1,"stories":{}}')
+    before = history.read_bytes()
+    def fail(*args, **kwargs):
+        raise ValueError("EPUB validation failed")
+    monkeypatch.setattr(cli, "build_epub", fail)
+    assert kaagu_main(["build", "--profile", str(profile), "--category", "tech",
+                       "--history", str(history), "--output", str(tmp_path / "day/kaagu.epub")]) == 1
+    assert history.read_bytes() == before
+    assert not list(tmp_path.glob("shared.json.bak-*"))
+
+
+def test_replay_is_not_registration(delivered_edition, tmp_path, capsys):
+    epub, profile = delivered_edition
+    history = epub.parent / "history.json"
+    before = history.read_bytes()
+    assert kaagu_main(["replay", "--snapshot", str(epub.parent / "snapshot"),
+                       "--profile", str(profile), "--output", str(tmp_path / "review/kaagu.epub")]) == 0
+    capsys.readouterr()
+    assert history.read_bytes() == before
+    assert not (tmp_path / "review/history.json").exists()
+
+
+def test_explicit_registration_preview_and_idempotence(delivered_edition, tmp_path, capsys):
+    epub, _ = delivered_edition
+    history = tmp_path / "shared/history.json"
+    date = json.loads((epub.parent / "diagnostics.json").read_text())["freshness"]["edition_date"]
+    args = ["register-publication", "--edition", str(epub), "--date", date, "--history", str(history)]
+    original_epub = epub.read_bytes()
+    assert kaagu_main(args + ["--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["status"] == "preview"
+    assert not history.exists()
+    assert kaagu_main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "registered"
+    assert Path(result["history_path"]) == history
+    registered = history.read_bytes()
+    assert kaagu_main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "already_registered"
+    assert history.read_bytes() == registered
+    assert epub.read_bytes() == original_epub
+    state = json.loads(registered)
+    assert len(state["publications"]) == 1
+    assert state["stories"]
+
+
+@pytest.mark.parametrize("problem", ["wrong_date", "missing_reports", "unknown_story", "corrupt_history", "unrelated_history"])
+def test_registration_refuses_invalid_evidence(delivered_edition, tmp_path, capsys, problem):
+    epub, _ = delivered_edition
+    history = tmp_path / "shared.json"
+    diagnostics = epub.parent / "diagnostics.json"
+    d = json.loads(diagnostics.read_text())
+    date = d["freshness"]["edition_date"]
+    if problem == "wrong_date":
+        date = "2000-01-01"
+    elif problem == "missing_reports":
+        diagnostics.unlink()
+    elif problem == "unknown_story":
+        d["selected"][0]["story_id"] = "fabricated"
+        diagnostics.write_text(json.dumps(d))
+    elif problem == "corrupt_history":
+        history.write_text("broken JSON")
+    else:
+        history.write_text('{"some_other_application":true}')
+    before = history.read_bytes() if history.exists() else None
+    assert kaagu_main(["register-publication", "--edition", str(epub), "--date", date,
+                       "--history", str(history)]) == 1
+    assert (history.read_bytes() if history.exists() else None) == before
+
+
+def test_registration_detects_conflicting_receipt(delivered_edition, tmp_path):
+    from ereader_digest.kaagu.publication_history import register_publication
+    epub, _ = delivered_edition
+    history = tmp_path / "shared.json"
+    date = json.loads((epub.parent / "diagnostics.json").read_text())["freshness"]["edition_date"]
+    register_publication(epub, history, date)
+    report = epub.parent / "presentation.json"
+    report.write_text(report.read_text() + "\n")
+    before = history.read_bytes()
+    with pytest.raises(ValueError, match="conflict"):
+        register_publication(epub, history, date)
+    assert history.read_bytes() == before
+
+
+def test_missing_history_warning_distinguishes_existing_workflow(tmp_path):
+    from ereader_digest.kaagu.publication_history import history_warning
+    history = tmp_path / "history.json"
+    output = tmp_path / "2026-10-11/kaagu.epub"
+    assert "first" in history_warning(history, output).lower()
+    old = tmp_path / "2026-10-10"
+    old.mkdir()
+    (old / "diagnostics.json").write_text('{}')
+    assert "existing publication" in history_warning(history, output).lower()
+    history.write_text('{"schema":1,"stories":{}}')
+    assert "empty" in history_warning(history, output).lower()
+    history.write_text('{"schema":1,"stories":{"invalid":{}}}')
+    with pytest.raises(ValueError):
+        history_warning(history, output)
+
+
+def test_atomic_history_write_preserves_backup_and_rejects_stale_state(tmp_path):
+    from ereader_digest.kaagu.publication_history import read_history, save_history
+    path = tmp_path / "history.json"
+    empty = {"schema": 1, "stories": {}}
+    save_history(path, empty, expected=empty)
+    initial = path.read_bytes()
+    next_state = {**empty, "publications": {}}
+    save_history(path, next_state, expected=empty)
+    assert any(p.read_bytes() == initial for p in tmp_path.glob("history.json.bak-*"))
+    with pytest.raises(ValueError, match="changed"):
+        save_history(path, empty, expected=empty)
+    assert read_history(path) == next_state
+
+
+def test_three_unchanged_preprints_are_suppressed_after_recording_publication(tmp_path):
+    from ereader_digest.kaagu.publication_history import save_history, read_history
+    from ereader_digest.kaagu.adapter import KagiCorpus
+    at = datetime(2026, 10, 9, 8, tzinfo=UTC)
+    raw = '<feed xmlns="http://www.w3.org/2005/Atom">' + ''.join(
+        f'<entry><id>https://arxiv.org/abs/2610.0000{i}</id><title>Robot control experiment {i}</title>'
+        f'<summary>We evaluate robotics control mechanism {i} in 20 experiments. '
+        'The actuator controller reduces collisions by 15 percent.</summary>'
+        '<published>2026-10-05T00:00:00Z</published><updated>2026-10-05T00:00:00Z</updated>'
+        '<category term="cs.RO"/></entry>' for i in range(3)) + '</feed>'
+    stories = supplemental.normalize_arxiv_records(raw.encode(), "robotics", at)
+    corpus = KagiCorpus("synthetic-day", at, (("robotics", "Robotics"),), stories, tmp_path)
+    profile = ReaderProfile(target_reading_minutes=11, maximum_reading_minutes=12,
+                            location="test", interests={"robotics": 3})
+    first = compose_corpus(corpus, profile, "test", now=at)
+    assert len(first.edition.items) == 3
+    path = tmp_path / "history.json"
+    save_history(path, first.history, expected={"schema": 1, "stories": {}})
+    later = replace(corpus, stories=supplemental.normalize_arxiv_records(
+        raw.encode(), "robotics", datetime(2026, 10, 10, 8, tzinfo=UTC)))
+    second = compose_corpus(later, profile, "test", read_history(path),
+                            now=datetime(2026, 10, 10, 8, tzinfo=UTC))
+    assert not second.edition.items
+    assert {d["continuity"] for d in second.decisions} == {"unchanged"}
+    assert {d["status"] for d in second.decisions} == {"suppressed"}
+
+
+def test_legacy_history_import_preserves_existing_records(delivered_edition, tmp_path):
+    from ereader_digest.kaagu.publication_history import register_publication, read_history
+    epub, _ = delivered_edition
+    legacy = epub.parent / "history.json"
+    current = read_history(legacy)
+    old_row = next(iter(current["stories"].values()))
+    extra = {**old_row, "title": "Earlier known publication", "published_in": "2026-09-01T08:00:00+00:00"}
+    seed = tmp_path / "legacy.json"
+    seed.write_text(json.dumps({"schema": 1, "stories": {"prior-known": extra}}))
+    date = json.loads((epub.parent / "diagnostics.json").read_text())["freshness"]["edition_date"]
+    canonical = tmp_path / "shared.json"
+    register_publication(epub, canonical, date, prior_history=seed)
+    assert read_history(canonical)["stories"]["prior-known"] == extra
+    assert seed.read_text() == json.dumps({"schema": 1, "stories": {"prior-known": extra}})
+
+
+def test_reference_lock_checksum_is_required_when_supplied(delivered_edition, tmp_path):
+    from ereader_digest.kaagu.publication_history import register_publication
+    epub, _ = delivered_edition
+    d = json.loads((epub.parent / "diagnostics.json").read_text())
+    lock = tmp_path / "lock.json"
+    lock.write_text(json.dumps({"edition_id": d["edition_id"],
+        "issue_date": d["freshness"]["edition_date"],
+        "reference_artifacts": {"epub": {"sha256": "wrong"}}}))
+    canonical = tmp_path / "shared.json"
+    with pytest.raises(ValueError, match="checksum"):
+        register_publication(epub, canonical, d["freshness"]["edition_date"], reference_lock=lock)
+    assert not canonical.exists()
+
+
+def test_corrupt_live_history_is_rejected_before_capture(tmp_path, monkeypatch, capsys):
+    from ereader_digest.kaagu import cli
+    history = tmp_path / "history.json"
+    history.write_text('{"not":"history"}')
+    def must_not_capture(*args, **kwargs):
+        raise AssertionError("must validate history before acquisition")
+    monkeypatch.setattr(cli, "capture_snapshot", must_not_capture)
+    assert kaagu_main(["build", "--profile", "unused.toml", "--category", "tech",
+                       "--history", str(history), "--output", str(tmp_path / "day/kaagu.epub")]) == 1
+    assert "invalid Ka’agu history" in capsys.readouterr().err
+    assert history.read_text() == '{"not":"history"}'
+
+
+def test_registration_rejects_undelivered_component_identity(delivered_edition, tmp_path):
+    from ereader_digest.kaagu.publication_history import register_publication
+    epub, _ = delivered_edition
+    diagnostic_path, report_path = epub.parent / "diagnostics.json", epub.parent / "presentation.json"
+    diagnostic, report = json.loads(diagnostic_path.read_text()), json.loads(report_path.read_text())
+    assert len(diagnostic["selected"]) >= 2
+    wrong = diagnostic["selected"][1]["story_id"]
+    diagnostic["selected"][0]["constituent_story_ids"] = [wrong]
+    report["selected_stories"][0]["constituent_story_ids"] = [wrong]
+    diagnostic_path.write_text(json.dumps(diagnostic))
+    report_path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="component"):
+        register_publication(epub, tmp_path / "shared.json", diagnostic["freshness"]["edition_date"])
+    assert not (tmp_path / "shared.json").exists()
+
+
+@pytest.mark.parametrize("different_content", [False, True])
+def test_registration_never_regresses_newer_same_day_state(delivered_edition, tmp_path, different_content):
+    from datetime import timedelta
+    from ereader_digest.kaagu.publication_history import register_publication, read_history
+    epub, _ = delivered_edition
+    existing = read_history(epub.parent / "history.json")
+    story_id, row = next(iter(existing["stories"].items()))
+    later = {**row, "published_in": (datetime.fromisoformat(row["published_in"]) + timedelta(hours=1)).isoformat()}
+    if different_content:
+        later["block_signatures"] = ["different-material-version"]
+    canonical = tmp_path / "shared.json"
+    canonical.write_text(json.dumps({"schema": 1, "stories": {story_id: later}}))
+    before = canonical.read_bytes()
+    date = json.loads((epub.parent / "diagnostics.json").read_text())["freshness"]["edition_date"]
+    if different_content:
+        with pytest.raises(ValueError, match="newer"):
+            register_publication(epub, canonical, date)
+        assert canonical.read_bytes() == before
+    else:
+        register_publication(epub, canonical, date)
+        assert read_history(canonical)["stories"][story_id] == later
