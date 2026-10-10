@@ -7,8 +7,8 @@ Use the positive October 9 reference in [KAAGU_POSITIVE_REFERENCE_2026-10-09.md]
 Run from the Ka’agu worktree root on `experiment/kaagu`. This uses the configured seven-category Kagi corpus plus the existing arXiv, PubMed, ERIC, and MIT Robotics sources. `--supplemental` is important: it loads the bounded provider configuration and captures those providers with Kagi.
 
 ```bash
-RUN_DATE="$(date -u +%F)"
-PYTHONPATH=src .venv/bin/kaagu build \
+RUN_DATE="$(TZ=Europe/Belgrade date +%F)"
+PYTHONPATH=src python -m ereader_digest.kaagu build \
   --profile config/alpha-prishtina.toml \
   --category tech \
   --category ai \
@@ -27,14 +27,14 @@ The default capture path is `output/kaagu/${RUN_DATE}/snapshot/`. The command wr
 The build refuses to recapture into an existing snapshot directory. For a rerun of an already captured morning, replay that snapshot to a separate output path instead of editing or replacing the capture:
 
 ```bash
-PYTHONPATH=src .venv/bin/kaagu replay \
+PYTHONPATH=src python -m ereader_digest.kaagu replay \
   --snapshot "output/kaagu/${RUN_DATE}/snapshot" \
   --history-input "output/kaagu/${RUN_DATE}/snapshot/history-input.json" \
   --profile config/alpha-prishtina.toml \
   --output "output/kaagu/${RUN_DATE}/replay/kaagu.epub"
 ```
 
-Replay is offline and does not advance continuity history. A new live morning uses the shared `--history` file; do not use a replay to advance it.
+Replay is offline and does not advance continuity history. A new live morning reads and writes the same shared `--history` file. If a review edition is actually delivered/read, register it explicitly as described in [Publication history](KAAGU_PUBLICATION_HISTORY.md). The command examples require a Python environment with project dependencies; that document includes the existing shared-venv invocation.
 
 ## Check each run
 
