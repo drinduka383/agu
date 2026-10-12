@@ -1959,12 +1959,12 @@ def test_direct_research_candidate_can_replace_weaker_selected_story_within_hard
     result = compose_corpus(_corpus((product, paper, followup)), _profile(target=1, maximum=2),
                             "test", now=NOW)
 
-    assert [item.story.id for item in result.plan] == [paper.id, followup.id]
+    assert {item.story.id for item in result.plan} == {paper.id, followup.id}
     decisions = {row["story_id"]: row for row in result.decisions}
     assert decisions[paper.id]["status"] == "selected"
-    assert "replaced" in decisions[paper.id]["selection_reason"]
+    assert any("replaced" in decisions[item.id]["selection_reason"] for item in (paper, followup))
     assert decisions[followup.id]["status"] == "selected"
-    assert "after substitution" in decisions[followup.id]["selection_reason"]
+    assert any("after substitution" in decisions[item.id]["selection_reason"] for item in (paper, followup))
     assert decisions[product.id]["status"] == "replaced"
     assert decisions[paper.id]["editorial_information_value"]["level"] == "substantial"
     assert decisions[product.id]["editorial_information_value"]["level"] == "supported"
@@ -2150,3 +2150,106 @@ def test_composition_underfills_instead_of_publishing_limited_information():
     assert result.used_seconds == 0
     decision = result.decisions[0]
     assert decision["status"] == "below_information_value_floor"
+
+
+@pytest.mark.parametrize("provider", ["arxiv", "pubmed", "kagi-news"])
+def test_information_value_requires_findings_not_a_research_provider(provider):
+    from ereader_digest.models import StoryProvenance
+    story = normalize_story(_raw_story(title="Chip research announcement", summary="We introduce a chip research project."), "science", "Science", CREATED)
+    story = replace(story, provenance=(StoryProvenance(provider, record_id="synthetic"),))
+    assert editorial_information_value(story)["level"] == "limited"
+
+
+@pytest.mark.parametrize("provider", ["arxiv", "pubmed", "kagi-news"])
+def test_methods_and_measured_findings_receive_equal_information_value(provider):
+    from ereader_digest.models import StoryProvenance
+    story = normalize_story(_raw_story(title="Chip controller experiment", summary="We tested a controller across 60 trials under changing load. The experiment reduced timing error by 30%, but failed under extreme heat."), "science", "Science", CREATED)
+    story = replace(story, provenance=(StoryProvenance(provider, record_id="synthetic"),))
+    value = editorial_information_value(story)
+    assert value["level"] == "substantial"
+    assert value["evidence_dimensions"]["method"]
+    assert value["evidence_dimensions"]["finding"]
+
+
+def test_oss_implementation_and_constraint_in_the_lead_are_substantial():
+    story = normalize_story(_raw_story(title="Chip tools add isolated audit workflow", summary="Maintainers submit a Dockerfile that installs dependencies and builds the project. The scanner runs inside an isolated container without network access. Reports may be inaccurate and require maintainer verification."), "tech", "Technology", CREATED)
+    assert editorial_information_value(story)["level"] == "substantial"
+
+
+def test_marketing_and_year_numbers_do_not_establish_research_results():
+    story = normalize_story(_raw_story(title="Chip company announces research platform", summary="In 2026 the company claims a revolutionary system will improve performance. The platform offers 128 GB of memory."), "tech", "Technology", CREATED)
+    value = editorial_information_value(story)
+    assert value["level"] != "substantial"
+    assert not value["evidence_dimensions"]["method"]
+
+
+def test_equal_fit_candidates_are_independent_of_corpus_insertion_order():
+    first = normalize_story(_raw_story(title="Chip control experiment", summary="We tested the controller in 60 trials. It reduced timing error by 30%.", urls=["https://example.com/first"]), "tech", "Technology", CREATED)
+    from ereader_digest.models import StoryProvenance
+    first = replace(first, provenance=(StoryProvenance("arxiv", record_id="synthetic-first"),))
+    second = replace(first, id="synthetic-other", title="Chip control second experiment",
+                     provenance=(StoryProvenance("pubmed", record_id="synthetic-second"),))
+    a = compose_corpus(_corpus((first, second)), _profile(), "test", now=NOW)
+    b = compose_corpus(_corpus((second, first)), _profile(), "test", now=NOW)
+    assert [i.story.id for i in a.plan] == [i.story.id for i in b.plan]
+    assert all("marginal_contribution" in d for d in a.decisions)
+
+
+def test_substitution_preserves_distinct_useful_evidence():
+    from ereader_digest.kaagu.composition import _substitution_evidence
+    old = {"evidence_dimensions": {"implementation": True, "limitation": True}, "evidence": ["isolated execution; unverified reports"]}
+    new = {"evidence_dimensions": {"method": True, "finding": True}, "evidence": ["trial; reduced error"]}
+    benefit = _substitution_evidence(new, old)
+    assert not benefit["justified"]
+    assert benefit["lost_dimensions"] == ["implementation", "limitation"]
+    assert benefit["lost_information"] == old["evidence"]
+
+
+def test_same_evidence_is_not_a_substitution_advantage():
+    from ereader_digest.kaagu.composition import _substitution_evidence
+    value = {"evidence_dimensions": {"method": True, "finding": True}, "evidence": ["same supplied trial/result"]}
+    assert not _substitution_evidence(value, value)["justified"]
+
+
+def test_absent_research_and_empty_constraints_do_not_promote_information():
+    for text in ("No trials were conducted and no results were reported.", "The product installs and builds without difficulty.", "The company plans to commission an independent benchmark evaluation next year."):
+        story = normalize_story(_raw_story(title="Chip announcement", summary=text), "tech", "Technology", CREATED)
+        assert editorial_information_value(story)["level"] != "substantial"
+
+
+def test_null_experimental_finding_is_preserved_as_evidence():
+    story = normalize_story(_raw_story(title="Chip experiment", summary="We tested the controller across 30 trials. Results showed no significant timing difference between controllers."), "science", "Science", CREATED)
+    assert editorial_information_value(story)["level"] == "substantial"
+
+
+def test_substitution_does_not_claim_matching_roles_preserve_different_facts():
+    from ereader_digest.kaagu.composition import _substitution_evidence
+    old = {"evidence_dimensions": {"finding": True}, "evidence": ["distinct original finding"], "evidence_examples": {"finding": ["The original device reduced latency by 10%."]}}
+    new = {"evidence_dimensions": {"method": True, "finding": True}, "evidence": ["different experiment"], "evidence_examples": {"method": ["We tested 20 trials."], "finding": ["The new controller reduced error by 30%."]}}
+    assert not _substitution_evidence(new, old)["justified"]
+
+
+def test_pending_results_are_not_findings():
+    story = normalize_story(_raw_story(title="Chip evaluation announcement", summary="Researchers evaluated the controller, but results are not yet available."), "science", "Science", CREATED)
+    value = editorial_information_value(story)
+    assert not value["evidence_dimensions"]["finding"]
+    assert value["level"] != "substantial"
+
+
+def test_replacing_incidental_specification_reports_information_lost():
+    from ereader_digest.kaagu.composition import _substitution_evidence
+    old = {"evidence_dimensions": {}, "evidence": ["one specification"], "evidence_examples": {}, "visible_information": ["The chip has 128 GB of memory."]}
+    new = {"evidence_dimensions": {"method": True, "finding": True}, "evidence": ["measured controller experiment"], "evidence_examples": {"method": ["We tested 20 trials."], "finding": ["The controller reduced error by 30%."]}}
+    comparison = _substitution_evidence(new, old)
+    assert comparison["justified"]
+    assert comparison["lost_information"] == old["visible_information"]
+    assert "protected_evidence_preserved" in comparison
+
+
+def test_third_affirmative_finding_is_protected_during_substitution():
+    from ereader_digest.kaagu.composition import _substitution_evidence
+    old_story = normalize_story(_raw_story(title="Chip findings", summary="The controller reduced error by 10%. The circuit improved latency by 20%. The sensor achieved 95% accuracy."), "tech", "Technology", CREATED)
+    new_story = replace(old_story, content_blocks=(StoryContentBlock("summary", "The controller reduced error by 10%. The circuit improved latency by 20%. We tested the controller in 30 trials."),))
+    old, new = editorial_information_value(old_story), editorial_information_value(new_story)
+    assert len(old["evidence_examples"]["finding"]) == 3
+    assert not _substitution_evidence(new, old)["justified"]

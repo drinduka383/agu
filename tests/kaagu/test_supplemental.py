@@ -465,7 +465,9 @@ def test_live_build_reads_and_writes_explicit_history(tmp_path, monkeypatch, cap
 @pytest.fixture
 def delivered_edition(tmp_path, monkeypatch, capsys):
     """Synthetic captured publication; no Kagi or publisher text in fixtures."""
-    _kagi_transport(monkeypatch)
+    _kagi_transport(monkeypatch, technical_details=(
+        "The robotic controller was tested in 20 trials and reduced tracking error by 15 percent.",
+    ))
     _mock_supplemental_capture(monkeypatch, datetime(2026, 10, 9, 8, tzinfo=UTC))
     from ereader_digest.kaagu import cli
     capture = supplemental.capture_supplemental_snapshot

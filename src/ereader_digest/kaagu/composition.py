@@ -487,6 +487,64 @@ def reader_visible_story_content(
     return summaries, tuple(visible_support)
 
 
+# shortcut: English lexical evidence roles are conservative cues, not semantic proof; extend only against demonstrated false positives.
+_INFORMATION_METHOD = re.compile(r"\b(?:tested|evaluated|measured|calibrated|validated|compared|analy[sz]ed|sequenced|experiments?|trials?(?![- ]and[- ]error)|simulation|benchmark|finite.element|cohort|randomi[sz]ed)\b", re.I)
+_INFORMATION_FINDING = re.compile(r"\b(?:reduced|improved|achieved|found|identified|discovered|demonstrated|outperformed|failed|reaches|show(?:s|ed)?|observed|yield(?:s|ed)?|no significant|does not alter|links|suggests)\b", re.I)
+_INFORMATION_OPERATION = re.compile(r"\b(?:install(?:s|ed)?|builds?|deploy(?:s|ed)?|routes?|isolat(?:es|ed)|decodes?|encrypt(?:s|ed)?|approv(?:ed|es)|calibrat(?:ed|es)|tracks?|executes?|integrat(?:ed|es)|train(?:ed|s)?|orchestrat(?:es|ed)|propagat(?:es|ed)|calls?)\b", re.I)
+_INFORMATION_LIMIT = re.compile(r"\b(?:without|cannot|only|must|require(?:s|d)?|inaccurate|limitation|constraint|failure|failed|trade.off|unverified|not independently|pending|no internet|no network|restricted)\b", re.I)
+_INFORMATION_FUTURE = re.compile(r"\b(?:will|could|plans? to|aims? to|promises?|revolutionary)\b", re.I)
+
+
+def _information_roles(blocks: tuple[StoryContentBlock, ...]) -> dict[str, list[str]]:
+    roles = {name: [] for name in ("method", "finding", "implementation", "limitation")}
+    for block in blocks:
+        for start, end in _sentences(block.text):
+            sentence = block.text[start:end]
+            if _INFORMATION_FUTURE.search(sentence):
+                continue
+            flags = {
+                "method": bool(_INFORMATION_METHOD.search(sentence)),
+                "finding": bool(_INFORMATION_FINDING.search(sentence)),
+                "implementation": len(set(m.group().casefold() for m in _INFORMATION_OPERATION.finditer(sentence))) >= 2,
+                "limitation": bool(_INFORMATION_LIMIT.search(sentence)),
+            }
+            if re.search(r"\b(?:no|without)\s+(?:trials?|experiments?|measurements?|evaluation)|\b(?:not|never)\s+(?:tested|evaluated|measured)", sentence, re.I):
+                flags["method"] = False
+            if re.search(r"\bno\s+(?:results?|findings?)\s+(?:were\s+)?(?:reported|provided|available)", sentence, re.I):
+                flags["finding"] = False
+            if re.search(r"\bwithout\s+(?:difficulty|effort|problems?)\b", sentence, re.I):
+                flags["limitation"] = False
+            for role, present in flags.items():
+                if present and sentence not in roles[role]:
+                    roles[role].append(sentence)
+    return roles
+
+
+def _editorial_order(decision: dict, story: Story) -> tuple:
+    value = decision["editorial_information_value"]
+    # Same source-neutral content yields the same fallback, regardless of provider/insertion.
+    identity = value["visible_content_identity"]
+    return (-decision["personalized_order_score"],
+            -_INFORMATION_LEVEL_ORDER[value["level"]],
+            -sum(value["evidence_dimensions"].values()), identity, story.id)
+
+
+def _substitution_evidence(candidate: dict, existing: dict) -> dict:
+    new = {key for key, present in candidate["evidence_dimensions"].items() if present}
+    old = {key for key, present in existing["evidence_dimensions"].items() if present}
+    gained, lost = sorted(new - old), sorted(old - new)
+    supplied_new = {" ".join(text.casefold().split())
+                    for examples in candidate.get("evidence_examples", {}).values() for text in examples}
+    protected_old = [text for examples in existing.get("evidence_examples", {}).values() for text in examples]
+    preserved = all(" ".join(text.casefold().split()) in supplied_new for text in protected_old)
+    return {"justified": bool(gained) and not lost and preserved,
+            "gained_dimensions": gained, "lost_dimensions": lost,
+            "protected_evidence_preserved": preserved,
+            "gained_evidence": candidate["evidence"],
+            "lost_information": existing.get("visible_information", existing["evidence"]),
+            "comparison_limit": "Protected affirmative evidence must be retained; incidental specifications may be traded for paired evidence. Lost visible information is reported explicitly."}
+
+
 def editorial_information_value(
     story: Story, local_relevance: dict[str, object] | None = None,
 ) -> dict[str, object]:
@@ -538,18 +596,33 @@ def editorial_information_value(
                         (f": {civic_evidence}" if civic_evidence else ""))
 
     # These tiers summarize observable evidence only; they never alter profile fit.
-    substantive_evidence = bool(direct_research or scientific_details or independent_comparisons or civic_qualified)
+    roles = _information_roles(visible)
+    dimensions = {name: bool(evidence) for name, evidence in roles.items()}
+    dimensions["civic_consequence"] = bool(civic_qualified)
+    for name, examples in roles.items():
+        if examples:
+            evidence.append(f"supplied {name}: " + examples[0])
+    substantive_evidence = bool(
+        (dimensions["method"] and dimensions["finding"])
+        or (dimensions["implementation"] and dimensions["limitation"])
+        or (scientific_details and dimensions["limitation"] and any(block.citations for block in scientific_details))
+        or (independent_comparisons and dimensions["finding"]) or civic_qualified
+    )
     if substantive_evidence:
         level = "substantial"
-    elif retained_details or quantitative_claims or len(support) > 0 or len(summaries) > 1:
+    elif retained_details or quantitative_claims or any(dimensions.values()) or len(support) > 0 or len(summaries) > 1:
         level = "supported"
     else:
         level = "limited"
     original_level = level
-    if len(suppressed) >= 2 and not substantive_evidence:
+    if len(suppressed) >= 2 and not (scientific_details or independent_comparisons or civic_qualified):
         level = "limited"
     return {
         "level": level,
+        "visible_information": [block.text for block in visible],
+        "visible_content_identity": hashlib.sha256((story.title.casefold() + "\n" + "\n".join(block.text for block in visible)).encode()).hexdigest(),
+        "evidence_dimensions": dimensions,
+        "evidence_examples": roles,
         "evidence": evidence,
         "retained_supporting_block_count": len(support),
         "technical_features": technical_features,
@@ -2004,9 +2077,7 @@ def compose_corpus(
     }
     candidate_units: list[_EditionCandidate] = []
     bundled_ids: set[str] = set()
-    ordered_candidates = sorted(candidates, key=lambda candidate: (
-        -candidate[2]["personalized_order_score"], candidate[2]["rank"], candidate[0].id,
-    ))
+    ordered_candidates = sorted(candidates, key=lambda candidate: _editorial_order(candidate[2], candidate[0]))
     for story, cost, decision in ordered_candidates:
         if story.id in bundled_ids:
             continue
@@ -2015,10 +2086,7 @@ def compose_corpus(
         possible = sorted(
             (stories_by_id[story_id] for story_id in available_ids
              if story_id != story.id and story_id not in bundled_ids),
-            key=lambda value: (
-                -story_decisions[value.id]["personalized_order_score"],
-                story_decisions[value.id]["rank"], value.id,
-            ),
+            key=lambda value: _editorial_order(story_decisions[value.id], value),
         )
         for other in possible:
             candidate_evidence = _agent_incident_relationship(story, other)
@@ -2031,8 +2099,7 @@ def compose_corpus(
 
         components = tuple(sorted(
             (story, related),
-            key=lambda value: (-story_decisions[value.id]["personalized_order_score"],
-                               story_decisions[value.id]["rank"], value.id),
+            key=lambda value: _editorial_order(story_decisions[value.id], value),
         ))
         component_decisions = tuple(story_decisions[value.id] for value in components)
         for member_decision in component_decisions:
@@ -2071,10 +2138,7 @@ def compose_corpus(
             component_decisions,
         ))
 
-    candidate_units.sort(key=lambda candidate: (
-        -candidate.decision["personalized_order_score"],
-        candidate.decision["rank"], candidate.bundle_id or candidate.story.id,
-    ))
+    candidate_units.sort(key=lambda candidate: _editorial_order(candidate.decision, candidate.story))
     for personalized_rank, candidate in enumerate(candidate_units, start=1):
         candidate.decision["personalized_rank"] = personalized_rank
         for member_decision in candidate.component_decisions:
@@ -2139,6 +2203,7 @@ def compose_corpus(
             if candidate_tier > _INFORMATION_LEVEL_ORDER[
                 existing.decision["editorial_information_value"]["level"]
             ]
+            and _substitution_evidence(candidate_value, existing.decision["editorial_information_value"])["justified"]
             and used - existing.cost + candidate.cost <= maximum_seconds
         ]
         if not possible_replacements:
@@ -2149,6 +2214,9 @@ def compose_corpus(
             -existing.decision["reading_seconds"],
             existing.decision["personalized_rank"],
         ))
+        benefit = _substitution_evidence(candidate_value, replaced.decision["editorial_information_value"])
+        candidate.decision["substitution_evidence"] = benefit
+        replaced.decision["substitution_evidence"] = benefit
         replaced.decision.update({
             "selected": False,
             "status": "replaced",
@@ -2236,6 +2304,32 @@ def compose_corpus(
                         "selected within its editorial bundle after substitution"
                     )
         chosen.sort(key=lambda item: item.decision["personalized_rank"])
+
+    earlier: list[_EditionCandidate] = []
+    for candidate in chosen:
+        current_interests = set(candidate.decision["matched_specific_interests"])
+        related = []
+        for previous in earlier:
+            shared = sorted(current_interests & set(previous.decision["matched_specific_interests"]))
+            if shared:
+                related.append({"story_id": previous.story.id, "shared_interests": shared})
+        candidate.decision["marginal_contribution"] = {
+            "binding": False, "earlier_shared_subjects": related,
+            "question_evidence": candidate.story.title,
+            "shared_evidence_sentences": sorted(set(
+                sentence for examples in candidate.decision["editorial_information_value"]["evidence_examples"].values()
+                for sentence in examples
+            ) & set(
+                sentence for previous in earlier
+                for examples in previous.decision["editorial_information_value"]["evidence_examples"].values()
+                for sentence in examples
+            )),
+            "supplied_evidence": candidate.decision["editorial_information_value"]["evidence_examples"],
+            "interpretation": "Shared interests are an audit prompt, not proof of repeated mechanisms or findings.",
+        }
+        earlier.append(candidate)
+    for decision in decisions:
+        decision.setdefault("marginal_contribution", {"binding": False, "evaluated": False})
 
     generated_at = (now or datetime.now(UTC)).astimezone(UTC)
     plan: list[EditionItem] = []

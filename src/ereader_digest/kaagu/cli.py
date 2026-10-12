@@ -345,6 +345,8 @@ def _render(
             "relevant_evidence_terms": row["relevant_evidence_terms"],
             "profile_fit_score": row["profile_fit_score"],
             "editorial_information_value": row["editorial_information_value"],
+            "marginal_contribution": row.get("marginal_contribution"),
+            "substitution_evidence": row.get("substitution_evidence"),
             "specific_interest_score": row["specific_interest_score"],
             "broad_interest_score": row["broad_interest_score"],
             "local_fit_score": row["local_fit_score"],
@@ -445,6 +447,8 @@ def _render(
              "reading_seconds": row["reading_seconds"],
              "profile_fit_score": row["profile_fit_score"],
              "editorial_information_value": row["editorial_information_value"],
+            "marginal_contribution": row.get("marginal_contribution"),
+            "substitution_evidence": row.get("substitution_evidence"),
              "matched_profile_interests": row["matched_profile_interests"],
              "profile_fit_matches": row["profile_relevance"]["matched_interests"],
              "reason": row.get("selection_reason")}
