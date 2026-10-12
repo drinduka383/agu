@@ -80,19 +80,24 @@ def _parse_time(value: object) -> datetime | None:
 
 def _collection_health(acquisition: dict[str, object]) -> dict[str, object]:
     stats = acquisition.get("providers", {})
+    configured = acquisition.get("configured_providers")
+    configured_providers = (
+        [provider for provider in configured if provider in SUPPLEMENTAL_PROVIDERS]
+        if isinstance(configured, list) else list(SUPPLEMENTAL_PROVIDERS)
+    )
     if not isinstance(stats, dict) or not stats:
         return {
             "mode": "kagi_only",
             "status": "degraded",
             "kagi": "captured",
             "providers": {},
-            "missing_providers": list(SUPPLEMENTAL_PROVIDERS),
+            "missing_providers": configured_providers,
             "warnings": ["supplemental provider capture is missing; this is a Kagi-only run"],
         }
     providers = {}
     missing = []
     warnings = []
-    for provider in SUPPLEMENTAL_PROVIDERS:
+    for provider in configured_providers:
         counts = stats.get(provider)
         if not isinstance(counts, dict):
             missing.append(provider)
@@ -526,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--history", type=Path)
     build.add_argument("--language", default="en")
     build.add_argument("--supplemental", action="store_true",
-                       help="also capture the configured arXiv, PubMed, ERIC, and MIT Robotics sources")
+                       help="also capture configured arXiv, PubMed, ERIC, MIT Robotics, and PLOS sources")
     build.add_argument("--supplemental-config", type=Path,
                        help="explicit bounded supplemental query configuration")
 

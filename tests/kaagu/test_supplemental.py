@@ -1,18 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
 import zipfile
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 
 from ereader_digest.kaagu import adapter as kagi
 from ereader_digest.kaagu import supplemental
-from ereader_digest.kaagu.composition import compose_corpus, render_story_xhtml
+from ereader_digest.kaagu.composition import compose_corpus, editorial_information_value, render_story_xhtml
 from ereader_digest.kaagu.cli import main as kaagu_main
 from ereader_digest.models import LocalInformationPreferences, ReaderProfile
 
@@ -53,12 +55,23 @@ def _mock_supplemental_capture(monkeypatch, captured_at):
       </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>'''
     eric = {"response": {"docs": [{"id": "EJ123", "title": "Critical thinking intervention tested",
         "description": "Researchers evaluated a classroom intervention.", "subject": ["Critical Thinking"],
-        "publicationdateyear": "2025", "peerreviewed": "true", "publicationtype": "Journal Articles"}]}}
+        "publicationdateyear": "2025", "peerreviewed": "T", "publicationtype": "Journal Articles",
+        "abstractor": "As Provided", "copyright": "© Example Publisher"}]}}
     mit = b'''<rss version="2.0"><channel><item><title>MIT researchers build a rehabilitation robot</title>
       <link>https://news.mit.edu/2026/rehab-robot</link><guid>mit-robot-1</guid>
       <pubDate>Sat, 26 Sep 2026 08:00:00 GMT</pubDate>
       <description>Engineers describe a new rehabilitation robot.</description><category>Robotics</category>
       </item></channel></rss>'''
+    plos = b'''<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><id>info:doi/10.1371/journal.pbio.3001234</id>
+      <title>Implicit sensorimotor adaptation uses two mechanisms</title>
+      <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3001234"/>
+      <link rel="license" href="https://creativecommons.org/licenses/by/4.0/"/>
+      <published>2026-09-25T00:00:00Z</published><updated>2026-09-26T00:00:00Z</updated>
+      <author><name>Ada One</name></author><author><name>Bea Two</name></author>
+      <category term="Research Article"/><rights>Creative Commons Attribution 4.0 International</rights>
+      <summary type="html">&lt;p&gt;Implicit sensorimotor adaptation comprises distinct mechanisms for action selection and execution.&lt;/p&gt;</summary>
+      </entry></feed>'''
 
     def handler(request):
         if request.url.host == "export.arxiv.org":
@@ -71,6 +84,8 @@ def _mock_supplemental_capture(monkeypatch, captured_at):
             return httpx.Response(200, json=eric, request=request)
         if request.url.host == "news.mit.edu":
             return httpx.Response(200, content=mit, headers={"content-type": "application/rss+xml"}, request=request)
+        if request.url.host == "journals.plos.org":
+            return httpx.Response(200, content=plos, headers={"content-type": "application/atom+xml"}, request=request)
         return httpx.Response(404, request=request)
 
     real_client = httpx.AsyncClient
@@ -181,13 +196,22 @@ def test_eric_and_mit_records_map_supplied_metadata_without_scraping():
     eric = supplemental.normalize_eric_records(json.dumps({"response": {"docs": [{
         "id": "EJ123", "title": "Teaching critical thinking through projects",
         "author": ["Ada One", "Bea Two"], "description": "A classroom intervention was evaluated.",
-        "subject": ["Critical Thinking", "Project Based Learning"], "peerreviewed": "true",
+        "subject": ["Critical Thinking", "Project Based Learning"], "peerreviewed": "T",
         "publicationtype": "Journal Articles", "publicationdateyear": "2025",
+        "datecreated": "2025-04-08", "dateadded": "2025-04-09", "abstractor": "As Provided",
+        "copyright": "© Example Publisher",
     }]}}).encode(), "critical-thinking", captured_at)[0]
     assert eric.source_items[0].canonical_url == "https://eric.ed.gov/?id=EJ123"
-    assert eric.source_items[0].published_at == datetime(2025, 1, 1, tzinfo=UTC)
+    assert eric.source_items[0].published_at is None
     assert eric.provenance[0].record_type == "Journal Articles"
-    assert dict(eric.provenance[0].record_metadata)["peerreviewed"] == "true"
+    assert dict(eric.provenance[0].record_metadata)["peerreviewed"] == "T"
+    assert dict(eric.provenance[0].record_metadata)["publication_date_display"] == "2025"
+    assert dict(eric.provenance[0].record_metadata)["publication_date_precision"] == "year"
+    assert dict(eric.provenance[0].record_metadata)["indexing_date"] == "2025-04-09"
+    assert dict(eric.provenance[0].record_metadata)["record_created_date"] == "2025-04-08"
+    assert dict(eric.provenance[0].record_metadata)["abstractor"] == "As Provided"
+    assert dict(eric.provenance[0].record_metadata)["record_copyright_notice"] == "© Example Publisher"
+    assert dict(eric.provenance[0].record_metadata)["abstract_reuse_status"] == "not_established"
     assert "Critical Thinking" in eric.topics
 
     rss = b'''<rss version="2.0"><channel><title>MIT News Robotics</title><item>
@@ -201,6 +225,151 @@ def test_eric_and_mit_records_map_supplied_metadata_without_scraping():
     assert mit.source_items[0].author == "Ada One"
     assert mit.content_blocks[0].text == "Engineers built a robot with a new mechanical system."
     assert mit.provenance[0].record_type == "institutional_news"
+
+
+def test_plos_atom_preserves_article_identity_authors_abstract_date_and_license():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    raw = b'''<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><id>info:doi/10.1371/journal.pbio.3001234</id>
+      <title>Implicit sensorimotor adaptation uses two mechanisms</title>
+      <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3001234"/>
+      <link rel="license" href="https://creativecommons.org/licenses/by/4.0/"/>
+      <published>2026-09-25T00:00:00Z</published><updated>2026-09-26T00:00:00Z</updated>
+      <author><name>Ada One</name></author><author><name>Bea Two</name></author>
+      <category term="Research Article"/><rights>Creative Commons Attribution 4.0 International</rights>
+      <summary type="html">&lt;p&gt;Implicit sensorimotor adaptation comprises distinct mechanisms for action selection and execution.&lt;/p&gt;</summary>
+      </entry></feed>'''
+
+    story = supplemental.normalize_plos_records(raw, "biology", "PLOS Biology", captured_at, 30)[0]
+    metadata = dict(story.provenance[0].record_metadata)
+
+    assert story.provenance[0].record_id == "10.1371/journal.pbio.3001234"
+    assert story.source_items[0].canonical_url == (
+        "https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3001234"
+    )
+    assert story.source_items[0].author == "Ada One; Bea Two"
+    assert story.source_items[0].published_at == datetime(2026, 9, 25, tzinfo=UTC)
+    assert story.content_blocks[0].text == (
+        "Implicit sensorimotor adaptation comprises distinct mechanisms for action selection and execution."
+    )
+    assert metadata["doi"] == "10.1371/journal.pbio.3001234"
+    assert metadata["publication_date_precision"] == "second"
+    assert metadata["updated_at"] == "2026-09-26T00:00:00+00:00"
+    assert metadata["license_identity"] == "Creative Commons Attribution 4.0 International"
+    assert metadata["license_url"] == "https://creativecommons.org/licenses/by/4.0/"
+    assert story.provenance[0].record_type == "Research Article"
+    assert story.source_items[0].image is None
+    rendered = render_story_xhtml(story)
+    assert "Ada One; Bea Two." in rendered
+    assert "PLOS Biology." in rendered
+    assert "DOI: <a href=\"https://doi.org/10.1371/journal.pbio.3001234\">10.1371/journal.pbio.3001234</a>" in rendered
+    assert "CC BY 4.0" in rendered
+
+
+def test_plos_feed_byline_is_not_mistaken_for_abstract_text():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    raw = b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+      <id>info:doi/10.1371/journal.pbio.3001234</id><title>Mechanistic finding</title>
+      <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3001234"/>
+      <author><name>Ada One</name></author><author><name>Bea Two</name></author>
+      <summary type="html">&lt;p&gt;by Ada One, Bea Two&lt;/p&gt;&lt;p&gt;The supplied abstract remains intact.&lt;/p&gt;</summary>
+      </entry></feed>'''
+
+    story = supplemental.normalize_plos_records(raw, "biology", "PLOS Biology", captured_at, 30)[0]
+
+    assert story.source_items[0].author == "Ada One; Bea Two"
+    assert story.content_blocks[0].text == "The supplied abstract remains intact."
+
+
+def test_plos_atom_missing_license_and_date_are_not_invented():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    raw = b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+      <id>https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3004321</id>
+      <title>A biological mechanism</title>
+      <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3004321"/>
+      <summary>We measured a biological response.</summary></entry></feed>'''
+    story = supplemental.normalize_plos_records(raw, "biology", "PLOS Biology", captured_at, 30)[0]
+    metadata = dict(story.provenance[0].record_metadata)
+
+    assert story.source_items[0].published_at is None
+    assert metadata["license_status"] == "publisher_default_record_exception_unchecked"
+    assert "publication_date_display" not in metadata
+    assert story.content_blocks[0].text == "We measured a biological response."
+    assert "record-specific exceptions not checked" in render_story_xhtml(story)
+
+
+def test_research_provider_identity_alone_does_not_raise_information_value():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    eric = supplemental.normalize_eric_records(json.dumps({"response": {"docs": [{
+        "id": "EJ123", "title": "A record about learning", "description": "A record about learning.",
+        "publicationdateyear": "2025", "peerreviewed": "T",
+    }]}}).encode(), "test", captured_at)[0]
+    plos = supplemental.normalize_plos_records(
+        b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <id>info:doi/10.1371/journal.pbio.3001234</id><title>A record about learning</title>
+        <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3001234"/>
+        <summary>A record about learning.</summary></entry></feed>''',
+        "biology", "PLOS Biology", captured_at, 30,
+    )[0]
+
+    eric_value = editorial_information_value(eric)
+    plos_value = editorial_information_value(plos)
+
+    assert eric_value["level"] == plos_value["level"] == "limited"
+    assert not eric_value["direct_research_records"]
+    assert not plos_value["direct_research_records"]
+
+
+def test_exact_doi_cross_provider_duplicate_keeps_one_abstract_and_both_provenances():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    plos = supplemental.normalize_plos_records(
+        b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <id>info:doi/10.1371/journal.pbio.3001234</id><title>Published paper title</title>
+        <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3001234"/>
+        <link rel="license" href="https://creativecommons.org/licenses/by/4.0/"/>
+        <rights>CC BY 4.0</rights><published>2026-09-25T00:00:00Z</published>
+        <summary>Published source abstract wording.</summary></entry></feed>''',
+        "biology", "PLOS Biology", captured_at, 30,
+    )[0]
+    pubmed = supplemental.normalize_pubmed_records(
+        b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>12345</PMID><Article>
+        <ArticleTitle>Published paper title</ArticleTitle><Journal><Title>PLOS Biology</Title>
+        <JournalIssue><PubDate><Year>2026</Year><Month>Sep</Month><Day>25</Day></PubDate></JournalIssue></Journal>
+        <ELocationID EIdType="doi">10.1371/journal.pbio.3001234</ELocationID>
+        <Abstract><AbstractText>Different PubMed abstract copy.</AbstractText></Abstract>
+        </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>''', captured_at,
+    )[0]
+
+    merged, decisions = supplemental._merge_exact_doi_duplicates((pubmed, plos))
+
+    assert len(merged) == 1
+    assert merged[0].id == plos.id
+    assert merged[0].content_blocks[0].text == "Published source abstract wording."
+    assert {item.source_id for item in merged[0].source_items} == {"plos", "pubmed"}
+    assert {row.source_system for row in merged[0].provenance} == {"plos", "pubmed"}
+    assert decisions[0]["doi"] == "10.1371/journal.pbio.3001234"
+    assert decisions[0]["abstract_provider"] == "plos"
+
+
+def test_different_dois_with_similar_titles_are_not_merged():
+    captured_at = datetime(2026, 9, 26, 8, tzinfo=UTC)
+    first = supplemental.normalize_plos_records(
+        b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <id>info:doi/10.1371/journal.pbio.3001234</id><title>Similar study title</title>
+        <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3001234"/>
+        <summary>First abstract.</summary></entry></feed>''', "biology", "PLOS Biology", captured_at, 30,
+    )[0]
+    second = supplemental.normalize_plos_records(
+        b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <id>info:doi/10.1371/journal.pbio.3004321</id><title>Similar study title</title>
+        <link rel="alternate" href="https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3004321"/>
+        <summary>Second abstract.</summary></entry></feed>''', "biology", "PLOS Biology", captured_at, 30,
+    )[0]
+
+    merged, decisions = supplemental._merge_exact_doi_duplicates((first, second))
+
+    assert len(merged) == 2
+    assert decisions == []
 
 
 def test_direct_provider_has_no_fabricated_kagi_rank_and_kagi_rank_stays_native():
@@ -260,6 +429,12 @@ def test_supplemental_query_configuration_is_small_and_explicit():
 
     assert len(config["arxiv"]["queries"]) == 4
     assert len(config["eric"]["queries"]) == 2
+    assert all("peerreviewed:T" in query["search"] and "peerreviewed:true" not in query["search"]
+               for query in config["eric"]["queries"])
+    assert {source["id"] for source in config["plos"]["sources"]} == {"biology", "computational-biology"}
+    assert all(source["feed_url"].startswith("https://journals.plos.org/")
+               for source in config["plos"]["sources"])
+    assert 1 <= config["plos"]["max_entries_per_source"] <= 50
     assert config["arxiv"]["max_results_per_query"] <= 50
     assert config["pubmed"]["max_results"] <= 100
 
@@ -274,8 +449,9 @@ def test_supplemental_snapshot_replays_offline_with_checksums(tmp_path, monkeypa
     corpus, source_report = supplemental.load_combined_snapshot(snapshot)
     assert {p.source_system for story in corpus.stories for p in story.provenance} >= {
         "kagi-news", "arxiv", "pubmed", "eric", "mit_news",
+        "plos",
     }
-    assert set(source_report["providers"]) == {"arxiv", "pubmed", "eric", "mit_news"}
+    assert set(source_report["providers"]) == {"arxiv", "pubmed", "eric", "mit_news", "plos"}
     manifest = json.loads((snapshot / "combined_manifest.json").read_text())
     assert len(manifest["supplemental_manifest_sha256"]) == 64
     assert all(len(row["sha256"]) == 64 for row in json.loads(
@@ -291,15 +467,46 @@ def test_supplemental_snapshot_replays_offline_with_checksums(tmp_path, monkeypa
     assert source_report == replay_report
     assert source_report["providers"]["arxiv"]["raw_records"] == 4
     assert source_report["providers"]["arxiv"]["records_after_provider_dedupe"] == 1
+    assert source_report["providers"]["plos"]["records_after_provider_dedupe"] == 1
     assert source_report["captured_at"] == captured_at.isoformat()
     assert source_report["kagi_batch_created_at"] == "2026-09-26T08:00:00+00:00"
     assert source_report["kagi_captured_at"] is not None
+    eric_requests = [row for row in source_report["requests"] if row["provider"] == "eric"]
+    assert all("peerreviewed:T" in parse_qs(urlsplit(row["url"]).query)["search"][0]
+               for row in eric_requests)
+    assert all("publicationdateyear:[2025 TO 2026]" in
+               parse_qs(urlsplit(row["url"]).query)["search"][0] for row in eric_requests)
 
     raw_row = json.loads((snapshot / "supplemental/manifest.json").read_text())["responses"][0]
     raw_path = snapshot / "supplemental" / raw_row["path"]
     raw_path.write_bytes(raw_path.read_bytes() + b" ")
     with pytest.raises(ValueError, match="checksum mismatch"):
         supplemental.load_combined_snapshot(snapshot)
+
+
+@pytest.mark.parametrize(("failure", "expected"), [
+    ("rate_limit", "HTTP 429"), ("timeout", "ReadTimeout"),
+])
+def test_supplemental_capture_records_rate_limit_and_timeout(failure, expected, tmp_path):
+    def handler(request):
+        if failure == "rate_limit":
+            return httpx.Response(429, request=request)
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    async def fetch():
+        responses = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            raw = await supplemental._fetch(
+                client, asyncio.Semaphore(1), tmp_path, responses, "plos", "biology", "feed",
+                "https://journals.plos.org/plosbiology/feed/atom", {}, 4096,
+            )
+        return raw, responses
+
+    raw, responses = asyncio.run(fetch())
+
+    assert raw is None
+    assert responses[0]["error"] == expected
+    assert responses[0]["raw_record_count"] == 0
 
 
 def test_cli_offline_replay_uses_combined_sources_without_network(tmp_path, monkeypatch, capsys):
@@ -376,7 +583,7 @@ def test_collection_health_marks_kagi_only_as_degraded(tmp_path, monkeypatch, ca
     assert health is not None
     assert health["mode"] == "kagi_only"
     assert health["status"] == "degraded"
-    assert health["missing_providers"] == ["arxiv", "pubmed", "eric", "mit_news"]
+    assert health["missing_providers"] == ["arxiv", "pubmed", "eric", "mit_news", "plos"]
 
 
 def test_collection_health_exposes_provider_failure_and_empty_provider(tmp_path, monkeypatch, capsys):

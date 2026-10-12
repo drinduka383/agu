@@ -25,7 +25,8 @@ from .adapter import KagiCorpus, canonical_source_url, load_snapshot, merge_cate
 SNAPSHOT_SCHEMA = 1
 COMBINED_SCHEMA = 1
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "kaagu-supplemental.toml"
-PROVIDERS = ("arxiv", "pubmed", "eric", "mit_news")
+PROVIDERS = ("arxiv", "pubmed", "eric", "mit_news", "plos")
+_DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"']+", re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,11 @@ def _parse_time(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _normalize_doi(value: object) -> str | None:
+    match = _DOI.search(_plain(value))
+    return match.group(0).rstrip(".,;:").casefold() if match else None
 
 
 def _plain(value: object) -> str:
@@ -82,6 +88,7 @@ def _story(
     record_type: str, metadata: tuple[tuple[str, str], ...] = (),
     topics: tuple[str, ...] = (),
     summary_blocks: tuple[StoryContentBlock, ...] | None = None,
+    publication_date_display: str | None = None,
 ) -> Story | None:
     title = _plain(title)
     canonical = canonical_source_url(url)
@@ -94,6 +101,7 @@ def _story(
         author=_plain(author) or None, published_at=published_at,
         first_seen_at=captured_at, body_xhtml="", has_full_feed_content=False,
         estimated_reading_minutes=1, section=group_label,
+        publication_date_display=publication_date_display,
     )
     blocks = summary_blocks if summary_blocks is not None else (
         (StoryContentBlock("summary", _plain(summary)),) if _plain(summary) else ()
@@ -268,6 +276,13 @@ def normalize_pubmed_records(raw: bytes, captured_at: datetime) -> tuple[Story, 
             _pubmed_date_display(article_node.find("./ArticleDate"))
             or _pubmed_date_display(pub_date)
         )
+        doi = next((normalized for node in article_node.findall("./ELocationID")
+                    if node.get("EIdType", "").casefold() == "doi"
+                    if (normalized := _normalize_doi("".join(node.itertext())))), None)
+        if not doi:
+            doi = next((normalized for node in article.findall(".//ArticleId")
+                        if node.get("IdType", "").casefold() == "doi"
+                        if (normalized := _normalize_doi("".join(node.itertext())))), None)
         record_type = "; ".join(types) or "PubMed record"
         story = _story(
             "pubmed", "PubMed", pmid, title, f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else "",
@@ -277,8 +292,10 @@ def normalize_pubmed_records(raw: bytes, captured_at: datetime) -> tuple[Story, 
             metadata=tuple((key, value) for key, value in (
                 ("journal", journal), ("publication_types", "; ".join(types)),
                 ("publication_date_display", publication_date_display or ""),
+                ("doi", doi or ""),
             ) if value),
             summary_blocks=tuple(abstract_blocks),
+            publication_date_display=publication_date_display,
         )
         if story:
             result.append(story)
@@ -301,20 +318,35 @@ def normalize_eric_records(raw: bytes, query_id: str, captured_at: datetime) -> 
         year_text = _values(record.get("publicationdateyear"))
         year = next((int(value[:4]) for value in year_text if re.match(r"^(19|20)\d{2}", value)), None)
         peer = record.get("peerreviewed")
-        peer_value = str(peer).lower() if peer is not None else ""
+        peer_value = _plain(peer) if peer is not None else ""
         publication_types = _values(record.get("publicationtype"))
         subjects = _values(record.get("subject"))
+        publication_display = str(year) if year else None
+        record_created = _plain(record.get("datecreated")) or None
+        indexing_date = next((_plain(record.get(key)) for key in ("dateadded", "indexdate")
+                              if _plain(record.get(key))), None)
+        abstractor = "; ".join(_values(record.get("abstractor")))
+        rights = "; ".join(_values(record.get("rights")))
+        copyright_notice = "; ".join(_values(record.get("copyright")))
+        license = "; ".join(_values(record.get("license")))
         story = _story(
             "eric", "ERIC", record_id, title, url, captured_at,
             summary=record.get("description", ""),
-            published_at=datetime(year, 1, 1, tzinfo=UTC) if year else None,
             author="; ".join(_values(record.get("author"))) or None,
             group_id=query_id, group_label="ERIC education research",
             record_type="; ".join(publication_types) or "ERIC record",
             metadata=tuple((key, value) for key, value in (
                 ("peerreviewed", peer_value), ("publication_types", "; ".join(publication_types)),
                 ("subjects", "; ".join(subjects)), ("supplied_url", _plain(record.get("url"))),
+                ("publication_date_display", publication_display or ""),
+                ("publication_date_precision", "year" if year else ""),
+                ("indexing_date", indexing_date or ""),
+                ("record_created_date", record_created or ""), ("abstractor", abstractor),
+                ("record_rights", rights), ("record_copyright_notice", copyright_notice),
+                ("record_license", license),
+                ("abstract_reuse_status", "license_metadata_present" if license else "not_established"),
             ) if value), topics=subjects,
+            publication_date_display=publication_display,
         )
         if story:
             result.append(story)
@@ -353,6 +385,106 @@ def normalize_mit_rss(raw: bytes, captured_at: datetime) -> tuple[Story, ...]:
     return tuple(result)
 
 
+def _date_precision(value: str) -> str | None:
+    value = value.strip()
+    if re.fullmatch(r"\d{4}", value):
+        return "year"
+    if re.fullmatch(r"\d{4}-\d{2}", value):
+        return "month"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return "day"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T.*", value):
+        return "second"
+    return None
+
+
+def _date_label(value: str, precision: str | None) -> str | None:
+    if not precision:
+        return None
+    if precision == "year":
+        return value[:4]
+    if precision == "month":
+        try:
+            return datetime.strptime(value, "%Y-%m").strftime("%B %Y")
+        except ValueError:
+            return value
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value[:10]
+    return f"{parsed.day} {parsed.strftime('%B %Y')}"
+
+
+def _plos_abstract(value: object, authors: tuple[str, ...]) -> str:
+    abstract = _plain(value)
+    byline = "by " + ", ".join(authors)
+    if authors and abstract.casefold().startswith(byline.casefold()):
+        return abstract[len(byline):].lstrip(" .:;\t")
+    return abstract
+
+
+def normalize_plos_records(
+    raw: bytes, source_id: str, journal: str, captured_at: datetime, max_entries: int,
+) -> tuple[Story, ...]:
+    parsed = feedparser.parse(raw)
+    if parsed.bozo and not parsed.entries:
+        raise ValueError("PLOS Atom response could not be parsed")
+    result = []
+    for entry in parsed.entries[:max_entries]:
+        links = entry.get("links", [])
+        article_url = next((_plain(link.get("href")) for link in links
+                            if link.get("rel") == "alternate" and link.get("href")), "")
+        article_url = article_url or _plain(entry.get("link"))
+        doi = _normalize_doi(entry.get("prism_doi") or entry.get("doi") or entry.get("id"))
+        if not article_url and doi:
+            article_url = f"https://doi.org/{doi}"
+        record_id = doi or canonical_source_url(article_url) or ""
+        publication_raw = _plain(entry.get("published"))
+        publication_precision = _date_precision(publication_raw)
+        published = _parse_time(publication_raw)
+        updated = _parse_time(entry.get("updated"))
+        authors = tuple(_plain(author.get("name")) for author in entry.get("authors", [])
+                        if isinstance(author, dict) and author.get("name"))
+        categories = tuple(dict.fromkeys(
+            _plain(tag.get("term")) for tag in entry.get("tags", [])
+            if isinstance(tag, dict) and tag.get("term")
+        ))
+        rights = _plain(entry.get("rights"))
+        license_link = next((_plain(link.get("href")) for link in links
+                             if link.get("rel") == "license" and link.get("href")), "")
+        if rights or license_link:
+            license_identity = rights or license_link
+            license_url = license_link or ""
+            license_status = "record_metadata"
+        else:
+            # shortcut: Atom may omit article-specific exceptions; recheck a source record if the publisher policy changes.
+            license_identity = "CC BY 4.0 (PLOS publisher default; no exception supplied in feed)"
+            license_url = "https://creativecommons.org/licenses/by/4.0/"
+            license_status = "publisher_default_record_exception_unchecked"
+        record_type = "; ".join(categories) or "PLOS journal article"
+        metadata = tuple((key, value) for key, value in (
+            ("doi", doi or ""), ("journal", journal),
+            ("publication_date_display", _date_label(publication_raw, publication_precision) or ""),
+            ("publication_date_precision", publication_precision or ""),
+            ("publication_date_source", "Atom published" if published else ""),
+            ("publication_date_raw", publication_raw),
+            ("updated_at", updated.isoformat() if updated else ""),
+            ("license_identity", license_identity), ("license_url", license_url),
+            ("license_status", license_status),
+            ("feed_categories", "; ".join(categories)),
+        ) if value)
+        story = _story(
+            "plos", journal, record_id, entry.get("title", ""), article_url, captured_at,
+            summary=_plos_abstract(entry.get("summary", ""), authors), published_at=published,
+            author="; ".join(authors) or None, group_id=source_id, group_label=journal,
+            record_type=record_type, metadata=metadata, topics=categories,
+            publication_date_display=_date_label(publication_raw, publication_precision),
+        )
+        if story:
+            result.append(story)
+    return tuple(result)
+
+
 def _count_records(provider: str, kind: str, raw: bytes) -> int:
     try:
         if provider == "arxiv":
@@ -364,6 +496,8 @@ def _count_records(provider: str, kind: str, raw: bytes) -> int:
             response = payload.get("response", payload)
             return len(response.get("docs", response.get("records", [])))
         if provider == "mit_news":
+            return len(feedparser.parse(raw).entries)
+        if provider == "plos":
             return len(feedparser.parse(raw).entries)
     except (ET.ParseError, ValueError, TypeError, AttributeError):
         return 0
@@ -377,6 +511,7 @@ def _load_config(path: Path) -> dict:
     arxiv = config.get("arxiv", {})
     pubmed = config.get("pubmed", {})
     eric = config.get("eric", {})
+    plos = config.get("plos", {})
     if not 1 <= days <= 90 or not 1024 <= size <= 10_000_000:
         raise ValueError("supplemental capture window/response size is outside bounds")
     if not 1 <= int(arxiv.get("max_results_per_query", 0)) <= 50 or len(arxiv.get("queries", [])) > 5:
@@ -387,6 +522,12 @@ def _load_config(path: Path) -> dict:
         raise ValueError("ERIC query count/result limit is outside bounds")
     if not 1 <= int(eric.get("publication_years", 0)) <= 5:
         raise ValueError("ERIC publication-year window is outside bounds")
+    if (not 1 <= int(plos.get("max_entries_per_source", 0)) <= 50
+            or not 1 <= len(plos.get("sources", [])) <= 5):
+        raise ValueError("PLOS feed count/entry limit is outside bounds")
+    if any(not source.get("id") or not source.get("name") or not source.get("feed_url", "").startswith("https://")
+           for source in plos["sources"]):
+        raise ValueError("PLOS sources require an ID, name and HTTPS Atom feed URL")
     return config
 
 
@@ -397,10 +538,15 @@ def _request_url(endpoint: str, params: dict[str, object]) -> str:
 async def _fetch(
     client: httpx.AsyncClient, sem: asyncio.Semaphore, root: Path,
     responses: list[dict[str, object]], provider: str, query_id: str, kind: str,
-    endpoint: str, params: dict[str, object], limit: int,
+    endpoint: str, params: dict[str, object], limit: int, *, record_limit: int | None = None,
+    source_name: str | None = None,
 ) -> bytes | None:
     url = _request_url(endpoint, params)
     request: dict[str, object] = {"provider": provider, "query_id": query_id, "kind": kind, "url": url}
+    if record_limit is not None:
+        request["record_limit"] = record_limit
+    if source_name is not None:
+        request["source_name"] = source_name
     try:
         raw, headers, status = await fetch_bytes(client, sem, url, limit)
         index = len(responses)
@@ -478,6 +624,13 @@ async def _capture(destination: Path, config: dict, captured_at: datetime, reque
 
         await _fetch(client, sem, staging, responses, "mit_news", "robotics", "feed",
                      config["mit_news"]["feed_url"], {}, limit)
+        plos = config["plos"]
+        for index, source in enumerate(plos["sources"]):
+            if index and request_delay:
+                await asyncio.sleep(request_delay)
+            await _fetch(client, sem, staging, responses, "plos", source["id"], "feed",
+                         source["feed_url"], {}, limit,
+                         record_limit=int(plos["max_entries_per_source"]), source_name=source["name"])
 
     stories: list[Story] = []
     for response in responses:
@@ -494,6 +647,12 @@ async def _capture(destination: Path, config: dict, captured_at: datetime, reque
             stories.extend(normalize_eric_records(raw, query_id, captured_at))
         elif provider == "mit_news":
             stories.extend(normalize_mit_rss(raw, captured_at))
+        elif provider == "plos":
+            source = next(row for row in config["plos"]["sources"] if row["id"] == query_id)
+            stories.extend(normalize_plos_records(
+                raw, query_id, source["name"], captured_at,
+                int(config["plos"]["max_entries_per_source"]),
+            ))
     unique = _deduplicate_provider_records(tuple(stories))
     raw_counts = Counter()
     for response in responses:
@@ -529,7 +688,7 @@ def capture_supplemental_snapshot(
     kagi_snapshot: Path, *, config_path: Path = DEFAULT_CONFIG,
     captured_at: datetime | None = None, request_delay: float = 3.0,
 ) -> Path:
-    """Capture the four explicitly configured direct sources beside one Kagi snapshot."""
+    """Capture configured direct sources beside one Kagi snapshot."""
     root = Path(kagi_snapshot)
     destination = root / "supplemental"
     combined_manifest = root / "combined_manifest.json"
@@ -605,6 +764,11 @@ def load_supplemental_snapshot(path: Path) -> SupplementalSnapshot:
             stories.extend(normalize_eric_records(raw, query_id, captured_at))
         elif provider == "mit_news":
             stories.extend(normalize_mit_rss(raw, captured_at))
+        elif provider == "plos":
+            stories.extend(normalize_plos_records(
+                raw, query_id, str(response.get("source_name") or query_id), captured_at,
+                int(response.get("record_limit", 50)),
+            ))
     unique = _deduplicate_provider_records(tuple(stories))
     diagnostics = {
         "captured_at": captured_at.isoformat(),
@@ -624,6 +788,67 @@ def _provider_and_urls(story: Story) -> tuple[set[str], set[str]]:
     return providers, urls
 
 
+def _story_doi(story: Story) -> str | None:
+    for provenance in story.provenance:
+        doi = _normalize_doi(dict(provenance.record_metadata).get("doi"))
+        if doi:
+            return doi
+    return None
+
+
+def _merge_exact_doi_duplicates(stories: tuple[Story, ...]) -> tuple[tuple[Story, ...], list[dict[str, object]]]:
+    groups: dict[str, list[Story]] = {}
+    for story in stories:
+        doi = _story_doi(story)
+        if doi:
+            groups.setdefault(doi, []).append(story)
+
+    replaced_ids: set[str] = set()
+    replacements: dict[str, Story] = {}
+    decisions = []
+    for doi, group in groups.items():
+        providers = {entry.source_system for story in group for entry in story.provenance}
+        if len(group) < 2 or not {"plos", "pubmed"}.issubset(providers):
+            continue
+        plos = next((story for story in group if any(
+            entry.source_system == "plos" for entry in story.provenance)), None)
+        pubmed = next((story for story in group if any(
+            entry.source_system == "pubmed" for entry in story.provenance)), None)
+        if plos is None or pubmed is None:
+            continue
+        # Keep one source's complete abstract; never concatenate alternate copies.
+        primary = plos if plos.content_blocks else pubmed
+        ordered = sorted(group, key=lambda story: (story.id != primary.id, story.id))
+        source_items = tuple({item.key: item for story in ordered for item in story.source_items}.values())
+        provenance = tuple({
+            (entry.source_system, entry.record_id): entry
+            for story in ordered for entry in story.provenance
+        }.values())
+        merged = replace(
+            primary, source_items=source_items,
+            provenance=provenance,
+            topics=tuple(dict.fromkeys(topic for story in ordered for topic in story.topics)),
+        )
+        for story in group:
+            replaced_ids.add(story.id)
+        replacements[primary.id] = merged
+        decisions.append({
+            "doi": doi, "basis": "exact normalized DOI",
+            "story_ids": sorted(story.id for story in group),
+            "providers": sorted(providers), "merged": True,
+            "retained_story_id": primary.id,
+            "abstract_provider": "plos" if primary is plos else "pubmed",
+            "abstracts_combined": False,
+        })
+    result = []
+    for story in stories:
+        if story.id in replacements:
+            result.append(replacements[story.id])
+        elif story.id not in replaced_ids:
+            result.append(story)
+    return tuple(result), decisions
+
+
 def _possible_duplicates(stories: tuple[Story, ...]) -> list[dict[str, object]]:
     found = []
     for index, left in enumerate(stories):
@@ -631,13 +856,20 @@ def _possible_duplicates(stories: tuple[Story, ...]) -> list[dict[str, object]]:
         for right in stories[index + 1:]:
             right_providers, right_urls = _provider_and_urls(right)
             shared = sorted(left_urls & right_urls)
-            if shared and left_providers != right_providers and not (left_providers & right_providers):
+            left_doi, right_doi = _story_doi(left), _story_doi(right)
+            same_doi = left_doi is not None and left_doi == right_doi
+            cross_provider = left_providers != right_providers and not (left_providers & right_providers)
+            if cross_provider and (shared or same_doi):
+                exact_paper_duplicate = same_doi and {"plos", "pubmed"}.issubset(
+                    left_providers | right_providers
+                )
                 found.append({
                     "left_title": left.title, "left_providers": sorted(left_providers),
                     "right_title": right.title, "right_providers": sorted(right_providers),
-                    "shared_source_urls": shared,
-                    "merged": False,
-                    "reason": "same canonical source evidence; existing merge requires two shared URLs",
+                    "shared_source_urls": shared, "shared_dois": [left_doi] if same_doi else [],
+                    "merged": exact_paper_duplicate,
+                    "reason": ("exact DOI merged without combining abstracts" if exact_paper_duplicate
+                               else "same canonical source evidence; existing merge requires two shared URLs"),
                 })
     return found
 
@@ -669,8 +901,10 @@ def load_combined_snapshot(path: Path) -> tuple[KagiCorpus, dict[str, object]]:
     if _sha256(direct_manifest.read_bytes()) != combined.get("supplemental_manifest_sha256"):
         raise ValueError("combined snapshot supplemental manifest checksum mismatch")
     direct = load_supplemental_snapshot(direct_root)
-    possible = _possible_duplicates((*corpus.stories, *direct.stories))
-    merged = merge_category_duplicates((*corpus.stories, *direct.stories))
+    combined_stories = (*corpus.stories, *direct.stories)
+    possible = _possible_duplicates(combined_stories)
+    deduplicated, duplicate_decisions = _merge_exact_doi_duplicates(combined_stories)
+    merged = merge_category_duplicates(deduplicated)
     from .composition import rendered_story_cost
     merged = tuple(replace(story, options=(PresentationOption("standard", rendered_story_cost(story)[0]),))
                    for story in merged)
@@ -681,9 +915,11 @@ def load_combined_snapshot(path: Path) -> tuple[KagiCorpus, dict[str, object]]:
     diagnostics = {
         **direct.diagnostics,
         **kagi_diagnostics,
+        "configured_providers": combined.get("providers", []),
         "kagi_story_count": len(corpus.stories),
         "combined_normalized_story_count": len(merged),
         "stories_by_provider_after_cross_source_merge": dict(counts),
         "probable_cross_provider_duplicates": possible,
+        "publication_duplicate_decisions": duplicate_decisions,
     }
     return replace(corpus, stories=merged), diagnostics

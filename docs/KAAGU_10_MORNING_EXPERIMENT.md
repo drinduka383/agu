@@ -1,10 +1,10 @@
 # Ka’agu: ten-morning reliability experiment
 
-Use the positive October 9 reference in [KAAGU_POSITIVE_REFERENCE_2026-10-09.md](KAAGU_POSITIVE_REFERENCE_2026-10-09.md) as a comparison point, not as a lineup to reproduce. For ten ordinary mornings, keep the current profile, providers/categories, ranking, continuity, presentation, and time limits fixed. Record outcomes before considering editorial changes.
+Use the positive October 9 reference in [KAAGU_POSITIVE_REFERENCE_2026-10-09.md](KAAGU_POSITIVE_REFERENCE_2026-10-09.md) as a comparison point, not as a lineup to reproduce. Mornings #1–#3 used the previous source roster; later runs use the ERIC query repair and PLOS feeds recorded in [the coverage audit](KAAGU_EDITORIAL_EVIDENCE.md). Keep profile weights, editorial scoring, continuity, presentation, and time limits fixed, and note the source-roster transition when comparing mornings.
 
 ## Capture one morning
 
-Run from the Ka’agu worktree root on `experiment/kaagu`. This uses the configured seven-category Kagi corpus plus the existing arXiv, PubMed, ERIC, and MIT Robotics sources. `--supplemental` is important: it loads the bounded provider configuration and captures those providers with Kagi.
+Run from the Ka’agu worktree root on `experiment/kaagu`. This uses the configured seven-category Kagi corpus plus arXiv, PubMed, ERIC, MIT Robotics, PLOS Biology, and PLOS Computational Biology. `--supplemental` is important: it loads the bounded provider configuration and captures those sources with Kagi.
 
 ```bash
 RUN_DATE="$(TZ=Europe/Belgrade date +%F)"
@@ -22,7 +22,7 @@ PYTHONPATH=src python -m ereader_digest.kaagu build \
   --history output/kaagu/history.json
 ```
 
-The default capture path is `output/kaagu/${RUN_DATE}/snapshot/`. The command writes the canonical `kaagu.epub`, `presentation.json`, and `diagnostics.json` beside that snapshot. Keep the snapshot, its manifests/checksums, captured history input, image cache, and shared `output/kaagu/history.json`; those are required to reproduce the run. The EPUB and two reports are derived outputs.
+The default capture path is `output/kaagu/${RUN_DATE}/snapshot/`. The command writes the canonical `kaagu.epub`, `presentation.json`, and `diagnostics.json` beside that snapshot. Keep the snapshot, its manifests/checksums, captured history input, image cache, and shared `output/kaagu/history.json`; those are required to reproduce the run. The EPUB and two reports are derived outputs. ERIC abstracts retain any supplied abstractor and rights/license metadata; an absent item license is recorded as unknown, not as permission. PLOS abstracts retain author, journal, DOI and feed license metadata with a visible attribution; the general publisher default is marked as subject to article-specific exceptions. These feeds do not acquire full articles or images.
 
 The build refuses to recapture into an existing snapshot directory. For a rerun of an already captured morning, replay that snapshot to a separate output path instead of editing or replacing the capture:
 

@@ -35,11 +35,24 @@ publication_years = 2
 
 [[eric.queries]]
 id = "autonomy-critical-thinking"
-search = '("learner autonomy" OR "self-directed learning" OR "student agency" OR "critical thinking") AND peerreviewed:true'
+search = '("learner autonomy" OR "self-directed learning" OR "student agency" OR "critical thinking") AND peerreviewed:T'
 
 [[eric.queries]]
 id = "experiential-interventions"
-search = '("project-based learning" OR "experiential learning" OR "hands-on learning" OR "intrinsic motivation" OR "classroom intervention") AND peerreviewed:true'
+search = '("project-based learning" OR "experiential learning" OR "hands-on learning" OR "intrinsic motivation" OR "classroom intervention") AND peerreviewed:T'
+
+[plos]
+max_entries_per_source = 30
+
+[[plos.sources]]
+id = "biology"
+name = "PLOS Biology"
+feed_url = "https://journals.plos.org/plosbiology/feed/atom"
+
+[[plos.sources]]
+id = "computational-biology"
+name = "PLOS Computational Biology"
+feed_url = "https://journals.plos.org/ploscompbiol/feed/atom"
 
 [mit_news]
 feed_url = "https://news.mit.edu/topic/mitrobotics-rss.xml"

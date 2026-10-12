@@ -27,6 +27,7 @@ from ereader_digest.kaagu.composition import (
     render_story_xhtml,
     rendered_story_cost,
     rendered_story_word_count,
+    _profile_topic_match,
 )
 from ereader_digest.kaagu.cli import _default_snapshot_path, main as kaagu_main
 from ereader_digest.models import (
@@ -47,6 +48,52 @@ def test_default_snapshot_path_uses_dated_kaagu_folder():
     output = Path("output/kaagu/2026-09-26/kaagu.epub")
 
     assert _default_snapshot_path(output) == Path("output/kaagu/2026-09-26/snapshot")
+
+
+@pytest.mark.parametrize(("topic", "text", "title", "expected"), [
+    ("emg", "Electromyography signals control a prosthetic hand.",
+     "Electromyography signals control a prosthetic hand", True),
+    ("emg", "Surface EMG electrodes record muscle activation.", "Surface EMG testing", True),
+    ("emg", "EMG Technologies announced quarterly revenue.", "EMG Technologies revenue", False),
+    ("biosignals", "Electroencephalography signals are recorded from participants.",
+     "Electroencephalography signals in rehabilitation", True),
+    ("biosignals", "EEG-EMG signals measure brain and muscle activity.", "EEG-EMG interface", True),
+    ("biosignals", "EEG Systems reported a new software release.", "EEG Systems release", False),
+    ("human_machine_interfaces", "An HMI interface lets a person control an assistive robot.",
+     "HMI for an assistive robot", True),
+    ("human_machine_interfaces", "A software control interface manages server deployment.",
+     "Software control interface for deployment", False),
+    ("human_machine_interfaces", "HMI revenue grew after the product announcement.",
+     "HMI company reports revenue growth", False),
+    ("actuators", "A tendon actuator changes ankle torque during walking.",
+     "Tendon actuator for ankle assistance", True),
+    ("actuators", "Actuation timing changes the robot's joint torque.",
+     "Actuation timing in a robot joint", True),
+    ("actuators", "The actuation of the emergency policy begins Monday.",
+     "Actuation of an emergency policy", False),
+    ("project_based_learning", "Project-based learning improved student problem solving.",
+     "Project-based learning in engineering", True),
+    ("hands_on_learning", "Hands‑on learning gives students physical practice.",
+     "Hands‑on learning in a lab", True),
+    ("learner_autonomy", "Self-directed learning gives students control of their study.",
+     "Self-directed learning in college", True),
+    ("tactile_computing", "Tangible computing links physical objects and digital feedback.",
+     "Tangible computing interface", True),
+    ("tactile_computing", "Tactile‑computing materials provide touch feedback.",
+     "Tactile‑computing display", True),
+    ("physical_computing", "Creative technology combines interactive electronics and sculpture.",
+     "Creative technology installation", True),
+    ("physical_computing", "Physical‑computing projects connect sensors to light.",
+     "Physical‑computing installation", True),
+    ("physical_computing", "Creative Technology Group announced quarterly revenue.",
+     "Creative Technology Group quarterly results", False),
+    ("psychology", "Robot perception and behavior planning improve navigation.",
+     "Robot behavior planning", False),
+    ("psychology", "Human perception study measures participants' attention and memory.",
+     "Human perception and attention study", True),
+])
+def test_profile_term_aliases_are_scoped_and_dash_tolerant(topic, text, title, expected):
+    assert _profile_topic_match(text, topic, title) is expected
 
 
 def _profile(target=1, maximum=2):
@@ -1975,7 +2022,7 @@ def test_direct_research_candidate_can_replace_weaker_selected_story_within_hard
     assert result.used_seconds <= result.maximum_seconds
 
 
-@pytest.mark.parametrize("provider", ["pubmed", "arxiv"])
+@pytest.mark.parametrize("provider", ["pubmed", "arxiv", "eric", "plos"])
 def test_authoritative_research_abstract_is_not_fact_deduplicated(provider):
     from ereader_digest.models import StoryProvenance
 
@@ -2001,6 +2048,29 @@ def test_authoritative_research_abstract_is_not_fact_deduplicated(provider):
     assert body.count("The controller improved gait stability in 60 trials.") == 2
     assert "Background:" in body
     assert "Results:" in body
+
+
+@pytest.mark.parametrize("provider", ["eric", "plos"])
+def test_new_research_provider_abstract_is_preserved_verbatim(provider):
+    from ereader_digest.models import StoryProvenance
+
+    abstract = (
+        "The study measured student autonomy in 60 participants. "
+        "The study measured student autonomy in 60 participants."
+    )
+    story = normalize_story(_raw_story(
+        title="A study of learner autonomy",
+        summary=abstract,
+        urls=[f"https://{provider}.example/record"],
+    ), provider, provider.upper(), CREATED)
+    story = replace(
+        story,
+        provenance=(StoryProvenance(provider, record_id="record-1", record_type="journal article"),),
+    )
+
+    body = render_story_xhtml(story)
+
+    assert body.count("The study measured student autonomy in 60 participants.") == 2
 
 
 def test_fact_novelty_matches_negation_paraphrases_and_keeps_distinct_counts():

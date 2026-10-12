@@ -125,7 +125,43 @@ _PROFILE_TOPIC_ALIASES = {
     "robotics": ("robot", "robots", "robotic"),
     "prosthetics": ("prosthesis", "prostheses"),
     "wearable_assistive_systems": ("exoskeleton", "exoskeletons"),
+    "emg": ("emg", "electromyography", "electromyographic"),
+    "biosignals": ("eeg", "electroencephalography", "electroencephalogram"),
+    "human_machine_interfaces": ("human machine interface", "human machine interfaces", "hmi"),
+    "actuators": ("actuator", "actuation"),
+    "project_based_learning": ("project based learning",),
+    "hands_on_learning": ("hands on learning",),
+    "learner_autonomy": ("self directed learning", "autonomous learning"),
+    "tactile_computing": ("tactile computing", "tangible computing"),
+    "physical_computing": ("physical computing", "creative technology"),
 }
+_PROFILE_ALIAS_CONTEXT = {
+    ("emg", "emg"): ("electromyograph", "muscle", "biosignal", "electrode", "motor unit"),
+    ("biosignals", "eeg"): (
+        "electroencephal", "brain", "biosignal", "biosignals", "signal", "signals",
+        "electrode", "neural", "emg",
+    ),
+    ("human_machine_interfaces", "hmi"): (
+        "interface", "operator", "human", "robot", "prosthetic", "wearable", "assistive",
+    ),
+    ("actuators", "actuation"): (
+        "actuator", "mechanism", "motor", "robot", "joint", "force", "valve",
+        "hydraulic", "pneumatic", "servo", "engineering",
+    ),
+    ("physical_computing", "creative technology"): (
+        "interactive", "electronics", "hardware", "installation", "physical computing",
+        "sensor", "sculpture", "prototype", "fabrication",
+    ),
+}
+_PROFILE_DASH = re.compile(r"[-‐‑‒–—−]")
+_ROBOT_PSYCHOLOGY_LURES = (
+    "robot behavior", "robot behaviour", "robot perception", "robotic behavior",
+    "robotic behaviour", "robotic perception", "behavior planning", "behaviour planning",
+)
+_HUMAN_PSYCHOLOGY_CONTEXT = (
+    "human", "people", "participants", "children", "students", "social cognition",
+    "cognitive development", "human psychology", "psychological",
+)
 _SUMMARY_WORDS = re.compile(r"\b[\w'-]+\b")
 _FIT_EVIDENCE_QUALITY = {
     "title": 0.35,
@@ -368,7 +404,8 @@ def lead_blocks(
     """Return complete, nonredundant summary sentences while retaining source links."""
     result = []
     seen: list[tuple[str, str]] = []
-    preserve_source_abstract = any(p.source_system in {"pubmed", "arxiv"} for p in story.provenance)
+    preserve_source_abstract = any(p.source_system in {"pubmed", "arxiv", "eric", "plos"}
+                                   for p in story.provenance)
     for block in story.content_blocks:
         if block.kind != "summary":
             continue
@@ -902,6 +939,39 @@ def _presentation_source_items(story: Story) -> tuple[Item, ...]:
     return tuple(item for item in items if item.key not in hidden)
 
 
+def _plos_attribution(story: Story) -> str:
+    if not story.id.startswith("kaagu:plos:"):
+        return ""
+    provenance = next((row for row in story.provenance if row.source_system == "plos"), None)
+    if provenance is None:
+        return ""
+    metadata = dict(provenance.record_metadata)
+    source = next((item for item in story.source_items if item.source_id == "plos"), None)
+    parts = []
+    if source and source.author:
+        parts.append(html.escape(source.author) + ".")
+    if metadata.get("journal"):
+        parts.append(html.escape(metadata["journal"]) + ".")
+    doi = metadata.get("doi")
+    if doi:
+        doi_url = f"https://doi.org/{html.escape(doi, quote=True)}"
+        parts.append(f'DOI: <a href="{doi_url}">{html.escape(doi)}</a>.')
+    license_identity = metadata.get("license_identity", "")
+    license_url = canonical_source_url(metadata.get("license_url"))
+    if license_url:
+        license_label = "CC BY 4.0" if "creativecommons.org/licenses/by/4.0" in license_url else (
+            license_identity or license_url
+        )
+        license_text = f'<a href="{html.escape(license_url, quote=True)}">{html.escape(license_label)}</a>'
+    else:
+        license_text = html.escape(license_identity)
+    if license_text:
+        if metadata.get("license_status") == "publisher_default_record_exception_unchecked":
+            license_text += " (publisher default; record-specific exceptions not checked)"
+        parts.append("License: " + license_text + ".")
+    return "<p class=\"attribution\"><strong>Attribution:</strong> " + " ".join(parts) + "</p>" if parts else ""
+
+
 def _primary_source_reason(story: Story, item: Item) -> str | None:
     host = _source_host(item)
     if host in _AGGREGATORS or any(host.endswith("." + value) for value in _AGGREGATORS):
@@ -1196,6 +1266,9 @@ def render_story_xhtml(story: Story) -> str:
         if heading and heading.casefold() != "correction":
             output.append(f"<h3>{html.escape(heading)}</h3>")
         output.append(f"<p>{_render_cited_text(block, sources)}</p>")
+    attribution = _plos_attribution(story)
+    if attribution:
+        output.append(attribution)
     representatives = representative_sources(story, visible_blocks)
     if representatives:
         links = [f'<a href="{html.escape(item.canonical_url or "", quote=True)}">{html.escape(_source_label(item))}</a>'
@@ -1422,12 +1495,49 @@ def _profile_match_text(value: str, topic: str) -> str:
     return text
 
 
+def _normalized_alias_text(value: str) -> str:
+    return re.sub(r"\s+", " ", _PROFILE_DASH.sub(
+        " ", unicodedata.normalize("NFKC", value).casefold()
+    )).strip()
+
+
+def _profile_alias_matches(text: str, topic: str, aliases: tuple[str, ...], title: str | None = None) -> bool:
+    normalized_text = _normalized_alias_text(text)
+    normalized_title = _normalized_alias_text(title) if title is not None else None
+    for alias in aliases:
+        normalized_alias = _normalized_alias_text(alias)
+        if not has_term(normalized_text, (normalized_alias,)):
+            continue
+        if (normalized_title is not None and not has_term(normalized_title, (normalized_alias,))
+                and topic != "robotics"):
+            continue
+        context = _PROFILE_ALIAS_CONTEXT.get((topic, alias))
+        if context and not has_term(normalized_text, context):
+            continue
+        return True
+    return False
+
+
+def _profile_term_matches(text: str, topic: str, term: str) -> bool:
+    if has_term(text, (term,)):
+        return True
+    return _profile_alias_matches(text, topic, (term,))
+
+
 def _profile_topic_match(text: str, topic: str, title: str | None = None) -> bool:
+    if (topic == "psychology" and has_term(text, _ROBOT_PSYCHOLOGY_LURES)
+            and not has_term(text, _HUMAN_PSYCHOLOGY_CONTEXT)):
+        return False
+    if topic == "emg" and has_term(text, ("emg",)) and not has_term(
+            text, _PROFILE_ALIAS_CONTEXT[("emg", "emg")]):
+        return False
+    if topic == "biosignals" and has_term(text, ("eeg",)) and not has_term(
+            text, _PROFILE_ALIAS_CONTEXT[("biosignals", "eeg")]):
+        return False
     if profile_topic_matches(text, topic, title):
         return True
     aliases = _PROFILE_TOPIC_ALIASES.get(topic, ())
-    return bool(aliases and has_term(text, aliases)
-                and (title is None or has_term(title, aliases) or topic == "robotics"))
+    return _profile_alias_matches(text, topic, aliases, title) if aliases else False
 
 
 def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[str, object]:
@@ -1441,12 +1551,12 @@ def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[
         vocabulary = tuple(part for part in topic.split("_") if part not in {"and", "of"})
     content_match = _profile_topic_match(normalized_text, topic, normalized_title)
     if not content_match and broad and vocabulary != profile_terms(topic):
-        content_match = any(has_term(normalized_text, (term,)) for term in vocabulary)
+        content_match = any(_profile_term_matches(normalized_text, topic, term) for term in vocabulary)
     source_text = _profile_match_text(source_metadata, topic)
     metadata_match = bool(source_metadata) and _profile_topic_match(source_text, topic)
     if not metadata_match and broad and vocabulary != profile_terms(topic):
-        metadata_match = any(has_term(source_text, (term,)) for term in vocabulary)
-    content_terms = [term for term in vocabulary if has_term(normalized_text, (term,))]
+        metadata_match = any(_profile_term_matches(source_text, topic, term) for term in vocabulary)
+    content_terms = [term for term in vocabulary if _profile_term_matches(normalized_text, topic, term)]
     ai_specific = topic == "artificial_intelligence" and bool(re.search(r"\bai\b", content, re.I)) and any(
         block.kind in {"technical_detail", "scientific_detail"} and _AI_MECHANISM.search(block.text)
         for block in story.content_blocks
@@ -1459,7 +1569,8 @@ def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[
 
     evidence_terms = list(content_terms)
     evidence_terms.extend(term for term in vocabulary
-                          if metadata_supported and has_term(_profile_match_text(source_metadata, topic), (term,)))
+                          if metadata_supported and _profile_term_matches(
+                              _profile_match_text(source_metadata, topic), topic, term))
     if topic == "artificial_intelligence" and re.search(r"\bai\b", content, re.I):
         evidence_terms.append("AI")
     if topic == "science":
@@ -1470,7 +1581,7 @@ def _profile_evidence(story: Story, topic: str, *, broad: bool = False) -> dict[
     evidence_blocks = []
     for kind, value in blocks:
         normalized = _profile_match_text(value, topic)
-        term_match = any(has_term(normalized, (term,)) for term in vocabulary)
+        term_match = any(_profile_term_matches(normalized, topic, term) for term in vocabulary)
         mechanism_match = (
             topic == "artificial_intelligence" and ai_specific
             and kind in {"technical_detail", "scientific_detail"}
