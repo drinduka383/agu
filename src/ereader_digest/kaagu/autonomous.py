@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import Counter
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, time
 import hashlib
 import json
@@ -45,6 +45,8 @@ class SourceCorpus:
     categories: tuple[tuple[str, str], ...]
     stories: tuple[Story, ...]
     snapshot_path: Path
+    # Private feed/API evidence is never passed to the EPUB renderer or serialized.
+    assessment_stories: tuple[Story, ...] = field(default=(), repr=False)
 
 
 def _sha256(data: bytes) -> str:
@@ -176,10 +178,27 @@ def story_from_signal(signal: Signal, captured_at: datetime) -> Story:
     )
 
 
+def _assessment_permitted(provider: str, metadata: dict[str, str]) -> bool:
+    # Only the existing public discovery interfaces, never linked article enrichment.
+    if metadata.get("assessment_permission") not in {None, "public_discovery_record"}:
+        return False
+    return provider in KNOWN_PROVIDERS
+
+
+def _assessment_provenance(story: Story, *, allowed: bool) -> Story:
+    return replace(story, provenance=tuple(replace(row, record_metadata=tuple(sorted({
+        **dict(row.record_metadata),
+        "assessment_permission": dict(row.record_metadata).get(
+            "assessment_permission", "public_discovery_record" if allowed else "not_established"),
+        "assessment_basis": "local assessment of supplied feed/API discovery metadata" if allowed else "",
+    }.items()))) for row in story.provenance))
+
+
 def _licensed_direct_story(story: Story) -> Story:
     provider = story.provenance[0].source_system if story.provenance else "unknown"
     metadata = dict(story.provenance[0].record_metadata) if story.provenance else {}
-    if source_text_is_reusable(provider, metadata):
+    if (_assessment_permitted(provider, metadata)
+            and source_text_is_reusable(provider, metadata)):
         return story
     return replace(story, content_blocks=(), image_candidates=())
 
@@ -290,18 +309,38 @@ def load_autonomous_snapshot(path: Path) -> tuple[SourceCorpus, dict[str, object
     if captured_at is None:
         raise ValueError("autonomous snapshot has no valid capture timestamp")
     end = _timestamp(manifest.get("end")) or captured_at
-    stories = [story_from_signal(signal, captured_at) for signal in signals
-               if not _timestamp(signal.published) or _timestamp(signal.published) <= end]
+    stories = []
+    assessment_stories = []
+    for signal in signals:
+        if _timestamp(signal.published) and _timestamp(signal.published) > end:
+            continue
+        story = story_from_signal(signal, captured_at)
+        provider = story.provenance[0].source_system
+        allowed = not signal.enriched and _assessment_permitted(provider, {})
+        story = _assessment_provenance(story, allowed=allowed)
+        if not allowed:
+            story = replace(story, content_blocks=(), image_candidates=())
+        stories.append(story)
+        if allowed and signal.text.strip() and not story.content_blocks:
+            assessment_stories.append(replace(story, content_blocks=(
+                StoryContentBlock("summary", signal.text.strip()),
+            )))
     supplemental: dict[str, object] = {"providers": {}, "stories": []}
     if manifest.get("supplemental_file"):
         direct_manifest = root / "supplemental" / "manifest.json"
         if _sha256(direct_manifest.read_bytes()) != manifest.get("supplemental_sha256"):
             raise ValueError("autonomous supplemental manifest checksum mismatch")
         direct = load_supplemental_snapshot(direct_manifest.parent)
-        direct_stories = [_licensed_direct_story(story) for story in direct.stories
-                          if not story.source_items[0].published_at
-                          or story.source_items[0].published_at <= end]
-        stories.extend(direct_stories)
+        for original in direct.stories:
+            if original.source_items[0].published_at and original.source_items[0].published_at > end:
+                continue
+            provider = original.provenance[0].source_system
+            allowed = _assessment_permitted(provider, dict(original.provenance[0].record_metadata))
+            original = _assessment_provenance(original, allowed=allowed)
+            visible = _licensed_direct_story(original)
+            stories.append(visible)
+            if allowed and original.content_blocks != visible.content_blocks:
+                assessment_stories.append(original)
         supplemental = direct.diagnostics
     merged = _merge_exact_publications(tuple(stories))
     categories = tuple(sorted({
@@ -310,7 +349,10 @@ def load_autonomous_snapshot(path: Path) -> tuple[SourceCorpus, dict[str, object
         for story in merged for provenance in story.provenance
     }))
     capture_id = "sha256:" + _sha256(manifest_path.read_bytes())
-    corpus = SourceCorpus(capture_id, captured_at, categories, merged, root)
+    assessment_by_id = {story.id: story for story in assessment_stories}
+    corpus = SourceCorpus(capture_id, captured_at, categories, merged, root,
+                          tuple(assessment_by_id[story.id] for story in merged
+                                if story.id in assessment_by_id and not story.content_blocks))
     request_rows = discovery.get("observations", [])
     response_counts = Counter()
     request_health = []

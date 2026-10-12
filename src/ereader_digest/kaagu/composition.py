@@ -2082,6 +2082,24 @@ def _bundle_decision(
     }
 
 
+def _assessment_diagnostics(value: object, key: str = "") -> object:
+    """Keep decisions inspectable without exporting assessment-only source wording."""
+    if isinstance(value, dict):
+        return {name: _assessment_diagnostics(item, name) for name, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_assessment_diagnostics(item, key) for item in value]
+    if isinstance(value, str) and key not in {
+        "interest", "level", "kind", "scope", "event_type", "specificity",
+        "evidence_strength", "fit_contribution_reason", "visible_content_identity",
+    }:
+        return {"sha256": hashlib.sha256(value.encode()).hexdigest(), "characters": len(value)}
+    return value
+
+
+def _soft_extension_allowed(used: int, cost: int, target: int, value: dict) -> bool:
+    return used + cost <= target or value["level"] == "substantial"
+
+
 def compose_corpus(
     corpus: StoryCorpus,
     profile: ReaderProfile,
@@ -2097,7 +2115,12 @@ def compose_corpus(
     stories = _continuity_ids(corpus.stories, history)
     target_seconds, maximum_seconds = _profile_seconds(profile)
     category_order = {category_id: i for i, (category_id, _) in enumerate(corpus.categories)}
-    assessments = {story.id: profile_relevance(story, profile) for story in stories}
+    source_evidence = {story.id: story for story in getattr(corpus, "assessment_stories", ())}
+    assessment_stories = {
+        story.id: replace(source_evidence.get(original.id, story), id=story.id)
+        for original, story in zip(corpus.stories, stories, strict=True)
+    }
+    assessments = {story.id: profile_relevance(assessment_stories[story.id], profile) for story in stories}
     indexed = list(enumerate(stories))
     indexed.sort(key=lambda pair: (
         min((category_order.get(p.group_id or "", len(category_order))
@@ -2118,7 +2141,14 @@ def compose_corpus(
         previous = prior.get(story.id)
         continuity, reason, new_claims = _continuity(story, previous)
         assessment = assessments[story.id]
-        exclusion = _excluded(story, profile, assessment["local_relevance"])
+        assessment_story = assessment_stories[story.id]
+        assessment_only = assessment_story.content_blocks != story.content_blocks
+        exclusion = _excluded(assessment_story, profile, assessment["local_relevance"])
+        source_value = editorial_information_value(assessment_story, assessment["local_relevance"])
+        renderable_value = (editorial_information_value(story, _local_relevance(story, profile))
+                            if assessment_only else source_value)
+        public_assessment = _assessment_diagnostics(assessment) if assessment_only else assessment
+        public_value = _assessment_diagnostics(source_value) if assessment_only else source_value
         cost, _ = rendered_story_cost(story)
         kagi_prior = round(1.5 / math.sqrt(rank), 3) if has_kagi else 0.0
         fit_score = assessment["profile_fit_score"]
@@ -2147,15 +2177,30 @@ def compose_corpus(
             "categories": list(dict.fromkeys(p.group_label for p in story.provenance if p.group_label)),
             "continuity": continuity, "continuity_reason": reason,
             "selected": False, "reading_seconds": cost,
-            "profile_relevance": assessment,
-            "editorial_information_value": editorial_information_value(
-                story, assessment["local_relevance"],
+            "profile_relevance": public_assessment,
+            "editorial_information_value": public_value,
+            "renderable_information_value": renderable_value,
+            "assessment_only_evidence": assessment_only,
+            "source_permissions": {
+                "assessment_only_evidence_available": assessment_only,
+                "permitted_content_block_count": len(story.content_blocks),
+                "records": [{"provider": p.source_system, **{
+                    key: value for key, value in p.record_metadata
+                    if key in {"assessment_permission", "assessment_basis", "license_identity",
+                               "license_url", "license_status", "reuse_allowed"}
+                }} for p in story.provenance],
+            },
+            "publication_eligible": renderable_value["level"] != "limited",
+            "publication_eligibility_reason": (
+                "permitted visible content passes the existing information floor"
+                if renderable_value["level"] != "limited" else
+                "permitted visible content fails the existing information floor"
             ),
             "profile_fit_score": fit_score,
             "specific_interest_score": assessment["specific_interest_score"],
             "broad_interest_score": assessment["broad_interest_score"],
             "local_fit_score": assessment["local_fit_score"],
-            "local_relevance": assessment["local_relevance"],
+            "local_relevance": public_assessment["local_relevance"],
             "topical_gate_passed": assessment["topical_passed"],
             "kagi_rank_prior": kagi_prior,
             "personalized_order_score": round(fit_score + kagi_prior, 3),
@@ -2251,6 +2296,8 @@ def compose_corpus(
                 ), None),
             }},
         )
+        bundle_decision["renderable_information_value"] = bundle_decision["editorial_information_value"]
+        bundle_decision["publication_eligible"] = bundle_decision["editorial_information_value"]["level"] != "limited"
         decisions.append(bundle_decision)
         for component, member_decision in zip(components, component_decisions, strict=True):
             bundled_ids.add(component.id)
@@ -2288,18 +2335,23 @@ def compose_corpus(
     used = 0
     for candidate in candidate_units:
         story, cost, decision = candidate.story, candidate.cost, candidate.decision
+        if (decision["editorial_information_value"]["level"] == "limited"
+                or not decision["publication_eligible"]):
+            decision.update({
+                "status": "below_information_value_floor",
+                "selection_reason": (
+                    "permitted visible content has limited retained evidence; "
+                    "assessment value does not grant publication rights; underfill is preferred to filler"
+                ),
+            })
+            continue
         if used + cost > maximum_seconds:
             decision.update({"status": "over_maximum", "selection_reason":
                              f"{used}s used + {cost}s story exceeds {maximum_seconds}s hard maximum"})
             continue
-        if decision["editorial_information_value"]["level"] == "limited":
-            decision.update({
-                "status": "below_information_value_floor",
-                "selection_reason": (
-                    "captured text has limited retained evidence after repetition filtering; "
-                    "underfill is preferred to adding filler"
-                ),
-            })
+        if not _soft_extension_allowed(used, cost, target_seconds, decision["renderable_information_value"]):
+            decision.update({"status": "after_target", "selection_reason":
+                             "crossing the soft target requires substantial permitted visible evidence"})
             continue
         if used >= target_seconds:
             decision.update({"status": "after_target", "selection_reason":
@@ -2324,25 +2376,28 @@ def compose_corpus(
         key = candidate.bundle_id or candidate.story.id
         if key in selected_ids:
             continue
-        candidate_value = candidate.decision["editorial_information_value"]
+        if not candidate.decision["publication_eligible"]:
+            continue
+        candidate_value = candidate.decision["renderable_information_value"]
         candidate_tier = _INFORMATION_LEVEL_ORDER[candidate_value["level"]]
         possible_replacements = [
             existing for existing in chosen
             if candidate_tier > _INFORMATION_LEVEL_ORDER[
-                existing.decision["editorial_information_value"]["level"]
+                existing.decision["renderable_information_value"]["level"]
             ]
-            and _substitution_evidence(candidate_value, existing.decision["editorial_information_value"])["justified"]
+            and _substitution_evidence(candidate_value, existing.decision["renderable_information_value"])["justified"]
             and used - existing.cost + candidate.cost <= maximum_seconds
+            and _soft_extension_allowed(used - existing.cost, candidate.cost, target_seconds, candidate_value)
         ]
         if not possible_replacements:
             continue
         replaced = min(possible_replacements, key=lambda existing: (
-            _INFORMATION_LEVEL_ORDER[existing.decision["editorial_information_value"]["level"]],
+            _INFORMATION_LEVEL_ORDER[existing.decision["renderable_information_value"]["level"]],
             existing.decision["personalized_order_score"],
             -existing.decision["reading_seconds"],
             existing.decision["personalized_rank"],
         ))
-        benefit = _substitution_evidence(candidate_value, replaced.decision["editorial_information_value"])
+        benefit = _substitution_evidence(candidate_value, replaced.decision["renderable_information_value"])
         candidate.decision["substitution_evidence"] = benefit
         replaced.decision["substitution_evidence"] = benefit
         replaced.decision.update({
@@ -2380,7 +2435,7 @@ def compose_corpus(
 
     if replaced_any:
         selected_tier = min(
-            _INFORMATION_LEVEL_ORDER[candidate.decision["editorial_information_value"]["level"]]
+            _INFORMATION_LEVEL_ORDER[candidate.decision["renderable_information_value"]["level"]]
             for candidate in chosen
         )
         for candidate in candidate_units:
@@ -2390,7 +2445,7 @@ def compose_corpus(
             }:
                 continue
             decision = candidate.decision
-            tier = _INFORMATION_LEVEL_ORDER[decision["editorial_information_value"]["level"]]
+            tier = _INFORMATION_LEVEL_ORDER[decision["renderable_information_value"]["level"]]
             if used + candidate.cost > maximum_seconds:
                 decision.update({
                     "status": "over_maximum",
@@ -2398,6 +2453,11 @@ def compose_corpus(
                         f"{used}s used + {candidate.cost}s story exceeds "
                         f"{maximum_seconds}s hard maximum"
                     ),
+                })
+            elif not _soft_extension_allowed(used, candidate.cost, target_seconds, decision["renderable_information_value"]):
+                decision.update({
+                    "status": "after_target",
+                    "selection_reason": "crossing the soft target requires substantial permitted visible evidence",
                 })
             elif used >= target_seconds:
                 decision.update({
@@ -2445,14 +2505,14 @@ def compose_corpus(
             "binding": False, "earlier_shared_subjects": related,
             "question_evidence": candidate.story.title,
             "shared_evidence_sentences": sorted(set(
-                sentence for examples in candidate.decision["editorial_information_value"]["evidence_examples"].values()
+                sentence for examples in candidate.decision["renderable_information_value"]["evidence_examples"].values()
                 for sentence in examples
             ) & set(
                 sentence for previous in earlier
-                for examples in previous.decision["editorial_information_value"]["evidence_examples"].values()
+                for examples in previous.decision["renderable_information_value"]["evidence_examples"].values()
                 for sentence in examples
             )),
-            "supplied_evidence": candidate.decision["editorial_information_value"]["evidence_examples"],
+            "supplied_evidence": candidate.decision["renderable_information_value"]["evidence_examples"],
             "interpretation": "Shared interests are an audit prompt, not proof of repeated mechanisms or findings.",
         }
         earlier.append(candidate)

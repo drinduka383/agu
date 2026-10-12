@@ -42,3 +42,22 @@ The editor can reject metadata-only items when a headline/link does not provide 
 ## Limits of this milestone
 
 This is an automatic, inspectable rules-based editor, not proof of human-quality editorial judgment. Relevance depends on explicit aliases and source-query coverage; whole-edition overlap checks are conservative; RSS metadata can be thin; public-source reuse rights remain record- and jurisdiction-dependent. The reading-time cost uses rendered article text and the actual representative source label, but excludes the shared title page and table of contents as the existing Ka’agu composer does. No topic/provider quotas or learned diversity mechanism are used.
+
+## Editorial correctness boundaries
+
+The autonomous corpus keeps assessment-only feed/API evidence separately from its renderable `Story` objects. The existing public discovery adapters supply metadata for local assessment; linked-page enrichment and unknown providers do not qualify. Adapter metadata can deny assessment (`assessment_permission = "denied"`) or leave it unestablished. This is a discovery-interface permission boundary, not a copyright license or a claim that every future feed permits analysis. Do not add an interface whose terms prohibit acquisition or analysis. RSS availability alone is not a republication permission.
+
+Relevance and the existing information-value assessor can inspect this private evidence. Rendering, visible costs, continuity fingerprints, and publication history use only the permitted story content. Assessment-only prose stays out of EPUBs and exported reports: its diagnostic strings are replaced by hashes and lengths, while evidence dimensions and numerical scores remain inspectable. Raw captures stay local and must never be committed or included in public diagnostic bundles.
+
+Diagnostics report source information value and `renderable_information_value` separately, along with `publication_eligible`. A strong private abstract does not create a publishable reading: when the permitted content fails the existing information floor, the item remains excluded. No metadata pointer competition, generated summaries, or excerpt publication has been introduced.
+
+The compositor checks this eligibility before the hard budget. A candidate with inadequate permitted reading content is reported as below the information floor even if no time remains. A qualified reading that cannot fit still receives `over_maximum`.
+
+A whole story can cross the profile's soft target only with **substantial permitted visible evidence** under the existing assessor. This applies to initial selection, substitution, and refill. Crossing does not guarantee selection; the hard maximum, continuity, and other eligibility rules still apply. Profile durations are unchanged and underfill remains valid.
+
+### Outstanding issues
+
+- The existing 70-word profile-detail threshold and shallow numerical/method cues can reward padding. These three correctness repairs do not recalibrate or fix that weakness.
+- The native renderer truncates article identifiers to 16 characters. Multiple `agu:openalex:` stories can collide. This independent navigation defect needs a narrow unique-anchor fix before publishing such a lineup; it is not repaired here.
+- Separating assessment evidence from reader text does not solve publication permissions or source breadth. Valuable source records can remain unsuitable for a standalone EPUB reading.
+- Review replay is not publication and never registers its stories in canonical history.

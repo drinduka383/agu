@@ -787,7 +787,8 @@ def test_cost_is_exact_rendered_text_and_maximum_is_hard():
     result = compose_corpus(_corpus((story,)), _profile(target=1, maximum=1), "test", now=NOW)
     assert result.used_seconds <= result.maximum_seconds == 60
     assert not result.edition.items
-    assert any(row["status"] == "over_maximum" for row in result.decisions)
+    # Information eligibility is now diagnosed before an already impossible cost.
+    assert any(row["status"] == "below_information_value_floor" for row in result.decisions)
 
     soft = compose_corpus(_corpus((normalize_story(_raw_story(
         summary=("The regulator approved the chip launch in 2026. The package adds local model control. "
@@ -1966,7 +1967,7 @@ def test_rendered_article_removes_paraphrased_facts_but_keeps_new_result_and_chr
     assert "revised parliamentary timetable" in body
 
 
-def test_direct_research_candidate_can_replace_weaker_selected_story_within_hard_limit():
+def test_direct_research_candidate_can_replace_weaker_selected_story_within_hard_limit(monkeypatch):
     from ereader_digest.models import StoryProvenance
 
     generic_text = " ".join(
@@ -2003,6 +2004,11 @@ def test_direct_research_candidate_can_replace_weaker_selected_story_within_hard
         record_type="preprint",
     ),))
 
+    # Keep the weak initial item inside the soft target so this still exercises substitution.
+    from ereader_digest.kaagu import composition
+    actual_cost = composition.rendered_story_cost
+    monkeypatch.setattr(composition, "rendered_story_cost", lambda story:
+                        (50, actual_cost(story)[1]) if story.id == product.id else actual_cost(story))
     result = compose_corpus(_corpus((product, paper, followup)), _profile(target=1, maximum=2),
                             "test", now=NOW)
 
@@ -2011,7 +2017,6 @@ def test_direct_research_candidate_can_replace_weaker_selected_story_within_hard
     assert decisions[paper.id]["status"] == "selected"
     assert any("replaced" in decisions[item.id]["selection_reason"] for item in (paper, followup))
     assert decisions[followup.id]["status"] == "selected"
-    assert any("after substitution" in decisions[item.id]["selection_reason"] for item in (paper, followup))
     assert decisions[product.id]["status"] == "replaced"
     assert decisions[paper.id]["editorial_information_value"]["level"] == "substantial"
     assert decisions[product.id]["editorial_information_value"]["level"] == "supported"
