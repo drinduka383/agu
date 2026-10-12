@@ -75,6 +75,7 @@ class Signal:
     enriched: bool = False
     publisher_name: str | None = None
     publisher_url: str | None = None
+    author: str | None = None
 
 
 # Topic vocabulary is explicit and inspectable, not inferred demographic data.
@@ -108,6 +109,7 @@ TERMS = {
 }
 
 GENERIC_TOPICS = frozenset({"science", "technology"})
+SUPPORTED_PROVIDERS = frozenset({"openalex", "arxiv", "github", "rss", "pubmed", "eric", "mit_news", "plos"})
 BRANDED_TOPICS = frozenset({"nvidia", "arm", "intel", "apple_silicon"})
 BRAND_CONTEXT = {
     "nvidia": ("nvlink", "cuda", "xpu", "gpu accelerator", "tensor", "hbm", "rack-scale", "data center", "inference"),
@@ -141,7 +143,7 @@ HARDWARE_DESIGN_CONTEXT = (
     "tsmc", "wafer", "mask set", "lithography", "high-na euv", "euv",
     "photomask", "process node", "packaging", "microarchitecture",
 )
-EDUCATION_CONTEXT = ("engineering education", "science education", "technology education", "computer science education", "robotics education", "medical education", "biomedical education", "design education", "stem education", "engineering student", "science student", "technical curriculum", "student agency", "academic model", "academic models", "academic opportunity", "academic opportunities", "curriculum design", "pedagogy", "teaching method", "learning system", "instructional design", "course design", "classroom teaching", "student learning", "educational program", "degree program", "coursework")
+EDUCATION_CONTEXT = ("engineering education", "science education", "technology education", "computer science education", "robotics education", "medical education", "biomedical education", "design education", "stem education", "engineering student", "science student", "technical curriculum", "student agency", "learner autonomy", "self-directed learning", "project-based learning", "hands-on learning", "curiosity-driven learning", "intrinsic motivation", "academic model", "academic models", "academic opportunity", "academic opportunities", "curriculum design", "pedagogy", "teaching method", "learning system", "instructional design", "course design", "classroom teaching", "student learning", "educational program", "degree program", "coursework")
 MINDFULNESS_CONTEXT = ("mindfulness practice", "mindfulness intervention", "mindfulness training", "meditation practice", "meditation intervention", "meditation training", "present-moment awareness", "contemplative practice")
 MINDFULNESS_LURES = ("mediating role", "mediator", "work engagement", "job crafting", "employee engagement")
 PHILOSOPHY_HOUSEKEEPING = ("placement & aos", "mini-heap", "weekly update", "open thread", "job market", "appointments", "site update", "resources update")
@@ -422,12 +424,15 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
     academic_topics = [topic for topic in focused_topics if topic in ACADEMIC]
     academic_topics.sort(key=lambda topic: (topic == "psychology", specific_order[topic]))
     for topic in academic_topics:
+        query_terms = tuple(dict.fromkeys((*terms(topic)[:4], *profile.contextual_interests.get(topic, ()))))
         requests.append(Request("openalex", "OpenAlex", "https://api.openalex.org/works?" + urlencode({
-            "search": " OR ".join(terms(topic)[:4]),
+            "search": " OR ".join(query_terms),
             "filter": f"from_publication_date:{start:%Y-%m-%d},to_publication_date:{end:%Y-%m-%d}",
             "per-page": budgets.per_query, "sort": "publication_date:desc"}), topic, "research result"))
     for topic in academic_topics[:3]:
-        query = f"({ACADEMIC[topic]}) AND submittedDate:[{start:%Y%m%d%H%M} TO {end:%Y%m%d%H%M}]"
+        context = profile.contextual_interests.get(topic, ())
+        context_query = (" AND (" + " OR ".join(f'all:"{term}"' for term in context) + ")") if context else ""
+        query = f"({ACADEMIC[topic]}){context_query} AND submittedDate:[{start:%Y%m%d%H%M} TO {end:%Y%m%d%H%M}]"
         requests.append(Request("arxiv", "arXiv", "https://export.arxiv.org/api/query?" + urlencode({
             "search_query": query, "start": 0, "max_results": budgets.per_query,
             "sortBy": "submittedDate", "sortOrder": "descending"}), topic, "research preprint"))
@@ -523,6 +528,11 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
                 Request("rss", "Kosovo government", "https://kryeministri.rks-gov.net/en/feed/", "local", "official statement", True),
             ))
 
+    enabled = set(profile.enabled_providers) or SUPPORTED_PROVIDERS
+    unknown = enabled - SUPPORTED_PROVIDERS
+    if unknown:
+        raise ValueError("unknown enabled provider(s): " + ", ".join(sorted(unknown)))
+    requests = [request for request in requests if request.backend in enabled]
     return DiscoveryPlan(7, end.isoformat(), start.isoformat(), asdict(profile), budgets,
                           round_robin_requests(requests, budgets.queries))
 
@@ -555,13 +565,18 @@ class FeedBackend:
             source = entry.get("source") or {}
             publisher_name = source.get("title") or None
             publisher_url = _http_url(source.get("href")) if source.get("href") else None
+            author = "; ".join(
+                plain(value.get("name", "")) for value in entry.get("authors", [])
+                if isinstance(value, dict) and value.get("name")
+            ) or plain(entry.get("author", "")) or None
             identity = url.split("?")[0].rstrip("/")
             if request.backend == "arxiv":
                 identity = re.sub(r"v\d+$", "", identity.replace("http:", "https:"))
             result.append(Signal(identity, title, url, request.source, published, clean_content,
                                   request.kind, request.topic, entry.get("language") or request.language,
                                   request.local, image, event_date=event_date,
-                                  publisher_name=publisher_name, publisher_url=publisher_url))
+                                  publisher_name=publisher_name, publisher_url=publisher_url,
+                                  author=author))
         return result
 
 
@@ -574,6 +589,18 @@ class GitHubBackend:
                        row["html_url"], request.source, row.get("published_at"),
                        plain(row.get("body") or ""), request.kind, request.topic, "en")
                 for row in releases[:limit] if not row.get("draft") and not row.get("prerelease")]
+
+
+def _date_precision(value: object) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    if re.fullmatch(r"\d{4}", value):
+        return "year"
+    if re.fullmatch(r"\d{4}-\d{2}", value):
+        return "month"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return "day"
+    return "second" if re.fullmatch(r"\d{4}-\d{2}-\d{2}T.*", value) else "unknown"
 
 
 class OpenAlexBackend:
@@ -591,12 +618,27 @@ class OpenAlexBackend:
             if not title or urlsplit(landing).scheme not in ("http", "https"):
                 continue
             inverted = row.get("abstract_inverted_index") or {}
-            words = [word for word, positions in inverted.items() for _ in positions]
-            abstract = " ".join(words)
+            abstract = " ".join(
+                word for _, word in sorted(
+                    (position, word)
+                    for word, positions in inverted.items()
+                    for position in positions
+                )
+            )
             identity = row.get("doi") or row.get("id") or landing
+            authors = "; ".join(
+                plain(author.get("author", {}).get("display_name", ""))
+                for author in row.get("authorships", [])
+                if isinstance(author, dict) and isinstance(author.get("author"), dict)
+                and author["author"].get("display_name")
+            ) or None
+            source = location.get("source") or row.get("host_venue") or {}
+            publisher_name = source.get("display_name") if isinstance(source, dict) else None
             result.append(Signal(str(identity), title, landing, "OpenAlex",
                                  row.get("publication_date"), plain(abstract), request.kind,
-                                 request.topic, request.language))
+                                 request.topic, request.language,
+                                 date_precision=_date_precision(row.get("publication_date")),
+                                 publisher_name=publisher_name, author=authors))
         return result
 
 
@@ -1365,8 +1407,8 @@ def _enrichment_error(error: Exception) -> tuple[str, int | None]:
     return "extraction_error", None
 
 
-async def capture(plan: DiscoveryPlan, path: Path) -> dict:
-    """Capture feeds, then enrich a globally bounded pre-enrichment priority roster."""
+async def capture(plan: DiscoveryPlan, path: Path, *, enrich_pages: bool = True) -> dict:
+    """Capture the bounded plan; optionally fetch linked pages for legacy use."""
     budget = plan.budgets
     semaphore = asyncio.Semaphore(budget.concurrency)
     started = time.monotonic()
@@ -1400,7 +1442,7 @@ async def capture(plan: DiscoveryPlan, path: Path) -> dict:
         fetched = [task.result() if task in done else ({"request": asdict(request), "error": "total deadline"}, [])
                    for task, request in zip(tasks, plan.requests)]
         all_signals = [signal for _, rows in fetched for signal in rows]
-        selected = _enrichment_roster(plan, fetched, all_signals)
+        selected = _enrichment_roster(plan, fetched, all_signals) if enrich_pages else []
         selected_event_groups = _event_group_keys([signal for _, signal in selected])
         for index, signal in selected:
             observation = fetched[index][0]
@@ -1486,6 +1528,7 @@ async def capture(plan: DiscoveryPlan, path: Path) -> dict:
             observation["enrichment_count"] = len(observation["enrichments"])
     snapshot = {"schema": 1, "plan": asdict(plan), "captured_at": datetime.now(UTC).isoformat(),
                 "elapsed_seconds": round(time.monotonic() - started, 3),
+                "enrichment_enabled": enrich_pages,
                 "enrichment_budget": ENRICHMENT_ATTEMPT_BUDGET,
                 "enrichment_roster": [signal.identity for _, signal in selected],
                 "enrichment_event_roster": [selected_event_groups[signal.identity] for _, signal in selected],

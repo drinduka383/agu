@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import hashlib
 from datetime import date, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +126,18 @@ class ReaderProfile:
     exclusions: tuple[str, ...] = ()
     world_news_appetite: int = 0
     local_information: LocalInformationPreferences = LocalInformationPreferences()
+    contextual_interests: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    enabled_providers: tuple[str, ...] = ()
+
+
+class StoryCorpus(Protocol):
+    """Provider-neutral normalized records accepted by the editorial engine."""
+
+    batch_id: str
+    created_at: datetime
+    categories: tuple[tuple[str, str], ...]
+    stories: tuple[Story, ...]
+    snapshot_path: Path
 
 
 @dataclass(frozen=True, slots=True)

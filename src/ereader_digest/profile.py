@@ -22,6 +22,8 @@ def compile_reader_profile(
     preferred_sources: tuple[str, ...] = (),
     nearby_regions: tuple[str, ...] = (),
     tools: tuple[str, ...] = (),
+    contextual_interests: Mapping[str, tuple[str, ...]] | None = None,
+    enabled_providers: tuple[str, ...] = (),
 ) -> ReaderProfile:
     """Normalize explicit agu-owned profile data without applying discovery policy."""
     clean_city = _optional_text(city, "city")
@@ -31,6 +33,11 @@ def compile_reader_profile(
     clean_sources = _labels(preferred_sources, "preferred_sources")
     clean_regions = _labels(nearby_regions, "nearby_regions")
     clean_tools = _labels(tools, "tools")
+    clean_providers = _labels(enabled_providers, "enabled_providers")
+    contextual = {
+        _text(topic, "contextual interest topic").casefold(): _labels(values, "contextual interest terms", required=True)
+        for topic, values in (contextual_interests or {}).items()
+    }
 
     for label, value in (
         ("minimum_reading_minutes", minimum_reading_minutes),
@@ -72,6 +79,8 @@ def compile_reader_profile(
         exclusions=clean_exclusions,
         world_news_appetite=world,
         local_information=local,
+        contextual_interests=contextual,
+        enabled_providers=clean_providers,
     )
     from .editorial import validate_profile
     validate_profile(profile)

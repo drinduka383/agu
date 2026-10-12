@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 import hashlib
 import html
 import json
@@ -19,13 +19,14 @@ from ..continuity import (
     update_fingerprint,
 )
 from ..discovery import has_term, profile_topic_matches, terms as profile_terms
-from .adapter import KagiCorpus, canonical_source_url
+from .adapter import canonical_source_url
 from ..models import (
     Edition,
     EditionItem,
     Item,
     ReaderProfile,
     Story,
+    StoryCorpus,
     StoryContentBlock,
     StoryCitation,
 )
@@ -940,16 +941,19 @@ def _presentation_source_items(story: Story) -> tuple[Item, ...]:
 
 
 def _plos_attribution(story: Story) -> str:
-    if not story.id.startswith("kaagu:plos:"):
+    provider = next((row.source_system for row in story.provenance), "")
+    if provider not in {"plos", "arxiv", "openalex"}:
         return ""
-    provenance = next((row for row in story.provenance if row.source_system == "plos"), None)
+    provenance = next((row for row in story.provenance if row.source_system == provider), None)
     if provenance is None:
         return ""
     metadata = dict(provenance.record_metadata)
-    source = next((item for item in story.source_items if item.source_id == "plos"), None)
+    source = next((item for item in story.source_items if item.source_id == provider), None)
     parts = []
     if source and source.author:
         parts.append(html.escape(source.author) + ".")
+    if provider != "plos" and source:
+        parts.append(html.escape(source.source_name) + ".")
     if metadata.get("journal"):
         parts.append(html.escape(metadata["journal"]) + ".")
     doi = metadata.get("doi")
@@ -968,7 +972,7 @@ def _plos_attribution(story: Story) -> str:
     if license_text:
         if metadata.get("license_status") == "publisher_default_record_exception_unchecked":
             license_text += " (publisher default; record-specific exceptions not checked)"
-        parts.append("License: " + license_text + ".")
+        parts.append("Source text license: " + license_text + ".")
     return "<p class=\"attribution\"><strong>Attribution:</strong> " + " ".join(parts) + "</p>" if parts else ""
 
 
@@ -1284,10 +1288,13 @@ def render_story_xhtml(story: Story) -> str:
 def rendered_story_cost(story: Story) -> tuple[int, str]:
     body = render_story_xhtml(story)
     display_date = _story_publication_date_label(story)
+    representatives = representative_sources(story)
+    source = representatives[0][0] if representatives else (story.source_items[0] if story.source_items else None)
+    source_name = source.source_name if source else ""
     image = next((value for value in story.image_candidates if value.data), None)
     image_credit = f"Credit {image.credit}" if image and image.credit else ""
     rendered_text = " ".join(
-        f"{story.title} Kagi News {display_date} ~1 min {_text_content(body)} "
+        f"{story.title} {source_name} {display_date} ~1 min {_text_content(body)} "
         f"{image.caption if image else ''} {image_credit} Read original".split()
     )
     word_count = len(re.findall(r"\b[\w'-]+\b", rendered_text))
@@ -1297,10 +1304,13 @@ def rendered_story_cost(story: Story) -> tuple[int, str]:
 def rendered_story_word_count(story: Story) -> int:
     body = render_story_xhtml(story)
     display_date = _story_publication_date_label(story)
+    representatives = representative_sources(story)
+    source = representatives[0][0] if representatives else (story.source_items[0] if story.source_items else None)
+    source_name = source.source_name if source else ""
     image = next((value for value in story.image_candidates if value.data), None)
     credit = f"Credit {image.credit}" if image and image.credit else ""
     text = " ".join(
-        f"{story.title} Kagi News {display_date} ~1 min {_text_content(body)} "
+        f"{story.title} {source_name} {display_date} ~1 min {_text_content(body)} "
         f"{image.caption if image else ''} {credit} Read original".split()
     )
     return len(re.findall(r"\b[\w'-]+\b", text))
@@ -1312,6 +1322,8 @@ def _story_publication_date_label(story: Story) -> str:
         if label:
             return label
     published = story.published_at
+    if published is None:
+        return ""
     months = ("January", "February", "March", "April", "May", "June", "July", "August",
               "September", "October", "November", "December")
     return f"{published.day} {months[published.month - 1]} {published.year}"
@@ -1795,6 +1807,10 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
     matches = []
     for topic, weight, level in configured:
         evidence = _profile_evidence(story, topic, broad=level == "broad")
+        context = profile.contextual_interests.get(topic, ())
+        context_text = " ".join((story.title, *(block.text for block in story.content_blocks)))
+        if context and not any(has_term(context_text, (term,)) for term in context):
+            evidence = {}
         if evidence:
             matches.append({**evidence, "weight": weight, "level": level})
 
@@ -2067,12 +2083,13 @@ def _bundle_decision(
 
 
 def compose_corpus(
-    corpus: KagiCorpus,
+    corpus: StoryCorpus,
     profile: ReaderProfile,
     profile_name: str,
     history: dict | None = None,
     *,
     now: datetime | None = None,
+    publication_date: date | None = None,
 ) -> CompositionResult:
     """Compose normalized stories directly; no native discovery snapshot is used."""
     history = history or {"schema": 1, "stories": {}}
@@ -2488,7 +2505,7 @@ def compose_corpus(
         json.dumps(identity_data, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
     edition = Edition(
-        edition_id, profile_name, generated_at, generated_at.date(),
+        edition_id, profile_name, generated_at, publication_date or generated_at.date(),
         profile.target_reading_minutes, tuple(items), reading_time_seconds=used,
     )
     return CompositionResult(

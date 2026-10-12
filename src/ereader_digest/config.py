@@ -24,6 +24,7 @@ def load_reader_profile(path: str | Path) -> ReaderProfile:
     modern_fields = {
         "city", "country_region", "languages", "reading_time", "broad_interests",
         "specific_interests", "exclusions", "world_news_appetite", "local_information",
+        "contextual_interests", "enabled_providers",
     }
     if set(data) & modern_fields:
         allowed = modern_fields | {"preferred_sources", "nearby_regions", "tools"}
@@ -55,6 +56,8 @@ def load_reader_profile(path: str | Path) -> ReaderProfile:
             preferred_sources=tuple(_text_list(data, "preferred_sources")),
             nearby_regions=tuple(_text_list(data, "nearby_regions")),
             tools=tuple(_text_list(data, "tools")),
+            contextual_interests=_contextual_table(data),
+            enabled_providers=tuple(_text_list(data, "enabled_providers")),
         )
 
     allowed = {"target_reading_minutes", "location", "interests", "preferred_sources", "nearby_regions", "tools"}
@@ -219,3 +222,14 @@ def _text_list(values: dict, key: str, *, required: bool = False) -> list[str]:
     if required and not result:
         raise ValueError(f"{key} must not be empty")
     return [value.strip() for value in result]
+
+
+def _contextual_table(data: dict) -> dict[str, tuple[str, ...]]:
+    value = data.get("contextual_interests", {})
+    if not isinstance(value, dict) or any(
+        not isinstance(topic, str) or not isinstance(terms, list)
+        or not terms or any(not isinstance(term, str) or not term.strip() for term in terms)
+        for topic, terms in value.items()
+    ):
+        raise ValueError("contextual_interests must map topics to non-empty lists of terms")
+    return {topic: tuple(term.strip() for term in terms) for topic, terms in value.items()}

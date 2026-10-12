@@ -97,6 +97,8 @@ ebook-viewer output/agu-morning-edition-YYYY-MM-DD.epub
 
 See [the workspace guide](docs/WORKSPACE.md) for the native agu and Ka’agu worktree layout, shared code, captured snapshots, offline replay, and generated-output policy.
 
+The experimental provider-neutral, no-Kagi/no-LLM workflow is documented in [Autonomous curiosity edition](docs/AUTONOMOUS_CURIOSITY.md) and is available as `agu morning --profile <reader.toml>`.
+
 ## Architecture
 
 The distribution and primary command are named `agu`. The Python package remains

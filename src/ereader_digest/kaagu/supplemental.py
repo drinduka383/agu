@@ -144,6 +144,9 @@ def normalize_arxiv_records(raw: bytes, query_id: str, captured_at: datetime) ->
             metadata=tuple((key, value) for key, value in (
                 ("categories", ", ".join(categories)),
                 ("updated_at", updated.isoformat() if updated else ""),
+                ("license_identity", "CC0 1.0"),
+                ("license_url", "https://creativecommons.org/publicdomain/zero/1.0/"),
+                ("license_status", "arXiv descriptive metadata; abstract included"),
             ) if value), topics=categories,
         )
         if story:
@@ -566,7 +569,10 @@ async def _fetch(
         return None
 
 
-async def _capture(destination: Path, config: dict, captured_at: datetime, request_delay: float) -> None:
+async def _capture(
+    destination: Path, config: dict, captured_at: datetime, request_delay: float,
+    providers: tuple[str, ...] = PROVIDERS,
+) -> None:
     staging = destination.with_name(destination.name + ".tmp")
     staging.mkdir(parents=True)
     (staging / "raw").mkdir()
@@ -579,7 +585,7 @@ async def _capture(destination: Path, config: dict, captured_at: datetime, reque
                                  headers={"User-Agent": "kaagu/0.1 (personal research digest)"}) as client:
         sem = asyncio.Semaphore(1)
         arxiv = config["arxiv"]
-        for index, query in enumerate(arxiv["queries"]):
+        for index, query in enumerate(arxiv["queries"] if "arxiv" in providers else ()):
             if index and request_delay:
                 await asyncio.sleep(request_delay)
             search = f"({query['search']}) AND submittedDate:[{start_day}0000 TO {end_day}2359]"
@@ -592,14 +598,16 @@ async def _capture(destination: Path, config: dict, captured_at: datetime, reque
                          }, limit)
 
         pubmed = config["pubmed"]
-        search_raw = await _fetch(client, sem, staging, responses, "pubmed", "research", "esearch",
-                                  pubmed["endpoint"] + "/esearch.fcgi", {
-                                      "db": "pubmed", "term": pubmed["search"], "retmode": "json",
-                                      "retmax": int(pubmed["max_results"]), "datetype": "pdat",
-                                      "mindate": start_day[:4] + "/" + start_day[4:6] + "/" + start_day[6:],
-                                      "maxdate": end_day[:4] + "/" + end_day[4:6] + "/" + end_day[6:],
-                                      "tool": "kaagu",
-                                  }, limit)
+        search_raw = None
+        if "pubmed" in providers:
+            search_raw = await _fetch(client, sem, staging, responses, "pubmed", "research", "esearch",
+                                      pubmed["endpoint"] + "/esearch.fcgi", {
+                                          "db": "pubmed", "term": pubmed["search"], "retmode": "json",
+                                          "retmax": int(pubmed["max_results"]), "datetype": "pdat",
+                                          "mindate": start_day[:4] + "/" + start_day[4:6] + "/" + start_day[6:],
+                                          "maxdate": end_day[:4] + "/" + end_day[4:6] + "/" + end_day[6:],
+                                          "tool": "kaagu",
+                                      }, limit)
         if search_raw:
             try:
                 identifiers = json.loads(search_raw).get("esearchresult", {}).get("idlist", [])
@@ -613,7 +621,7 @@ async def _capture(destination: Path, config: dict, captured_at: datetime, reque
                              }, limit)
 
         eric = config["eric"]
-        for query in eric["queries"]:
+        for query in (eric["queries"] if "eric" in providers else ()):
             first_year = captured_at.year - int(eric["publication_years"]) + 1
             search = f'({query["search"]}) AND publicationdateyear:[{first_year} TO {captured_at.year}]'
             await _fetch(client, sem, staging, responses, "eric", query["id"], "query",
@@ -622,10 +630,11 @@ async def _capture(destination: Path, config: dict, captured_at: datetime, reque
                              "start": 0,
                          }, limit)
 
-        await _fetch(client, sem, staging, responses, "mit_news", "robotics", "feed",
-                     config["mit_news"]["feed_url"], {}, limit)
+        if "mit_news" in providers:
+            await _fetch(client, sem, staging, responses, "mit_news", "robotics", "feed",
+                         config["mit_news"]["feed_url"], {}, limit)
         plos = config["plos"]
-        for index, source in enumerate(plos["sources"]):
+        for index, source in enumerate(plos["sources"] if "plos" in providers else ()):
             if index and request_delay:
                 await asyncio.sleep(request_delay)
             await _fetch(client, sem, staging, responses, "plos", source["id"], "feed",
@@ -672,13 +681,14 @@ async def _capture(destination: Path, config: dict, captured_at: datetime, reque
             "request_errors": [row["error"] for row in responses
                                if row["provider"] == provider and row.get("error")],
         }
-        for provider in PROVIDERS
+        for provider in providers
     }
     manifest = {
         "schema": SNAPSHOT_SCHEMA, "kind": "kaagu-supplemental-sources",
         "captured_at": captured_at.isoformat(), "date_window_days": int(config["date_window_days"]),
         "config_sha256": _sha256(_json_bytes(config)), "responses": responses,
         "providers": provider_stats,
+        "configured_providers": list(providers),
     }
     (staging / "manifest.json").write_bytes(_json_bytes(manifest))
     staging.rename(destination)
@@ -719,6 +729,30 @@ def capture_supplemental_snapshot(
     manifest_tmp.write_bytes(_json_bytes(combined))
     manifest_tmp.replace(combined_manifest)
     return root
+
+
+def capture_standalone_supplemental_snapshot(
+    destination: Path, *, config_path: Path = DEFAULT_CONFIG,
+    captured_at: datetime | None = None, request_delay: float = 3.0,
+    providers: tuple[str, ...] = PROVIDERS,
+) -> Path:
+    """Capture direct providers without requiring a Kagi snapshot."""
+    if not providers or len(set(providers)) != len(providers) or set(providers) - set(PROVIDERS):
+        raise ValueError("standalone capture needs unique supported providers")
+    if destination.exists():
+        raise FileExistsError(f"snapshot destination already exists: {destination}")
+    captured = captured_at or datetime.now(UTC)
+    if captured.tzinfo is None:
+        captured = captured.replace(tzinfo=UTC)
+    config = _load_config(Path(config_path))
+    try:
+        asyncio.run(_capture(destination, config, captured.astimezone(UTC), request_delay, providers))
+    except BaseException:
+        staging = destination.with_name(destination.name + ".tmp")
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return destination
 
 
 def _deduplicate_provider_records(stories: tuple[Story, ...]) -> tuple[Story, ...]:
