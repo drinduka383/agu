@@ -10,6 +10,63 @@ The library has a small `.agu-reader.json` ownership marker. Setup refuses an un
 
 Profile paths are resolved at setup time. Editing the same profile in place remains supported through the existing profile loader. Moving/renaming that file requires a deliberate new delivery setup/library, not a silent ownership reassignment. No user profiles are created or overwritten by these commands.
 
+## Delivery preferences: three distinct modes
+
+The intended settings UI has a **Manual / Automatic** control. Manual means
+**Receive by Sync** using Kobo's ordinary stock Sync button. Choosing Automatic
+reveals a dropdown with **On wake** and **Before morning**. Before morning also
+reveals a **Ready by** time and timezone. Keep normal device sleep enabled; none
+of these choices should require an always-awake reader. Ordinary Sync remains
+the recovery route for either automatic mode after its separate setup is verified.
+
+The backend stores one `receive_mode` value (`sync`, `on-wake`, or
+`before-morning`), avoiding contradictory toggle/dropdown values. The existing
+ReaderProfile is unchanged. Settings without this field load as `sync`. New
+setup also defaults to `sync` until an automatic receiver is installed and proven.
+
+**Implemented now:** validated preference storage through the existing CLI.
+**Not implemented:** the settings screen, wake-triggered receiver, scheduled wake,
+or activation of either automatic mode. Saving a preference does not install,
+enable or verify a device integration. The CLI says so explicitly; these options
+must not be presented as working automation in an installer yet. The actual
+device's ability to wake, connect and import while retaining normal battery life
+requires a physical acceptance test.
+
+Change a preference without regenerating an edition or contacting the device:
+
+```bash
+agu-delivery set-mode --config /private/agu/drin/delivery.toml --receive-mode sync
+agu-delivery set-mode --config /private/agu/drin/delivery.toml --receive-mode on-wake
+agu-delivery set-mode --config /private/agu/drin/delivery.toml \
+  --receive-mode before-morning --ready-by 07:00 --timezone Europe/Brussels
+```
+
+The same three options are accepted by `setup`. Times use 24-hour `HH:MM`; the
+timezone must be recognized by the host's IANA timezone database. A missing
+timezone database causes validation to fail rather than silently using host time.
+Time and timezone apply only to `before-morning`; switching modes removes those
+fields. Updates replace the configuration atomically with POSIX mode 600 and
+retain its reader/library binding and credential-file reference. They do not
+alter the credential, library, edition, publication history or device settings.
+
+The automatic modes describe the user's requested trigger, not a claim of
+hardware support. On-wake delivery must enable/connect Wi-Fi without user taps,
+retry after an offline wake, and import without disrupting the open book. The
+scheduled mode additionally needs a tested wake trigger, a delivery window before
+the ready-by time, timezone/DST handling, bounded retries and a return to sleep.
+A missed overnight attempt should recover on the next wake. Never report receipt
+solely because a transfer finished: verify the file checksum and confirm the
+specific edition appears and opens in stock My Books. Neither changing delivery
+mode nor pressing Sync is an editorial publication.
+
+Preference validation: the full suite passed with 456 tests, 3 skips and the two
+existing feedparser deprecation warnings. A separate real CLI run from outside
+the checkout created an on-wake setup, imported the preserved Oct 12 EPUB using
+Calibre, selected before-morning, rejected an invalid schedule without changing
+the saved file, and returned to sync. Reimport retained one EPUB with matching
+SHA-256 and ZIP integrity. All 324 preserved artifact hashes still matched.
+This verifies configuration and idempotent local import, not automatic reception.
+
 ## One-time setup order
 
 Run inside the installed project's Python environment; after installation `agu-delivery` is the equivalent entry point. Python dependencies currently come from the existing agu package. Calibre's CLI and Calibre-Web are optional dependencies for this particular destination. No Calibre desktop window or browser needs to remain open.

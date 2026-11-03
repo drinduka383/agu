@@ -7,9 +7,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 import urllib.request
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .calibre_delivery import import_edition
 from .config import load_reader_profile
@@ -17,6 +19,27 @@ from .delivery import SLUG
 
 FIELDS = {'schema', 'reader_id', 'reader_profile', 'library', 'calibredb',
           'kobo_url_file', 'allow_lan_http'}
+RECEIVE_FIELDS = {'receive_mode', 'ready_by', 'timezone'}
+RECEIVE_MODES = ('sync', 'on-wake', 'before-morning')
+
+
+def _receive_preferences(receive_mode='sync', ready_by=None, timezone=None):
+    if not isinstance(receive_mode, str) or receive_mode not in RECEIVE_MODES:
+        raise ValueError('choose sync, on-wake or before-morning')
+    preferences = {'receive_mode': receive_mode}
+    if receive_mode == 'before-morning':
+        if not isinstance(ready_by, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', ready_by):
+            raise ValueError('before-morning requires a ready-by time in HH:MM format')
+        if not isinstance(timezone, str) or not timezone:
+            raise ValueError('before-morning requires an IANA timezone')
+        try:
+            ZoneInfo(timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError('timezone is unknown or timezone data is not installed') from None
+        preferences.update(ready_by=ready_by, timezone=timezone)
+    elif ready_by is not None or timezone is not None:
+        raise ValueError('ready-by and timezone apply only to before-morning')
+    return preferences
 
 
 def _private_create(path, text):
@@ -63,7 +86,9 @@ def _validate_binding(settings):
         raise ValueError('delivery library binding does not match this reader')
 
 
-def setup(output, reader_profile, reader_id, library, kobo_url_file, calibredb='calibredb', allow_lan_http=False):
+def setup(output, reader_profile, reader_id, library, kobo_url_file, calibredb='calibredb', allow_lan_http=False,
+          receive_mode='sync', ready_by=None, timezone=None):
+    preferences = _receive_preferences(receive_mode, ready_by, timezone)
     binary = shutil.which(calibredb)
     if binary is None:
         raise FileNotFoundError('install optional Calibre CLI for native Kobo sync')
@@ -81,6 +106,7 @@ def setup(output, reader_profile, reader_id, library, kobo_url_file, calibredb='
     settings = dict(schema=1, reader_id=reader_id, reader_profile=str(profile),
                     library=str(library), calibredb=str(Path(binary).resolve()),
                     kobo_url_file=str(url_file), allow_lan_http=allow_lan_http)
+    settings.update(preferences)
     marker = library / '.agu-reader.json'
     if library.exists():
         if not marker.is_file():
@@ -103,16 +129,39 @@ def load_settings(path):
     path = Path(path)
     with path.open('rb') as source:
         settings = tomllib.load(source)
-    if (set(settings) != FIELDS or type(settings['schema']) is not int or settings['schema'] != 1
+    if (not FIELDS <= set(settings) or set(settings) - FIELDS - RECEIVE_FIELDS
+            or type(settings['schema']) is not int or settings['schema'] != 1
             or type(settings['allow_lan_http']) is not bool
             or any(not isinstance(settings[key], str) or not settings[key] for key in FIELDS - {'schema', 'allow_lan_http'})
             or not SLUG.fullmatch(settings['reader_id'])):
         raise ValueError('unsupported or invalid delivery settings')
+    settings.update(_receive_preferences(**{key: settings[key] for key in RECEIVE_FIELDS if key in settings}))
     for key in ('reader_profile', 'library', 'calibredb', 'kobo_url_file'):
         value = Path(settings[key])
         settings[key] = str((path.parent / value).resolve())
     load_reader_profile(settings['reader_profile'])
     _validate_binding(settings)
+    return settings
+
+
+def set_mode(config, receive_mode, ready_by=None, timezone=None):
+    """Save a preference atomically; installing/activating a receiver is separate."""
+    preferences = _receive_preferences(receive_mode, ready_by, timezone)
+    settings = load_settings(config)
+    for key in RECEIVE_FIELDS:
+        settings.pop(key, None)
+    settings.update(preferences)
+    config = Path(config)
+    fd, temporary = tempfile.mkstemp(prefix='.' + config.name + '.', dir=config.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            output.write('\n'.join(f'{key} = {json.dumps(value, ensure_ascii=False)}'
+                                   for key, value in settings.items()) + '\n')
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, config)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
     return settings
 
 
@@ -173,6 +222,13 @@ def main():
     create.add_argument('--kobo-url-file', type=Path, required=True)
     create.add_argument('--calibredb', default='calibredb')
     create.add_argument('--allow-lan-http', action='store_true')
+    modes = commands.add_parser('set-mode', help='save delivery preference; does not install or activate a receiver')
+    modes.add_argument('--config', type=Path, required=True)
+    for command in (create, modes):
+        command.add_argument('--receive-mode', choices=RECEIVE_MODES, default='sync',
+                             required=command is modes)
+        command.add_argument('--ready-by', help='local HH:MM time; only for before-morning')
+        command.add_argument('--timezone', help='IANA zone, e.g. Europe/Brussels; only for before-morning')
     for name in ('publish', 'check', 'prepare-kobo'):
         command = commands.add_parser(name)
         command.add_argument('--config', type=Path, required=True)
@@ -187,6 +243,10 @@ def main():
         if command == 'setup':
             setup(**args)
             print('Saved reader delivery setup. Run check after configuring Calibre-Web with this library.')
+            print('Delivery preference saved; device reception is not activated by this command.')
+        elif command == 'set-mode':
+            settings = set_mode(**args)
+            print(f'Saved delivery preference: {settings["receive_mode"]}. Device reception is not activated by this command.')
         elif command == 'publish':
             book = publish_configured(**args)
             print(f'Imported into local delivery library (book {book}). Server/library pairing and device receipt are unverified.')
