@@ -1,0 +1,48 @@
+city = "Mostar"
+country_region = "Bosnia and Herzegovina"
+languages = ["en", "bs", "hr", "sr"]
+exclusions = []
+world_news_appetite = 1
+nearby_regions = ["Herzegovina", "Bosnia and Herzegovina", "Balkans"]
+
+[reading_time]
+minimum_minutes = 5
+target_minutes = 6
+maximum_minutes = 8
+
+[broad_interests]
+local_community = 2
+national_affairs = 2
+world_affairs = 2
+politics_government = 2
+business_economy = 0
+technology = 3
+science = 3
+health_medicine = 3
+environment_climate = 3
+sports = 0
+culture_arts = 2
+education = 2
+travel = 2
+
+[specific_interests]
+philosophy = 3
+psychology = 3
+mysticism = 3
+mindfulness = 1
+
+[local_information]
+appetite = 2
+policy = "ordinary"
+useful_categories = [
+  "power_outages",
+  "water_outages",
+  "transportation",
+  "weather_warnings",
+  "government_decisions",
+  "events",
+  "public_services",
+  "local_art_events",
+  "book_clubs",
+  "poetry",
+]

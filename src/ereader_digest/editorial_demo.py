@@ -40,6 +40,7 @@ def load_candidates(path: Path) -> tuple[datetime, tuple[Story, ...]]:
                 confidence=row["confidence"], options=options,
                 broader_consequences=tuple(row.get("broader_consequences", ())),
                 utility_level=row.get("utility_level", 0),
+                utility_kinds=tuple(row.get("utility_kinds", ())),
                 utility_topics=tuple(row.get("utility_topics", ())),
                 utility_locations=tuple(row.get("utility_locations", ())),
                 utility_tools=tuple(row.get("utility_tools", ())),
@@ -66,7 +67,7 @@ def render_report(result: EditorialResult, *, audit: bool = True) -> str:
     last_action = {action.story_id: action for action in result.trace}
     reports = sum(len(row.story.source_items) for row in result.ranking)
     lines = [
-        "# Phase 2A.1 editorial debug report", "",
+        "# Phase 2A.2 editorial debug report", "",
         "Development only. These scenarios, publishers, and URLs are fictional, not current news. "
         "Utility, consequence labels, and duration estimates are human-authored test inputs, "
         "not inferred facts or generated summaries.", "",
@@ -84,7 +85,7 @@ def render_report(result: EditorialResult, *, audit: bool = True) -> str:
         "is conditional on its related story being selected. Standalone rank is not reading order.", "",
         "Topic relevance = interest level × matched-topic specificity. Base = 4×importance + "
         "2×topic relevance + 3×utility + 2×geography + freshness + favorite + confidence. "
-        "See PHASE_2A_1.md for admission thresholds and marginal assembly policy.", "",
+        "See PHASE_2A_2.md for calibrated admission and marginal assembly policy.", "",
         "| Rank | Story | Importance | Matched interest | Level | Specificity | Topic relevance | Reader utility | Geography | Favorite | Freshness | Confidence | Base | Public priority | Admission / reason |",
         "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
     ]
@@ -100,13 +101,13 @@ def render_report(result: EditorialResult, *, audit: bool = True) -> str:
               "Rejected rows show the hypothetical least-cost entry against the final edition, "
               "even when inadmissible; a hypothetical margin cannot override admission. "
               "Gross + saturation + diversity + context − time cost = marginal value. "
-              "Time cost is a score-unit penalty, not additional reading seconds.", "",
+              "Time cost is a budget-scaled score-unit penalty, not additional reading seconds.", "",
               "| Story | Family | Evaluated depth | Extra seconds | Gross | Saturation | Diversity | Context | Time cost | Marginal value | Outcome / reason |",
               "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     for row in result.ranking:
         chosen = selected.get(row.story.id)
         action = last_action[row.story.id] if chosen else min(
-            marginal_actions(row, selected), key=lambda action: action.extra_seconds)
+            marginal_actions(row, selected, result.profile.target_reading_minutes * 60), key=lambda action: action.extra_seconds)
         reason = (f"SELECTED {chosen.presentation_depth}; " + (
             "substantive public priority; later depth competes normally" if row.public_interest_priority
             else "useful marginal contribution within budget/tolerance")
@@ -150,7 +151,7 @@ def render_report(result: EditorialResult, *, audit: bool = True) -> str:
                 + f"redundant reports suppressed={len(story.source_items) - 1}.",
                 "  Scenario: " + _cell("".join(ElementTree.fromstring(story.source_items[0].body_xhtml).itertext())),
                 "  Broader consequences: " + _cell(", ".join(story.broader_consequences) or "none")
-                + f". Utility level: {story.utility_level}; applicable topics={_cell(story.utility_topics)}, "
+                + f". Utility level: {story.utility_level}; kinds={_cell(story.utility_kinds)}; applicable topics={_cell(story.utility_topics)}, "
                 + f"locations={_cell(story.utility_locations)}, tools={_cell(story.utility_tools)}; "
                 + f"context for={_cell(story.context_for)}.",
                 "  Available treatments (seconds): " + ", ".join(
@@ -164,7 +165,7 @@ def render_report(result: EditorialResult, *, audit: bool = True) -> str:
 def render_comparison(candidates: tuple[Story, ...], profiles: tuple[tuple[str, ReaderProfile], ...], now: datetime) -> str:
     runs = [(label, tuple(select_edition(candidates, replace(profile, target_reading_minutes=minutes), now=now)
                          for minutes in (8, 12, 20))) for label, profile in profiles]
-    lines = ["# Phase 2A.1 budget and synthetic-profile comparison", "",
+    lines = ["# Phase 2A.2 budget and synthetic-profile comparison", "",
              "Same fictional 22-report pool and clock in every run; only the profile/budget changes. "
              "Source prose and supplied treatment costs remain unchanged. "
              "Admission/ranking and the marginal trace for every run follow the compact comparisons.", ""]

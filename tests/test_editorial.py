@@ -10,7 +10,7 @@ import pytest
 from ereader_digest.config import load_reader_profile
 from ereader_digest.editorial import (
     DEPTH_VALUE, MIN_MARGINAL, assess_story, budget_ceiling, marginal_actions,
-    merge_stories, rejection_reason, select_edition, validate_profile,
+    marginal_floor, merge_stories, rejection_reason, select_edition, validate_profile,
 )
 from ereader_digest.editorial_demo import load_candidates, main, render_report
 from ereader_digest.models import EditionItem, PresentationOption
@@ -45,8 +45,8 @@ def test_profile_and_controlled_selection(experiment):
         ("kosovo-water", "standard", 150),
         ("california-earthquake", "brief", 120),
         ("robotics-grip", "standard", 150),
-        ("f1-safety", "brief", 60),
         ("science-battery", "standard", 150),
+        ("f1-safety", "brief", 60),
         ("balkan-rail", "brief", 90),
     )
     rows = {row.story.id: row for row in result.ranking}
@@ -379,7 +379,7 @@ def test_saturation_is_soft_and_new_dimensions_have_marginal_value(experiment):
     first = marginal_actions(bci, {})[0]
     second = marginal_actions(bci, chosen)[0]
     third = marginal_actions(bci, {**chosen, prosthetic.id: EditionItem(prosthetic, "prosthetics", "standard", 180)})[0]
-    assert first.value > second.value >= MIN_MARGINAL > third.value
+    assert first.value > second.value > third.value >= MIN_MARGINAL
     assert first.saturation_adjustment == 0 > second.saturation_adjustment > third.saturation_adjustment
     sport = marginal_actions(assess_story(stories["f1-safety"], profile, now), chosen)[0]
     assert sport.diversity_adjustment == 30 and sport.saturation_adjustment == 0
@@ -441,11 +441,19 @@ def test_small_overrun_requires_quality_and_respects_ceiling(experiment, story_i
 def test_twenty_minutes_is_a_ceiling_not_a_fill_quota(experiment):
     now, candidates, profile = experiment
     result = select_edition(candidates, replace(profile, target_reading_minutes=20), now=now)
-    assert result.used_seconds == 17 * 60
-    assert "bci-wireless" in {item.story.id for item in result.items}
+    assert result.used_seconds <= 20 * 60
+    assert {item.story.id for item in result.items} == {
+        "kosovo-water", "california-earthquake", "robotics-grip", "science-battery",
+        "f1-safety", "bci-wireless", "balkan-rail", "prosthetic-feedback",
+    }
     assert "tech-security" not in {item.story.id for item in result.items}
     rejected = [row for row in result.ranking if row.story.id not in {item.story.id for item in result.items}]
-    assert all(row.exclusion or "insufficient marginal" in rejection_reason(row, result) for row in rejected)
+    assert all(
+        row.exclusion
+        or "quality floor" in rejection_reason(row, result)
+        or "remaining treatments exceed" in rejection_reason(row, result)
+        for row in rejected
+    )
 
 
 def test_synthetic_readers_have_distinct_sensible_editions(experiment):
@@ -455,11 +463,141 @@ def test_synthetic_readers_have_distinct_sensible_editions(experiment):
     assert {item.story.id for item in developer.items} == {"california-earthquake", "tech-security", "science-battery"}
     assert {item.story.id for item in regional.items} == {"california-earthquake", "balkan-rail", "f1-safety", "science-battery"}
     assert any(item.presentation_depth == "deep" for item in developer.items)
-    assert developer.used_seconds == 600 and regional.used_seconds == 540
+    assert developer.used_seconds == 600 and regional.used_seconds == 630
+
+
+def test_strong_specific_interest_can_establish_admission(experiment):
+    now, candidates, profile = experiment
+    story = next(story for story in merge_stories(candidates) if story.id == "f1-safety")
+    story = replace(
+        story, public_importance=0, broader_consequences=(), utility_level=1,
+        utility_kinds=("intellectual",), utility_topics=(), utility_locations=(), utility_tools=(),
+    )
+    focused = replace(profile, location="Elsewhere", nearby_regions=(), interests={"formula_1": 3})
+    row = assess_story(story, focused, now)
+    assert row.admission == "reader-relevant" and row.exclusion is None
+    assert (row.signals.personal_interest, row.signals.specificity) == (3, 3)
+
+
+def test_weak_or_broad_interest_does_not_establish_admission(experiment):
+    now, candidates, profile = experiment
+    story = next(story for story in merge_stories(candidates) if story.id == "f1-safety")
+    story = replace(
+        story, public_importance=0, broader_consequences=(), utility_level=1,
+        utility_kinds=("intellectual",), utility_topics=(), utility_locations=(), utility_tools=(),
+    )
+    base = replace(profile, location="Elsewhere", nearby_regions=())
+    weak = assess_story(story, replace(base, interests={"formula_1": 2}), now)
+    broad = assess_story(story, replace(base, interests={"sport": 3}), now)
+    trivial = assess_story(replace(story, utility_level=0, utility_kinds=()), replace(base, interests={"formula_1": 3}), now)
+    assert weak.exclusion and broad.exclusion and trivial.exclusion
+    assert weak.signals.specificity == 3 and broad.signals.specificity == 1
+
+
+def test_practical_local_utility_can_establish_admission(experiment):
+    now, candidates, profile = experiment
+    source = next(story for story in merge_stories(candidates) if story.id == "kosovo-water")
+    outage = replace(
+        source, id="planned-outage", topics=("engineering", "planned_power_outages"),
+        locations=("Kosovo", "Prishtina"), scope="local", public_importance=0,
+        broader_consequences=(), utility_level=3, utility_kinds=("practical",),
+        utility_topics=("planned_power_outages",), utility_locations=("Prishtina",),
+        source_items=(replace(source.source_items[0], key="planned-outage-document"),),
+    )
+    local = replace(profile, location="Kosovo", nearby_regions=(), interests={})
+    row = assess_story(outage, local, now)
+    assert row.signals.reader_utility == 3
+    assert row.admission == "reader-relevant" and row.exclusion is None
+
+
+def test_nearby_local_noise_does_not_gain_admission_from_location(experiment):
+    now, candidates, profile = experiment
+    source = next(story for story in merge_stories(candidates) if story.id == "kosovo-water")
+    crime = replace(
+        source, id="ordinary-local-crime", topics=("public_health", "crime"),
+        locations=("Kosovo", "Ferizaj"), scope="local", public_importance=0,
+        broader_consequences=(), utility_level=1, utility_kinds=("practical",),
+        utility_topics=("public_safety",), utility_locations=("Ferizaj",),
+        source_items=(replace(source.source_items[0], key="ordinary-local-crime-document"),),
+    )
+    local = replace(profile, location="Kosovo", nearby_regions=(), interests={})
+    row = assess_story(crime, local, now)
+    assert row.signals.geography == 3 and row.signals.reader_utility == 0
+    assert row.admission == "rejected" and row.exclusion
+
+
+def _focused_story_pool(experiment, seconds=240):
+    now, candidates, profile = experiment
+    source = next(story for story in merge_stories(candidates) if story.id == "f1-safety")
+    stories = tuple(
+        replace(
+            source, id=f"focused-{index}", public_importance=0, broader_consequences=(),
+            confidence=3, utility_level=1, utility_kinds=("intellectual",), utility_topics=(),
+            utility_locations=(), utility_tools=(),
+            source_items=(replace(source.source_items[0], key=f"focused-document-{index}"),),
+            options=(PresentationOption("standard", seconds),),
+        )
+        for index in range(3)
+    )
+    focused = replace(
+        profile, location="Elsewhere", nearby_regions=(), interests={"formula_1": 3},
+        target_reading_minutes=8,
+    )
+    return now, stories, focused
+
+
+def test_larger_budgets_expand_with_worthwhile_admitted_material(experiment):
+    now, stories, profile = _focused_story_pool(experiment)
+    selections = [
+        select_edition(stories, replace(profile, target_reading_minutes=budget), now=now)
+        for budget in (8, 12, 20)
+    ]
+    assert [len(result.items) for result in selections] == [1, 2, 3]
+    assert all(
+        {item.story.id for item in left.items} <= {item.story.id for item in right.items}
+        for left, right in zip(selections, selections[1:])
+    )
+
+
+def test_larger_budget_still_underfills_for_weak_admitted_material(experiment):
+    now, stories, profile = _focused_story_pool(experiment)
+    strong = replace(
+        stories[0], public_importance=3,
+        broader_consequences=("major_science_technology",),
+    )
+    weak = replace(
+        stories[1], id="weak-but-admitted", topics=("formula_1",), locations=("Readerland",),
+        scope="local", utility_level=2, utility_kinds=("practical",),
+        utility_locations=("Readerland",), options=(PresentationOption("standard", 900),),
+        source_items=(replace(stories[1].source_items[0], key="weak-admitted-document"),),
+    )
+    result = select_edition(
+        (strong, weak),
+        replace(profile, location="Readerland", interests={}, target_reading_minutes=20),
+        now=now,
+    )
+    assert [item.story.id for item in result.items] == [strong.id]
+    assert result.used_seconds == 240 < 20 * 60
+    weak_row = next(row for row in result.ranking if row.story.id == weak.id)
+    assert weak_row.admission == "reader-relevant"
+    assert "quality floor" in rejection_reason(weak_row, result)
+
+
+def test_soft_saturation_diminishes_without_becoming_a_quota(experiment):
+    now, stories, profile = _focused_story_pool(experiment)
+    rows = [assess_story(story, profile, now) for story in stories]
+    chosen = {}
+    values = []
+    for row in rows:
+        action = marginal_actions(row, chosen, 20 * 60)[0]
+        values.append(action.value)
+        chosen[row.story.id] = EditionItem(row.story, "formula_1", "standard", 240)
+    assert values[0] > values[1] > values[2] >= marginal_floor(20 * 60, 0)
+
 
 
 @pytest.mark.parametrize("changes", [
-    {"utility_level": True}, {"utility_level": 4}, {"utility_tools": "tool"},
+    {"utility_level": True}, {"utility_level": 4}, {"utility_kinds": ("invented",)}, {"utility_tools": "tool"},
     {"broader_consequences": ("dramatic_headline",)}, {"context_for": (False,)},
     {"options": (PresentationOption("brief", 60), PresentationOption("standard", 60))},
 ])

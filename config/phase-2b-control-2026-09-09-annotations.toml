@@ -1,0 +1,921 @@
+# Reviewed Sep 9 Phase 2B control annotations.
+version = 1
+snapshot_id = "698d9f01347f1ec9560a2a786174ad56161322bd6c2556eb4b6d13a629e4b638"
+
+[[annotations]]
+story_id = "a-simplified-and-highly-efficient-cell-free-protein-synthesis-system-for"
+topics = ["science", "biotechnology"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["biotechnology"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "albanian-port-bars-alleged-russian-linked-shadow-fleet-oil-tanker"
+topics = ["world", "energy_security", "sanctions"]
+primary_family = "world"
+locations = ["albania"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["intellectual"]
+utility_topics = ["energy_security"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "argentina-to-file-criminal-case-against-oil-company-operating-in-falklan"
+topics = ["world"]
+primary_family = "world"
+locations = ["falkland_islands"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "arm-chief-ai-cancer-cure-claim"
+topics = ["technology", "artificial_intelligence", "cancer_research", "technology_forecasting"]
+primary_family = "technology"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 1
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["artificial_intelligence", "cancer_research"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["locations"]
+evidence_note = "The supplied text supports only an executive's prediction, not a research result or demonstrated medical advance; no materially affected location is identified."
+
+[[annotations]]
+story_id = "betaii-spectrin-gaps-and-patches-emerge-from-the-patterned-assembly-of-t"
+topics = ["science", "neuroscience"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["neuroscience"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "british-israeli-relations-at-lowest-ebb-in-decades"
+topics = ["world"]
+primary_family = "world"
+locations = ["israel", "west_bank"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "british-widow-faces-deportation-from-sweden-after-22-years"
+topics = ["world"]
+primary_family = "world"
+locations = ["sweden"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "cellular-modifiers-of-tdp-43-phase-transition-and-cytoplasmic-aggregatio"
+topics = ["science", "neuroscience"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["neuroscience"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "centrosome-migration-and-apical-membrane-formation-during-epithelial-pol"
+topics = ["science", "life_sciences"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["life_sciences"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "constantly-on-my-mind-9-11-agony-endures-for-bereaved-25-years-on"
+topics = ["world"]
+primary_family = "world"
+locations = []
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "cortical-layer-6b-brain-state-oscillations"
+topics = ["science", "neuroscience", "sleep", "brain_oscillations", "orexin"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["systems_neuroscience", "sleep_research", "neuropsychiatric_research"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Abstract reports conditional neuronal silencing, chronic EEG recordings, and altered theta and EEG power without changed total sleep or waking. Feed supplies only a date; inclusion overlaps the cutoff and no publication time is known."
+
+[[annotations]]
+story_id = "disposable-ip-firms-in-serbia-montenegro-obscure-origins-of-russian-cybe"
+topics = ["world", "cybersecurity", "disinformation"]
+primary_family = "world"
+locations = ["serbia"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["cybersecurity", "disinformation"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "early-statin-use-linked-to-15-lower-dementia-risk"
+topics = ["science", "medicine"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["medicine"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen ScienceDaily — Top Science title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "eu-leaders-condemn-shocking-glorification-of-mladic-at-belgrade-funeral"
+topics = ["world"]
+primary_family = "world"
+locations = []
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "ex-yugoslavias-queer-literary-heroes-tell-tales-to-inspire"
+topics = ["world"]
+primary_family = "world"
+locations = []
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "fernando-alonso-blasts-monzas-temple-of-speed-moniker-in-modern-f1-taked"
+topics = ["formula_1", "italian_grand_prix", "team_performance"]
+primary_family = "sport"
+locations = ["monza", "italy"]
+scope = "global"
+public_importance = 0
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["formula_1", "race_analysis"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Motorsport Week — Formula 1 title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "george-russell-given-monza-double-stack-backing-by-ex-f1-star"
+topics = ["formula_1", "italian_grand_prix", "team_performance"]
+primary_family = "sport"
+locations = ["monza", "italy"]
+scope = "global"
+public_importance = 0
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["formula_1", "race_analysis"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Motorsport Week — Formula 1 title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "giant-new-dinosaur-discovered-beneath-construction-site-in-brazil"
+topics = ["science", "life_sciences"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["life_sciences"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen ScienceDaily — Top Science title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "hegseth-is-shaking-up-the-pentagon-as-the-us-wages-war-but-at-what-cost"
+topics = ["world"]
+primary_family = "world"
+locations = []
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "hong-kongs-first-leader-after-british-handover-dies"
+topics = ["world"]
+primary_family = "world"
+locations = ["hong_kong"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "isack-hadjar-wait-for-f1-return-continues-as-red-bull-retains-liam-lawso"
+topics = ["formula_1", "italian_grand_prix", "team_performance"]
+primary_family = "sport"
+locations = ["monza", "italy"]
+scope = "global"
+public_importance = 0
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["formula_1", "race_analysis"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Motorsport Week — Formula 1 title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "kosovo-parliament-to-reconvene-chaos-looms-over-election-of-president"
+topics = ["world", "kosovo_politics", "parliament"]
+primary_family = "world"
+locations = ["kosovo"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["intellectual"]
+utility_topics = ["kosovo_politics"]
+utility_locations = ["kosovo"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "kosovo-pisa-2025-released-science-questions"
+topics = ["world", "kosovo_education", "pisa_2025", "science_literacy", "student_assessment"]
+primary_family = "world"
+locations = ["kosovo"]
+scope = "local"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["practical", "intellectual"]
+utility_topics = ["education_policy", "pisa_assessment", "science_education"]
+utility_locations = ["kosovo"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "The complete frozen article describes several OECD-released PISA 2025 science questions and reports Kosovo's scores, proficiency shares, sample size, and comparison with the 2018 and 2022 cycles."
+
+[[annotations]]
+story_id = "kosovo-planned-power-outages-september-9"
+topics = ["engineering", "electricity_distribution", "planned_power_outages", "infrastructure_maintenance"]
+primary_family = "engineering"
+locations = ["kosovo", "prishtina", "drenas", "obiliq", "gracanica", "peja", "prizren", "vushtrri", "gjakova", "malisheva", "gjilan"]
+scope = "local"
+public_importance = 1
+broader_consequences = []
+confidence = 3
+utility_level = 3
+utility_kinds = ["practical"]
+utility_topics = ["planned_power_outages"]
+utility_locations = ["prishtina", "drenas", "obiliq", "gracanica", "peja", "prizren", "vushtrri", "gjakova", "malisheva", "gjilan"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "The complete KEDS schedule provides precise circuits, affected places, September 9 time windows, and maintenance reasons, giving strong practical evidence for the listed areas."
+
+[[annotations]]
+story_id = "lando-norris-issues-league-of-their-own-admission-of-f1-rivals"
+topics = ["formula_1", "italian_grand_prix", "team_performance"]
+primary_family = "sport"
+locations = ["monza", "italy"]
+scope = "global"
+public_importance = 0
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["formula_1", "race_analysis"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Motorsport Week — Formula 1 title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "max-verstappen-hands-red-bull-weakness-assessment-in-untelevised-monza-r"
+topics = ["formula_1", "italian_grand_prix", "team_performance"]
+primary_family = "sport"
+locations = ["monza", "italy"]
+scope = "global"
+public_importance = 0
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["formula_1", "race_analysis"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Motorsport Week — Formula 1 title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "meta-continues-to-run-ads-promoting-child-sexual-abuse-material-in-india"
+topics = ["technology", "online_platforms", "child_safety"]
+primary_family = "technology"
+locations = ["india"]
+scope = "global"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["online_platforms", "child_safety"]
+utility_locations = ["india"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "moderate-pika-densities-support-yak-growth"
+topics = ["science", "ecology", "grassland_ecology", "plateau_pikas", "livestock_management"]
+primary_family = "science"
+locations = ["qinghai_tibetan_plateau", "china"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["practical", "professional", "intellectual"]
+utility_topics = ["rangeland_management", "pastoral_productivity", "wildlife_management"]
+utility_locations = ["qinghai_tibetan_plateau"]
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Abstract reports experimental pika-removal and density comparisons, including peak benefit near 200 burrows/ha and competition above 400. Feed supplies only a date; inclusion overlaps the cutoff and no publication time is known."
+
+[[annotations]]
+story_id = "montenegro-prosecutors-open-case-against-bishop-for-praising-mladic"
+topics = ["world"]
+primary_family = "world"
+locations = ["montenegro"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "nigeria-national-peace-policy-security-review"
+topics = ["world", "nigeria_security", "peacebuilding", "conflict_prevention", "governance"]
+primary_family = "world"
+locations = ["nigeria"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["conflict_prevention", "peacebuilding_policy", "security_governance"]
+utility_locations = ["nigeria"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "The complete frozen feature reports Nigeria's nationwide security burden, the August National Peace Policy consultations, and attributed explanations from officials and practitioners. It makes clear that the policy is still under review and is intended to improve prevention and coordination rather than itself resolve the country's conflicts."
+
+[[annotations]]
+story_id = "nim1-related-kinases-regulate-septin-organization-and-cytokinesis-by-mod"
+topics = ["science", "life_sciences"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["life_sciences"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "ozempic-and-wegovy-may-have-an-unexpected-mental-health-benefit"
+topics = ["science", "medicine"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["medicine"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen ScienceDaily — Top Science title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "pal-lekaj-53-million-retrial-verdict-expected"
+topics = ["world", "kosovo_justice", "public_corruption", "infrastructure_procurement", "criminal_trial"]
+primary_family = "world"
+locations = ["prishtina", "kosovo"]
+scope = "local"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["public_corruption", "criminal_justice", "infrastructure_procurement"]
+utility_locations = ["kosovo"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "The complete frozen report states that a first-instance retrial judgment was scheduled for September 9 and summarizes the prior convictions, appellate remand, indictment, and prosecution allegations concerning the €53 million Bechtel & Enka payment. It does not claim a new verdict has already been delivered."
+
+[[annotations]]
+story_id = "primordial-cardiomyocytes-orchestrate-myocardial-morphogenesis-and-vascu"
+topics = ["science", "life_sciences"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["life_sciences"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "radoniq-lake-hotel-restaurant-closed"
+topics = ["public_health", "drinking_water_protection", "environmental_enforcement", "protected_areas", "illegal_construction"]
+primary_family = "public_health"
+locations = ["radoniq_lake", "gjakova", "kosovo"]
+scope = "local"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["practical", "intellectual"]
+utility_topics = ["drinking_water_protection", "environmental_enforcement", "protected_areas"]
+utility_locations = ["gjakova", "kosovo"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "The report attributes closure of the hotel and restaurant beside Radoniq Lake to the Environmental Inspectorate and the acting environment minister, who says it operated unlawfully in a protected drinking-water area. Management had not yet supplied its promised response."
+
+[[annotations]]
+story_id = "ratko-mladics-lavish-funeral-was-an-indictment-of-serbias-govt-experts"
+topics = ["world"]
+primary_family = "world"
+locations = ["serbia"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "red-bull-offers-hilarious-social-media-response-to-f1-aduo-findings"
+topics = ["formula_1", "italian_grand_prix", "team_performance"]
+primary_family = "sport"
+locations = ["monza", "italy"]
+scope = "global"
+public_importance = 0
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = ["formula_1", "race_analysis"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Motorsport Week — Formula 1 title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "romanians-flock-to-venerate-saint-annes-relics-in-bucharest"
+topics = ["world"]
+primary_family = "world"
+locations = ["romania"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "scientists-discover-a-powerful-new-antivenom-hidden-in-rattlesnake-blood"
+topics = ["science", "medicine"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["medicine"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen ScienceDaily — Top Science title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "scientists-observe-einsteins-gravity-in-the-quantum-world-for-the-first-"
+topics = ["science", "physics", "quantum_gravity"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["physics", "quantum_gravity"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen ScienceDaily — Top Science title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "serbia-snap-parliamentary-election-october-25"
+topics = ["world", "serbian_politics", "parliamentary_election", "student_protests", "electoral_integrity"]
+primary_family = "world"
+locations = ["serbia", "novi_sad"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["intellectual"]
+utility_topics = ["serbian_politics", "elections", "democratic_governance"]
+utility_locations = ["serbia"]
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "The report attributes the October 25 snap-election announcement to President Aleksandar Vučić and explains the required dissolution decree, the student-led protest campaign, and unresolved electoral-integrity concerns from the 2023 election."
+
+[[annotations]]
+story_id = "serum-cell-free-hpv-human-dna-junction-detection-and-hpv-typing-for-pred"
+topics = ["science", "cancer_biology"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["cancer_biology"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "slap-restricts-oncogenic-src-family-kinase-signaling-to-maintain-colonic"
+topics = ["science", "cancer_biology"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["cancer_biology"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = ["publication_time"]
+evidence_note = "Reviewed from the frozen eLife — Recent research title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "south-park-creators-rename-show-south-america-in-apparent-dig-at-trump"
+topics = ["world"]
+primary_family = "world"
+locations = []
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "the-american-cheetah-wasnt-a-cheetah-at-all"
+topics = ["science", "life_sciences"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["life_sciences"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen ScienceDaily — Top Science title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "turkeys-ruling-party-seizes-back-control-of-important-mayoralty"
+topics = ["world"]
+primary_family = "world"
+locations = ["turkey"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "ukrainian-tv-channel-building-hit-by-russian-drone-as-five-killed-in-kyi"
+topics = ["world"]
+primary_family = "world"
+locations = ["ukraine"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "under-new-law-albanias-mountains-risk-same-fate-as-coast-critics-say"
+topics = ["world", "environmental_policy", "tourism"]
+primary_family = "world"
+locations = ["albania"]
+scope = "regional"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["intellectual"]
+utility_topics = ["environmental_policy"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen Balkan Insight title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "where-is-israels-proposed-west-bank-settlement-the-uk-opposes"
+topics = ["world"]
+primary_family = "world"
+locations = ["israel", "west_bank"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "your-personality-may-be-more-genetic-than-scientists-realized"
+topics = ["science", "life_sciences"]
+primary_family = "science"
+locations = []
+scope = "global"
+public_importance = 1
+broader_consequences = []
+confidence = 2
+utility_level = 2
+utility_kinds = ["professional", "intellectual"]
+utility_topics = ["life_sciences"]
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen ScienceDaily — Top Science title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."
+
+[[annotations]]
+story_id = "youre-not-alone-in-the-darkness-gambia-president-urges-calm-after-violen"
+topics = ["world"]
+primary_family = "world"
+locations = ["gambia"]
+scope = "regional"
+public_importance = 2
+broader_consequences = []
+confidence = 2
+utility_level = 1
+utility_kinds = ["intellectual"]
+utility_topics = []
+utility_locations = []
+utility_tools = []
+context_for = []
+needs_review = []
+evidence_note = "Reviewed from the frozen BBC News — World title, feed text, categories, timestamp, and provenance; claims remain attributed and no facts beyond the frozen document are inferred."

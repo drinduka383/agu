@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from ereader_digest.extract import article_to_xhtml, clean_to_xhtml, extract_linked_pages
-from ereader_digest.models import FeedConfig
+from ereader_digest.models import ArticleImage, FeedConfig
 from test_epub import _publication, sample_item
 
 
@@ -134,14 +134,19 @@ def test_linked_fetch_keeps_feed_precedence_and_falls_back_on_failure(tmp_path, 
         calls.append(request.url.path)
         if request.url.path == "/bad":
             return httpx.Response(200, content=b"<p>Too short</p>")
-        return httpx.Response(200, content=(FIXTURES / "structured-article.html").read_bytes())
+        metadata = b'<meta property="og:image" content="https://example.test/metadata.jpg"><meta property="og:image:alt" content="A metadata photograph">'
+        return httpx.Response(200, content=metadata + (FIXTURES / "structured-article.html").read_bytes())
     real_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(response), **kwargs))
     full = sample_item()
     brief = replace(full, key="b" * 64, has_full_feed_content=False, canonical_url="https://example.test/story")
     bad = replace(brief, key="c" * 64, canonical_url="https://example.test/bad")
+    explicit_image = ArticleImage('https://example.test/feed.jpg', 'Feed photograph', 'Feed credit')
+    explicit = replace(brief, key="d" * 64, canonical_url="https://example.test/explicit", image=explicit_image)
     feeds = {"source": FeedConfig("source", "Source", "https://example.test/feed", extract_linked_pages=True)}
-    items, failures = asyncio.run(extract_linked_pages((full, brief, bad), feeds, _publication(tmp_path)))
+    items, failures = asyncio.run(extract_linked_pages((full, brief, bad, explicit), feeds, _publication(tmp_path)))
     assert items[0] == full and items[2] == bad
     assert "<pre><code>" in items[1].body_xhtml
-    assert calls == ["/story", "/bad"] and failures == 1
+    assert items[1].image.source_url == "https://example.test/metadata.jpg"
+    assert items[3].image is explicit_image
+    assert calls == ["/story", "/bad", "/explicit"] and failures == 1

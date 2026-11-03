@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import replace
 from io import BytesIO
 import logging
@@ -19,30 +20,137 @@ MAX_DOWNLOAD_BYTES = 2_000_000
 MAX_PIXELS = 8_000_000
 MAX_DIMENSION = 1200
 MAX_PACKAGED_BYTES = 512_000
-_DECORATION = re.compile(r"(?:^|[-_\s/])(?:logo|avatar|icon|sprite|banner|advertisement|advert|promo|tracking|pixel|thumbnail)(?:[-_\s/.]|$)", re.I)
+_DECORATION = re.compile(
+    r"(?:^|[-_\s/])(?:logo|avatar|favicon|icon|sprite|banner|advertisement|advert|promo|tracking|pixel|share|social)(?:[-_\s/.]|$)",
+    re.I,
+)
+_SUPPORTED_TYPES = {"image/jpeg", "image/png"}
 
 
-def _image_url(value: str, article_url: str, feed_url: str) -> str | None:
+def _image_url(
+    value: str, article_url: str, feed_url: str, trusted_image_hosts: tuple[str, ...] = ()
+) -> str | None:
     try:
         url = urlsplit(urljoin(article_url, value))
-        publisher = (urlsplit(feed_url).hostname or "").removeprefix("www.")
-        host = url.hostname or ""
-        if (url.scheme != "https" or not publisher or url.username or url.password
-                or url.port not in {None, 443} or re.search(r"[\x00-\x20\x7f]", value)
-                or not (host == publisher or host.endswith("." + publisher))):
+
+        article_host = (urlsplit(article_url).hostname or "").removeprefix("www.")
+        feed_host = (urlsplit(feed_url).hostname or "").removeprefix("www.")
+        host = (url.hostname or "").removeprefix("www.")
+
+        allowed_hosts = {h for h in (article_host, feed_host) if h}
+        explicit_hosts = {
+            configured.strip().casefold().rstrip(".")
+            for configured in trusted_image_hosts
+            if configured.strip().rstrip(".")
+        }
+
+        trusted = any(
+            host == allowed or host.endswith("." + allowed)
+            for allowed in allowed_hosts | explicit_hosts
+        )
+
+        if (
+            url.scheme != "https"
+            or not host
+            or url.username
+            or url.password
+            or url.port not in {None, 443}
+            or re.search(r"[\x00-\x20\x7f]", value)
+            or not trusted
+        ):
             return None
+
         return urlunsplit(url._replace(fragment=""))
     except ValueError:
         return None
 
 
-def select_image(value: str | bytes, article_url: str | None, feed_url: str) -> ArticleImage | None:
+def _metadata_text(value: object) -> str:
+    if isinstance(value, Mapping):
+        return _metadata_text(value.get("content") or value.get("value") or value.get("title") or "")
+    if isinstance(value, (list, tuple)):
+        return "\n".join(filter(None, (_metadata_text(part) for part in value)))
+    return " ".join(str(value or "").split())
+
+
+def _metadata_size(value: Mapping[str, object]) -> tuple[int, int] | None:
+    width, height = str(value.get("width", "")), str(value.get("height", ""))
+    return (int(width), int(height)) if width.isdigit() and height.isdigit() else None
+
+
+def select_feed_image(
+    entry: Mapping[str, object], article_url: str | None, feed_url: str,
+    trusted_image_hosts: tuple[str, ...] = (),
+) -> ArticleImage | None:
+    """Select the first explicit usable feed image in a stable priority order."""
+    if not article_url:
+        return None
+    title = _metadata_text(entry.get("media_title") or entry.get("image_title"))
+    description = _metadata_text(entry.get("media_description") or entry.get("image_description"))
+    credit = _metadata_text(entry.get("media_credit") or entry.get("image_credit"))
+    caption = description or title
+    if credit and credit.casefold() not in caption.casefold():
+        caption = f"{caption}\nCredit: {credit}".strip()
+    alt = title or (description.splitlines()[0] if description else "")
+
+    for field in ("media_content", "media_thumbnail", "enclosures", "image"):
+        raw_values = entry.get(field, ())
+        values = raw_values if isinstance(raw_values, (list, tuple)) else (raw_values,)
+        for value in values:
+            if not isinstance(value, Mapping):
+                continue
+            source = str(value.get("url") or value.get("href") or "")
+            media_type = str(value.get("type") or "").split(";", 1)[0].strip().lower()
+            medium = str(value.get("medium") or "").strip().lower()
+            size = _metadata_size(value)
+            url = _image_url(source, article_url, feed_url, trusted_image_hosts) if source else None
+            if (not url or (media_type and media_type not in _SUPPORTED_TYPES)
+                    or (medium and medium != "image") or _DECORATION.search(source + " " + alt)
+                    or (size and not _useful_size(*size))):
+                continue
+            return ArticleImage(url, alt, caption)
+    return None
+
+
+def _page_metadata_image(
+    tree: html.HtmlElement, article_url: str, feed_url: str,
+    trusted_image_hosts: tuple[str, ...] = (),
+) -> ArticleImage | None:
+    values: dict[str, str] = {}
+    for node in tree.xpath("//meta[@content]"):
+        key = (node.get("property") or node.get("name") or "").strip().casefold()
+        content = " ".join(node.get("content", "").split())
+        if key and content:
+            values.setdefault(key, content)
+    for key, alt_key, width_key, height_key in (
+        ("og:image", "og:image:alt", "og:image:width", "og:image:height"),
+        ("twitter:image", "twitter:image:alt", "twitter:image:width", "twitter:image:height"),
+        ("twitter:image:src", "twitter:image:alt", "twitter:image:width", "twitter:image:height"),
+    ):
+        source = values.get(key, "")
+        alt = values.get(alt_key, "")
+        url = _image_url(source, article_url, feed_url, trusted_image_hosts) if source else None
+        width, height = values.get(width_key, ""), values.get(height_key, "")
+        if (not url or _DECORATION.search(source + " " + alt)
+                or (width.isdigit() and height.isdigit() and not _useful_size(int(width), int(height)))):
+            continue
+        return ArticleImage(url, alt, alt)
+    return None
+
+
+def select_image(
+    value: str | bytes, article_url: str | None, feed_url: str,
+    trusted_image_hosts: tuple[str, ...] = (),
+) -> ArticleImage | None:
     if not value or not article_url:
         return None
     try:
         tree = html.document_fromstring(value, parser=html.HTMLParser(remove_comments=True))
     except (ValueError, html.etree.ParserError):
         return None
+    metadata_image = _page_metadata_image(tree, article_url, feed_url, trusted_image_hosts)
+    if metadata_image:
+        return metadata_image
     scopes = tree.xpath("//article | //main")
     scope = scopes[0] if scopes else tree
     # ponytail: explicit lead figures only; add other markup from reviewed source fixtures.
@@ -76,7 +184,7 @@ def select_image(value: str | bytes, article_url: str | None, feed_url: str) -> 
             parts = list(caption_node) if (len(caption_node) and not (caption_node.text or "").strip()
                                            and all(n.tag in {"div", "p"} for n in caption_node)) else [caption_node]
             caption = "\n".join(" ".join(" ".join(n.itertext()).split()) for n in parts).strip()
-        url = _image_url(source, article_url, feed_url)
+        url = _image_url(source, article_url, feed_url, trusted_image_hosts)
         if not source or not url or _DECORATION.search(source + " " + alt):
             continue
         if len((caption or alt).split()) < 4:
@@ -131,7 +239,11 @@ async def embed_article_images(items: tuple[Item, ...], feeds: dict[str, FeedCon
             if candidate and candidate.source_url not in seen_urls:
                 seen_urls.add(candidate.source_url)
                 try:
-                    url = _image_url(candidate.source_url, item.canonical_url or "", feeds[item.source_id].url)
+                    feed = feeds[item.source_id]
+                    url = _image_url(
+                        candidate.source_url, item.canonical_url or "", feed.url,
+                        feed.trusted_image_hosts,
+                    )
                     if not url:
                         raise ValueError("image URL is outside its publisher host")
                     data, headers, _ = await fetch_bytes(client, asyncio.Semaphore(1), url,

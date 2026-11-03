@@ -63,6 +63,16 @@ def sample_edition() -> Edition:
     )
 
 
+def test_editions_without_exact_seconds_keep_native_per_item_estimates():
+    edition = replace(sample_edition(), items=(
+        replace(sample_item(), estimated_reading_minutes=2),
+        replace(sample_item(), key="c" * 64, estimated_reading_minutes=3),
+    ))
+
+    assert edition.reading_time_seconds is None
+    assert edition.estimated_reading_minutes == 5
+
+
 def quality_edition() -> Edition:
     fixtures = Path(__file__).parent / "fixtures"
     return replace(sample_edition(), items=tuple(
@@ -98,6 +108,8 @@ def test_images_are_local_manifested_decodable_and_deterministic(tmp_path):
         root = ET.fromstring(archive.read('EPUB/section-001-example-source.xhtml'))
         figures = root.findall('.//h:figure', ns)
         assert len(figures) == 2
+        first_article = root.find('.//h:article', ns)
+        assert [node.tag.rsplit('}', 1)[-1] for node in first_article] == ['h2', 'p', 'figure', 'p', 'p']
         for figure in figures:
             image = figure.find('h:img', ns)
             path = image.get('src')
@@ -119,7 +131,9 @@ def test_quality_issue_has_compact_toc_and_structured_articles(tmp_path: Path) -
         titles = nav.findall(".//h:nav/h:ol/h:li/h:ol/h:li/h:a", ns)
         assert len(sections) == 2 and len(titles) == 4
         assert all(len(n.text) <= 72 and n.text.endswith("…") for n in titles)
-        assert not nav.findall(".//h:p", ns)
+        issue_date = nav.find(".//h:p[@class='issue-date']", ns)
+        assert issue_date is not None and issue_date.text == "4 September 2026"
+        assert all(section.find("h:a", ns).get("class") == "section-label" for section in sections)
         for link in nav.findall(".//h:a", ns):
             path, _, anchor = link.get("href").partition("#")
             page = ET.fromstring(archive.read("EPUB/" + path))
@@ -128,9 +142,44 @@ def test_quality_issue_has_compact_toc_and_structured_articles(tmp_path: Path) -
         text = archive.read("EPUB/section-001-raspberry-pi.xhtml").decode()
         assert edition.items[0].title in text
         assert "<pre><code>" in text and "<h3>The little language</h3>" in text
-        assert "Ada Lovelace" in text and "~1 min" in text
+        assert "Raspberry Pi · 4 September 2026 · ~1 min" in text
+        title_page = ET.fromstring(archive.read("EPUB/title.xhtml"))
+        assert title_page.find(".//h:h1", ns).text == "agu"
         assert "white-space: pre-wrap" in archive.read("EPUB/style.css").decode()
         assert not any(n.endswith((".jpg", ".png", ".jpeg")) for n in archive.namelist())
+
+
+def test_canonical_edition_presentation_contract(tmp_path: Path) -> None:
+    item = replace(sample_item(), section="Science", estimated_reading_minutes=3)
+    edition = replace(sample_edition(), items=(item,))
+    issue = build_epub(edition, _publication(tmp_path), tmp_path / "contract.epub")
+    ns = {"h": "http://www.w3.org/1999/xhtml"}
+
+    with ZipFile(issue) as archive:
+        title = ET.fromstring(archive.read("EPUB/title.xhtml"))
+        assert title.find(".//h:h1", ns).text == "agu"
+        title_meta = " ".join(title.find(".//h:p[@class='meta']", ns).itertext())
+        assert "Issue date: 4 September 2026" in title_meta
+        assert "Estimated reading time: 3 min" in title_meta
+
+        nav = ET.fromstring(archive.read("EPUB/nav.xhtml"))
+        assert nav.find(".//h:p[@class='issue-date']", ns).text == "4 September 2026"
+        assert nav.find(".//h:nav/h:h1", ns).text == "Contents"
+        section_link = nav.find(".//h:nav/h:ol/h:li/h:a", ns)
+        assert section_link.text == "Science" and section_link.get("class") == "section-label"
+
+        page = ET.fromstring(archive.read("EPUB/section-001-science.xhtml"))
+        heading = page.find(".//h:main/h:h1", ns)
+        assert heading.text == "Science" and heading.get("class") == "section-label"
+        article = page.find(".//h:article", ns)
+        assert article.find("h:h2", ns).text == "A <safe> title"
+        metadata = " ".join(article.find("h:p[@class='meta']", ns).itertext())
+        assert metadata == "Example Source · 4 September 2026 · ~3 min"
+        assert article.findall("h:p", ns)[1].text == "Readable & safe."
+        assert article.find("h:p[@class='source-link']/h:a", ns).text == "Read original"
+        assert article.find("h:figure", ns) is None
+        assert [node.tag.rsplit("}", 1)[-1] for node in article] == ["h2", "p", "p", "p"]
+        assert "font-weight: 700" in archive.read("EPUB/style.css").decode()
 
 
 def test_epub_is_deterministic_and_has_required_structure(tmp_path: Path) -> None:
@@ -148,8 +197,7 @@ def test_epub_is_deterministic_and_has_required_structure(tmp_path: Path) -> Non
         nav = archive.read("EPUB/nav.xhtml").decode()
         section = archive.read("EPUB/section-001-example-source.xhtml").decode()
         assert "Example Source" in nav and "A &lt;safe&gt; title" in nav
-        assert "Ada Lovelace" in section
-        assert "~1 min" in section
+        assert "Example Source · 4 September 2026 · ~1 min" in section
         assert "Read original" in section
 
 

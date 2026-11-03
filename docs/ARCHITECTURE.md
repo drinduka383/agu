@@ -24,11 +24,21 @@ The Pi can run this pipeline: three feeds, bounded HTTP concurrency, SQLite, and
 
 Use plain dataclasses:
 
-- `Item`: source identity/priority, source item ID, canonical URL, title, author, UTC publication/first-seen timestamps, cleaned XHTML, full-feed-content flag, estimated reading minutes, and an optional `ArticleImage`.
-- `ArticleImage`: source URL, alt text, caption/credit text, and (after successful validation) bytes, MIME type, and dimensions. Its local filename is derived from the processed image hash. This is transient publication data, not a new database table.
-- `Edition`: deterministic ID, profile name, generation timestamp, publication date, optional future target minutes, and ordered selected items. Source names currently define its ordered sections.
+- `Item`: source identity/priority, source item ID, canonical URL, title, author, UTC publication/first-seen timestamps, cleaned XHTML, full-feed-content flag, estimated reading minutes, optional `ArticleImage`, and an optional publication section label.
+- `ArticleImage`: source URL, alt text, caption/credit text, and validated bytes, MIME type, and dimensions. Its local filename is derived from the processed image hash.
+- `Edition`: deterministic ID, profile name, generation timestamp, publication date, optional target minutes, and ordered selected items. Explicit section labels define publication sections; source names are the compatibility fallback for historical and live inputs.
 
-The core does not expose feedparser objects, HTTP responses, SQL rows, Kindle addresses, or Dropbox tokens. `Edition` prevents EPUB generation from treating the product as an arbitrary list of feed entries without introducing an editorial framework.
+The core does not expose feedparser objects, HTTP responses, SQL rows, delivery addresses, or service credentials. `Edition` is the single input to the canonical EPUB renderer.
+
+## Deterministic-alpha boundaries
+
+`ReaderProfile` is an agu-owned editorial model containing structured location, reading languages, a reading-time range, broad and specific 0–3 interest weights, exclusions, world-news appetite, and explicit local-news policy/useful categories. The existing selector consumes its compatibility fields unchanged.
+
+Tally is not part of agu architecture. Its first-alpha responses were temporary bootstrap data only. Future onboarding will be an agu-owned setup page writing agu-owned profile storage; that UI and storage are outside this milestone. Delivery configuration is separate from editorial personalization.
+
+Every reader-facing edition, regardless of whether its stories came from live feeds, frozen fixtures, manual work, deterministic discovery, or later treatment stages, passes through the same `Edition` → EPUB renderer. The renderer presents the publication and never profile explanations, selection reasons, or other internal editorial reasoning.
+
+The next intended boundary is `ReaderProfile` → deterministic `DiscoveryPlan`. `DiscoveryPlan` is not implemented here.
 
 ## Phase 2A.1 editorial boundary
 
@@ -42,12 +52,10 @@ reader TOML + annotated source-document fixtures
     -> ordered EditionItem plans + separate development report
 ```
 
-- `ReaderProfile`: target minutes, location, interest importance 1/2/3, optional
-  nearby-region labels, preferred-source IDs, and declared tool labels. No accounts, subscriptions,
-  source-count cap, or persistent reader history.
+- `ReaderProfile`: agu-owned location, language, reading-time, weighted-interest, exclusion, world-news, and local-information policy. Compatibility fields preserve the frozen selector's current inputs. Delivery and account data do not belong in this model.
 - `Story`: stable event ID, title, original `Item` records, topic/location labels,
   scope, public importance, confidence, and costed `PresentationOption` values.
-  Broader-consequence labels and utility applicability (topics, places, tools)
+  Broader-consequence labels, utility kinds, and utility applicability (topics, places, tools)
   distinguish significance/usefulness from topic match. Optional `context_for`
   event IDs let context compete only after a related story earns space.
   Only explicit identical event IDs merge; conflicting annotations are rejected.
@@ -63,14 +71,17 @@ reader TOML + annotated source-document fixtures
   Markdown, independent of argparse/terminal state in the selector itself.
 
 Admission cannot be purchased with freshness or source affinity. A small topic
-table makes broad interest weaker than explicit narrower interest; utility needs
-separately declared applicability. Global scope alone does not establish public
+table makes broad interest weaker than explicit narrower interest; a level-3
+registered narrow interest can establish admission. Utility needs separately
+declared applicability, with a practical affected-location fallback for actionable
+local information. Global scope alone does not establish public
 priority. Greedy marginal assembly discounts repeated broad topic families and
-compares additions with depth upgrades. New stories enter at their least-cost
+compares additions with depth upgrades. Saturation remains soft; time cost and
+the quality floor relax only while larger editions retain substantial spare budget. New stories enter at their least-cost
 supplied responsible treatment. No evictions or fixed category quotas are used.
 The target allows underfill and a quality-gated 5% overrun capped at 60 seconds.
 This favors continuity, not a global numeric optimum or a universal subset rule.
-The policy and observed choices are in [PHASE_2A_1.md](PHASE_2A_1.md).
+The original policy is in [PHASE_2A_1.md](PHASE_2A_1.md); the bounded real-data calibration is in [PHASE_2A_2.md](PHASE_2A_2.md).
 
 Future source adapters can continue producing `Item`; an annotation/grouping
 stage can supply `Story` without changing extraction/storage. Before using this
@@ -88,7 +99,7 @@ plugin framework, additional dependency, or delivery coupling is required now.
 - `models.py`: source, publication, reader-profile, story, and edition-choice dataclasses.
 - `storage.py`: SQLite schema and transactions; source fetch state and item identity/fingerprint.
 - `select.py`: legacy live time window, source priority, stable tie-breaks, deduplication, and a safety limit.
-- `editorial.py` / `editorial_demo.py`: the separate Phase 2A.1 admission/composition experiment and debug/comparison runner.
+- `editorial.py` / `editorial_demo.py`: the separate Phase 2A.2 calibrated admission/composition experiment and debug/comparison runner.
 - `epub.py`: render and package a self-contained EPUB 3.3.
 - `pipeline.py`: callable application orchestration across ingestion, persistence, selection, and publication.
 - `cli.py`: parse arguments/configuration, configure logs, invoke the pipeline, and choose exit status.

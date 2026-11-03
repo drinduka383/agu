@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 from ereader_digest.phase2b_prepare import (
+    KALLXO_SYNDICATION_FOOTER,
     PreparationError,
+    _publication_text,
     prepare_rows,
     write_prepared,
 )
@@ -149,6 +151,27 @@ def test_preparation_preserves_exact_text_costs_and_explicit_representative():
     assert elife_story.needs_review == ("publication_time",)
     assert elife_story.automatic_selection_blocks == ("date_interval_crosses_window",)
     assert not elife_story.selector_ready
+
+
+def test_kallxo_syndication_footer_removal_is_exact_and_bounded():
+    title = "Moti për sot"
+    canonical_url = "https://kallxo.com/lajm/moti-per-sot-655/"
+    body = "<p>" + "fjalë " * 89 + "</p>" + (
+        f'<p>The post <a href="{canonical_url}">{title}</a> appeared first on '
+        '<a href="https://kallxo.com">Raporto Korrupsionin! KALLXO.com</a>.</p>'
+    )
+    row = {
+        "id": "402bf2d86c3fa88d769a68c6e977d3d621ecc74a865c52903301e57233166646",
+        "source_id": "kallxo",
+        "canonical_url": canonical_url,
+        "title": title,
+    }
+
+    cleaned = _publication_text(row, body)
+
+    assert cleaned == "<p>" + "fjalë " * 89 + "</p>"
+    assert KALLXO_SYNDICATION_FOOTER.search(cleaned) is None
+    assert _publication_text({**row, "id": "unreviewed-document"}, body) == body
 
 
 def test_prepared_serialization_is_deterministic(tmp_path):

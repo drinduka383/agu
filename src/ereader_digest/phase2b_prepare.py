@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .editorial import family
 from .models import Item, PresentationOption, Story
@@ -66,6 +66,28 @@ SOURCE_USAGE = {
     "sciencedaily-top-science": ("feed-summary-only", "linked-full-text-prohibited"),
     "motorsport-week-f1": ("feed-full-or-substantial", "reuse-rights-unresolved"),
 }
+
+# Bounded publication-preparation corrections approved for the frozen Phase 2B
+# fixture. Stable snapshot IDs ensure no other KALLXO document changes implicitly.
+KALLXO_FOOTER_CORRECTIONS = {
+    "402bf2d86c3fa88d769a68c6e977d3d621ecc74a865c52903301e57233166646": (101, 89),
+    "56377f8cc31dbcfa61024ef5adcf4a9534a08d3e191cc84bcfc9c330650ecde2": (249, 224),
+    "7f64fc5ad8829303e7028e2fa1956d38c5fbf68674d21a42b127c407f0dc7666": (575, 557),
+    "82ba0409d209f591a782d2e09b99ea0490cfe25261388437595ff31eb10c21c2": (1307, 1284),
+    "9d1d4b1c33c808145ed518941b31e6e91c1be187ee52ab9f4dfec6b1e9a976cb": (359, 331),
+    "a0238c73680558e5d33a5590f821a74132e9c977abb89ef31d8ffea30d864117": (924, 897),
+    # Sep 9 control fixture: the same established KALLXO footer cleanup.
+    "1cf7ccf1164303d85ed9876b32d896b95bc927b11846b0a8935c51f463fe55a0": (624, 604),
+    "53b24568ef6782a153aeb5b1d31b8ad4e8ea682ef3c60955580b43db5eb3bdf8": (285, 263),
+    "720a52dcec63b21d2eb5343003d47f9110208f0ba6b1ae880a7addff7bb2ef24": (672, 648),
+    "832fdd415b5d14235db33bc5362e13c20fc79560538af3a0e56f9d858105f753": (295, 275),
+    "8c2cfccea9ec68f35c9a84e579de7e53798268d40b9e89c5c91fbb39c8643185": (925, 902),
+}
+KALLXO_SYNDICATION_FOOTER = re.compile(
+    r'<p>The post <a href="(?P<url>[^"]+)">(?P<title>.*?)</a> appeared first on '
+    r'<a href="https://kallxo\.com">Raporto Korrupsionin! KALLXO\.com</a>\.</p>\s*$',
+    re.DOTALL,
+)
 
 
 class PreparationError(RuntimeError):
@@ -140,6 +162,7 @@ def prepare_snapshot(
     annotations_path: Path,
     events_path: Path,
     output_path: Path | None = None,
+    publication_cleaner: Callable[[str, str | None], str] | None = None,
 ) -> PreparationResult:
     replay = replay_snapshot(snapshot_path)
     rows = [json.loads(line) for line in (snapshot_path / "candidates.jsonl").read_text(
@@ -149,7 +172,8 @@ def prepare_snapshot(
     events = _load_toml(events_path, "events")
     manifest = json.loads((snapshot_path / "manifest.json").read_text(encoding="utf-8"))
     result = prepare_rows(
-        rows, annotations, events, replay["snapshot_id"], manifest["window_start"], manifest["cutoff"]
+        rows, annotations, events, replay["snapshot_id"], manifest["window_start"], manifest["cutoff"],
+        publication_cleaner=publication_cleaner,
     )
     if output_path is not None:
         write_prepared(result, output_path)
@@ -175,6 +199,8 @@ def prepare_rows(
     snapshot_id: str,
     window_start: str,
     cutoff: str,
+    *,
+    publication_cleaner: Callable[[str, str | None], str] | None = None,
 ) -> PreparationResult:
     if annotation_data.get("snapshot_id") != snapshot_id or event_data.get("snapshot_id") != snapshot_id:
         raise PreparationError("review files do not match the frozen snapshot")
@@ -191,7 +217,9 @@ def prepare_rows(
     documents: dict[str, PreparedDocument] = {}
     rejections: list[dict[str, str]] = []
     for row in rows:
-        document, reason = _prepare_document(row, parsed_window_start, parsed_cutoff)
+        document, reason = _prepare_document(
+            row, parsed_window_start, parsed_cutoff, publication_cleaner
+        )
         if document is None:
             rejections.append({"candidate_id": row["id"], "reason": reason or "unusable_body"})
         else:
@@ -291,14 +319,20 @@ def prepare_rows(
 
 
 def _prepare_document(
-    row: dict[str, Any], window_start: datetime, cutoff: datetime
+    row: dict[str, Any],
+    window_start: datetime,
+    cutoff: datetime,
+    publication_cleaner: Callable[[str, str | None], str] | None = None,
 ) -> tuple[PreparedDocument | None, str | None]:
     body = row.get("body_html")
     if not isinstance(body, str):
         return None, "unusable_body"
     if hashlib.sha256(body.encode()).hexdigest() != row.get("body_sha256"):
         raise PreparationError(f"candidate body checksum mismatch: {row.get('id')}")
-    if not _plain_text(body):
+    publication_text = _publication_text(row, body)
+    if publication_cleaner is not None:
+        publication_text = publication_cleaner(publication_text, row.get("canonical_url"))
+    if not _plain_text(publication_text):
         return None, "unusable_body"
     source_id = row.get("source_id")
     if source_id not in SOURCE_USAGE:
@@ -331,7 +365,7 @@ def _prepare_document(
         raise PreparationError(f"exact candidate cannot carry a date interval: {row.get('id')}")
     elif published_at < window_start or published_at > cutoff:
         raise PreparationError(f"candidate timestamp is outside the snapshot window: {row.get('id')}")
-    words = _word_count(body)
+    words = _word_count(publication_text)
     if words == 0:
         return None, "unusable_body"
     required = ("id", "source_name", "canonical_url", "title", "published_at",
@@ -358,14 +392,35 @@ def _prepare_document(
         published_interval_end=row.get("published_interval_end"),
         window_membership=row.get("window_membership"), source_language=row["source_language"],
         entry_language=row.get("entry_language"), categories=tuple(row.get("categories") or ()),
-        body_kind=row["body_kind"], publication_text=body,
-        publication_text_sha256=row["body_sha256"], word_count=words,
+        body_kind=row["body_kind"], publication_text=publication_text,
+        publication_text_sha256=hashlib.sha256(publication_text.encode()).hexdigest(), word_count=words,
         reading_seconds=max(1, math.ceil(words * 60 / WORDS_PER_MINUTE)),
         publication_length_class=length_class,
         standard_treatment_eligible=not treatment_reasons,
         standard_treatment_reasons=tuple(treatment_reasons),
         usage_constraints=usage_constraints, provenance=dict(row["provenance"]),
     ), None
+
+
+
+def _publication_text(row: dict[str, Any], body: str) -> str:
+    expected_counts = KALLXO_FOOTER_CORRECTIONS.get(row.get("id"))
+    if expected_counts is None:
+        return body
+    if row.get("source_id") != "kallxo":
+        raise PreparationError(f"approved KALLXO correction has wrong source: {row.get('id')}")
+    match = KALLXO_SYNDICATION_FOOTER.search(body)
+    if match is None:
+        raise PreparationError(f"approved KALLXO syndication footer is missing: {row.get('id')}")
+    if match.group("url") != row.get("canonical_url"):
+        raise PreparationError(f"KALLXO syndication footer URL mismatch: {row.get('id')}")
+    if _plain_text(match.group("title")) != row.get("title"):
+        raise PreparationError(f"KALLXO syndication footer title mismatch: {row.get('id')}")
+    publication_text = body[:match.start()].rstrip()
+    before_words, after_words = expected_counts
+    if _word_count(body) != before_words or _word_count(publication_text) != after_words:
+        raise PreparationError(f"KALLXO syndication footer word-count mismatch: {row.get('id')}")
+    return publication_text
 
 
 
@@ -423,6 +478,7 @@ def _prepare_story(
         options=(PresentationOption("standard", representative.reading_seconds),),
         broader_consequences=tuple(annotation["broader_consequences"]),
         utility_level=annotation["utility_level"],
+        utility_kinds=tuple(annotation["utility_kinds"]),
         utility_topics=tuple(annotation["utility_topics"]),
         utility_locations=tuple(annotation["utility_locations"]),
         utility_tools=tuple(annotation["utility_tools"]),

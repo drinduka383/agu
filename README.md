@@ -61,7 +61,7 @@ applicability; they are not detected from the machine or required profile fields
 Presentation costs and candidate annotations are authored test inputs. The
 experiment allocates brief/standard/deep options but does not rewrite prose or
 produce a personalized EPUB yet. The live build command above is unchanged.
-See [the Phase 2A.1 policy, findings, and limitations](docs/PHASE_2A_1.md).
+See [the Phase 2A.1 policy, findings, and limitations](docs/PHASE_2A_1.md). The corrected real-source Phase 2B selection and development EPUB are documented in [the Step 5 publication report](docs/PHASE_2B_PUBLICATION.md). The unchanged-method Sep 9 replay is documented in [the control-edition report](docs/PHASE_2B_CONTROL_2026-09-09.md).
 
 ## Test and validate
 
@@ -93,6 +93,12 @@ Open the issue from a file manager, or with Calibre:
 ebook-viewer output/agu-morning-edition-YYYY-MM-DD.epub
 ```
 
+## Workspaces
+
+See [the workspace guide](docs/WORKSPACE.md) for the native agu and Ka’agu worktree layout, shared code, captured snapshots, offline replay, and generated-output policy.
+
+The experimental provider-neutral, no-Kagi/no-LLM workflow is documented in [Autonomous curiosity edition](docs/AUTONOMOUS_CURIOSITY.md) and is available as `agu morning --profile <reader.toml>`.
+
 ## Architecture
 
 The distribution and primary command are named `agu`. The Python package remains
@@ -119,8 +125,11 @@ and the renderer still support full code. The rebuilt sample estimates 6 minutes
 from its new text. See the [Phase 1.6 report](docs/PHASE_1_6.md) and the historical
 [first Kobo findings](docs/PHASE_1_5.md). Phase 2B has a frozen,
 replay-verified [real morning snapshot](docs/PHASE_2B_SNAPSHOT.md) and a
-[reviewed 48-Story candidate set](docs/PHASE_2B_PREPARATION.md). Editorial
-selection remains behind the next review gate.
+[reviewed 48-Story candidate set](docs/PHASE_2B_PREPARATION.md). One bounded
+[Phase 2A.2 policy calibration](docs/PHASE_2A_2.md) used the same exact 18-Story
+ready pool, profiles, costs, and budgets. The updated
+[deterministic 8/12/20-minute report](docs/PHASE_2B_SELECTION.md) passes the
+policy-review gate. Publication resolution and EPUB generation have not begun.
 
 Review bundles are named `review/phase-<PHASE>-review.zip`; the developer commands
 above replace the former phase-specific packaging command.
