@@ -20,6 +20,7 @@ dependencies = [
 dev = ["pytest>=8,<9"]
 
 [project.scripts]
+agu-delivery = "ereader_digest.delivery_setup:main"
 agu = "ereader_digest.kaagu.autonomous:main"
 ereader-digest = "ereader_digest.cli:main"
 kaagu = "ereader_digest.kaagu.cli:main"

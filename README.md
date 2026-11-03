@@ -133,3 +133,5 @@ policy-review gate. Publication resolution and EPUB generation have not begun.
 
 Review bundles are named `review/phase-<PHASE>-review.zip`; the developer commands
 above replace the former phase-specific packaging command.
+
+Self-hosted Kobo delivery now has a saved per-reader setup CLI, `agu-delivery`, separate from editorial profiles and generation. See [self-hosted Kobo setup](docs/SELF_HOSTED_KOBO_SETUP.md) for library initialization, preflight, publication and the remaining physical-device gate.

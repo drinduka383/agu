@@ -27,6 +27,8 @@ Completed:
 
 Current approved phase: **bounded private alpha**
 
+**Current priority override:** The user has authorized self-hosted wireless delivery and profile-to-delivery setup on the delivery branch. Prefer ordinary stock Kobo Sync, preserve normal Kobo purchases, and retain the free self-hosted path regardless of optional commercial licensing. Do not change editorial algorithms or native agu/main. Physical device settings still require explicit approval. See [self-hosted Kobo setup](docs/SELF_HOSTED_KOBO_SETUP.md). The earlier delivery deferrals below are historical and do not block this authorized work.
+
 Current authorization: **Implement the first coherent bounded discovery/editorial vertical slice**, per the explicit 2026-09-12 user assignment and [Product thesis](docs/PRODUCT_THESIS.md). This supersedes the prior stop-before-DiscoveryPlan gate.
 
 Preserve canonical ReaderProfile and Edition/EPUB and the frozen Sep 8/Sep 9 controls. Credential-free heterogeneous discovery, replayable snapshots, deterministic treatment, continuity, diagnostics and optional bounded images are authorized. Delivery, deployment, accounts, onboarding UI and ML remain outside scope.
