@@ -253,6 +253,7 @@ def test_contents_page_renders_upright_numbered_index_with_metadata(tmp_path: Pa
         assert [n.text for n in contents.findall(".//h:td[@class='toc-num']", ns)] == ["01", "02"]
         metas = [n.text for n in contents.findall(".//h:span[@class='toc-meta']", ns)]
         assert metas == ["Radio Evropa e Lirë · Shqip · ~2 min", "Sixth Tone · ~3 min"]
+        assert ".toc-link { display: block; font-family: sans-serif;" in archive.read("EPUB/style.css").decode()
         for link in contents.findall(".//h:a", ns):
             path, _, anchor = link.get("href").partition("#")
             page = ET.fromstring(archive.read("EPUB/" + path))

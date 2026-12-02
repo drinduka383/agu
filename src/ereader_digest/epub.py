@@ -67,7 +67,7 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 0.14em; }
 .contents-list { width: 100%; border-collapse: collapse; margin: 0 0 0.4em; }
 .contents-list td { vertical-align: top; padding: 0.35em 0; }
 .toc-num { width: 2.1em; padding-right: 0.45em; font-family: sans-serif; font-size: 0.85em; color: #666; }
-.toc-link { display: block; font-weight: 700; line-height: 1.3; }
+.toc-link { display: block; font-family: sans-serif; font-weight: 700; line-height: 1.3; }
 .toc-meta { display: block; font-size: 0.85em; color: #555; margin-top: 0.12em; }
 """.strip()
 
