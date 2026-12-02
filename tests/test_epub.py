@@ -109,7 +109,7 @@ def test_images_are_local_manifested_decodable_and_deterministic(tmp_path):
         figures = root.findall('.//h:figure', ns)
         assert len(figures) == 2
         first_article = root.find('.//h:article', ns)
-        assert [node.tag.rsplit('}', 1)[-1] for node in first_article] == ['h2', 'p', 'figure', 'p', 'p']
+        assert [node.tag.rsplit('}', 1)[-1] for node in first_article] == ['div', 'h2', 'p', 'figure', 'p', 'p']
         for figure in figures:
             image = figure.find('h:img', ns)
             path = image.get('src')
@@ -180,7 +180,7 @@ def test_canonical_edition_presentation_contract(tmp_path: Path) -> None:
         assert article.findall("h:p", ns)[1].text == "Readable & safe."
         assert article.find("h:p[@class='source-link']/h:a", ns).text == "Read original"
         assert article.find("h:figure", ns) is None
-        assert [node.tag.rsplit("}", 1)[-1] for node in article] == ["h2", "p", "p", "p"]
+        assert [node.tag.rsplit("}", 1)[-1] for node in article] == ["div", "h2", "p", "p", "p"]
         assert "font-weight: 700" in archive.read("EPUB/style.css").decode()
 
 
