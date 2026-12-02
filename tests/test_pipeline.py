@@ -116,6 +116,8 @@ def test_full_feed_content_retains_publication_structure(tmp_path: Path, monkeyp
         assert not root.findall(".//h:pre", ns)
         assert not root.findall(".//h:figure", ns)
         assert "This article includes a code example in the original source." in body
-        assert len(root.findall(".//h:ul/h:li", ns)) == 5
+        assert not root.findall(".//h:ul", ns)
+        assert not root.findall(".//h:ol", ns)
+        assert "A visualization scientist; A test director; An engineer; An accessibility researcher; A consultant." in body
         for residue in ("figcaption", "Last Updated", "-end-", "subscribe", "pre-production"):
             assert residue not in body

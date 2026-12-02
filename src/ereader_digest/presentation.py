@@ -10,7 +10,84 @@ from .models import Item
 
 _EMPHASIS = {"strong", "b", "em", "i"}
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+_BLOCK_CHILDREN = _HEADINGS | {"p", "div", "blockquote", "pre", "figure"}
 _CODE_NOTE = "This article includes a code example in the original source."
+
+
+def _append_inline_contents(target: lxml_html.HtmlElement, source: lxml_html.HtmlElement) -> None:
+    if source.text:
+        if len(target):
+            target[-1].tail = (target[-1].tail or "") + source.text
+        else:
+            target.text = (target.text or "") + source.text
+    for child in list(source):
+        target.append(child)
+
+
+def _flatten_lists_to_prose(tree: lxml_html.HtmlElement) -> None:
+    """Convert bulleted and numbered lists into calm newspaper paragraphs."""
+    for lst in reversed(list(tree.iter("ul", "ol"))):
+        parent = lst.getparent()
+        if parent is None:
+            continue
+        items = [
+            child
+            for child in lst
+            if child.tag == "li" and (child.text_content().strip() or len(child))
+        ]
+        if not items:
+            lst.drop_tree()
+            continue
+
+        short_phrases = (
+            len(items) >= 2
+            and all(
+                not any(desc.tag in _BLOCK_CHILDREN for desc in li.iterdescendants())
+                and len(li.text_content().split()) <= 8
+                and not re.search(r"[.!?。！？][\"'”’\)\]]*$", li.text_content().strip())
+                for li in items
+            )
+        )
+
+        replacements: list[lxml_html.HtmlElement] = []
+        if short_phrases:
+            paragraph = lxml_html.Element("p")
+            for index, li in enumerate(items):
+                if index > 0:
+                    if len(paragraph):
+                        paragraph[-1].tail = (paragraph[-1].tail or "").rstrip() + "; "
+                    else:
+                        paragraph.text = (paragraph.text or "").rstrip() + "; "
+                _append_inline_contents(paragraph, li)
+            if len(paragraph):
+                paragraph[-1].tail = (paragraph[-1].tail or "").rstrip() + "."
+            else:
+                paragraph.text = (paragraph.text or "").rstrip() + "."
+            replacements.append(paragraph)
+        else:
+            for li in items:
+                if any(child.tag == "p" for child in li):
+                    if (li.text or "").strip():
+                        lead = lxml_html.Element("p")
+                        lead.text = li.text
+                        replacements.append(lead)
+                    for child in list(li):
+                        if child.tag == "p":
+                            replacements.append(child)
+                        else:
+                            wrap = lxml_html.Element("p")
+                            wrap.append(child)
+                            replacements.append(wrap)
+                else:
+                    paragraph = lxml_html.Element("p")
+                    _append_inline_contents(paragraph, li)
+                    replacements.append(paragraph)
+
+        if replacements:
+            replacements[-1].tail = lst.tail
+            for node in replacements:
+                lst.addprevious(node)
+        parent.remove(lst)
 
 
 def morning_item(item: Item) -> Item:
@@ -78,6 +155,7 @@ def morning_item(item: Item) -> Item:
                 link.clear(keep_tail=True)
                 link.text = "in the original source"
             link.drop_tag()
+    _flatten_lists_to_prose(tree)
     for node in reversed(list(tree.iterdescendants())):
         if node.tag not in {"br", "hr"} and not node.text_content().strip() and not len(node):
             node.drop_tree()

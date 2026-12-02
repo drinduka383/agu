@@ -236,8 +236,22 @@ def _render_block_text(block: StoryContentBlock, sources: dict[str, Item]) -> st
     return _latex_inline_xhtml(cleaned)
 
 
+_LEAD_IN_RE = re.compile(r"^([^<>:]{2,48}):\s+(.+)$", re.S)
+
+
+def _with_bold_lead_in(rendered: str) -> str:
+    """Turn 'Label: detail...' into a newspaper bold lead-in without rewriting prose."""
+    match = _LEAD_IN_RE.match(rendered)
+    if not match:
+        return rendered
+    label, rest = match.group(1).strip(), match.group(2)
+    if label.casefold() in {"http", "https"} or len(label.split()) > 6:
+        return rendered
+    return f"<strong>{label}:</strong> {rest}"
+
+
 def render_story_xhtml(story: Story) -> str:
-    """Render a structured Story (Kagi or research record) to clean e-ink XHTML."""
+    """Render a structured Story as calm newspaper prose (no bullet or numbered lists)."""
     sources = {item.key: item for item in story.source_items}
     blocks = [block for block in story.content_blocks if block.kind != "sources" and block.text.strip()]
     output: list[str] = []
@@ -248,49 +262,32 @@ def render_story_xhtml(story: Story) -> str:
             label = f"<strong>{html.escape(block.heading)}:</strong> " if block.heading else ""
             output.append(f'<p class="summary">{label}{rendered}</p>')
 
-    technical = [b for b in blocks if b.kind == "technical_detail"]
-    if technical:
-        output.append('<section><h3 class="editorial-label">Technical details</h3><ul>')
-        output.extend(f"<li>{_render_block_text(b, sources)}</li>" for b in technical)
-        output.append("</ul></section>")
+    for kind in ("technical_detail", "scientific_detail", "talking_point"):
+        for block in blocks:
+            if block.kind == kind:
+                rendered = _with_bold_lead_in(_render_block_text(block, sources))
+                output.append(f"<p>{rendered}</p>")
 
-    scientific = [b for b in blocks if b.kind == "scientific_detail"]
-    if scientific:
-        output.append('<section><h3 class="editorial-label">Scientific significance</h3><ul>')
-        output.extend(f"<li>{_render_block_text(b, sources)}</li>" for b in scientific)
-        output.append("</ul></section>")
-
-    talking = [b for b in blocks if b.kind == "talking_point"]
-    if talking:
-        output.append('<ul class="key-facts">')
-        output.extend(f"<li>{_render_block_text(b, sources)}</li>" for b in talking)
-        output.append("</ul>")
-
-    timeline = [b for b in blocks if b.kind == "timeline"]
-    if timeline:
-        output.append('<section class="timeline"><h3>Timeline</h3><ol>')
-        for block in timeline:
+    for block in blocks:
+        if block.kind == "timeline":
             date_label = html.escape(block.display_date or "")
             date_attr = f' datetime="{html.escape(block.iso_date, quote=True)}"' if block.iso_date else ""
-            when = f"<time{date_attr}>{date_label}</time> — " if date_label else ""
-            output.append(f"<li>{when}{_render_block_text(block, sources)}</li>")
-        output.append("</ol></section>")
+            when = f"<strong><time{date_attr}>{date_label}</time>:</strong> " if date_label else ""
+            output.append(f"<p>{when}{_render_block_text(block, sources)}</p>")
 
-    perspectives = [b for b in blocks if b.kind == "perspective"]
-    if perspectives:
-        output.append("<section><h3>Perspectives</h3>")
-        output.extend(f"<p>{_render_block_text(b, sources)}</p>" for b in perspectives)
-        output.append("</section>")
+    for block in blocks:
+        if block.kind == "perspective":
+            output.append(f"<p>{_with_bold_lead_in(_render_block_text(block, sources))}</p>")
 
     for block in blocks:
         if block.kind in {"background", "context"}:
             heading = block.heading or ("Background" if block.kind == "background" else "Context")
-            output.append(f"<h3>{html.escape(heading)}</h3>")
-            output.append(f"<p>{_render_block_text(block, sources)}</p>")
+            prefix = f"<strong>{html.escape(heading)}:</strong> " if heading else ""
+            output.append(f"<p>{prefix}{_render_block_text(block, sources)}</p>")
 
-    quotes = [b for b in blocks if b.kind == "quote"]
-    for block in quotes:
-        output.append(f"<blockquote><p>{_render_block_text(block, sources)}</p></blockquote>")
+    for block in blocks:
+        if block.kind == "quote":
+            output.append(f"<blockquote><p>{_render_block_text(block, sources)}</p></blockquote>")
 
     attribution = _plos_attribution(story)
     if attribution:

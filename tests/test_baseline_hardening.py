@@ -191,3 +191,33 @@ def test_supplemental_packaged_default_config_and_normalizers() -> None:
     assert editorial_information_value(stories[0])["level"] in {"supported", "substantial"}
     assert "Compliant Tendon" not in render_story_xhtml(stories[0])  # title rendered by epub.py, body by story_render
     assert "92% success" in render_story_xhtml(stories[0])
+
+
+def test_structured_story_renders_as_calm_newspaper_prose_without_lists() -> None:
+    from ereader_digest.models import PresentationOption, Story, StoryContentBlock
+
+    story = Story(
+        id="story:newspaper",
+        title="RISC-V verification reaches 2.0",
+        source_items=(_item("s1", "RISC-V 2.0"),),
+        topics=("risc_v",),
+        locations=(),
+        scope="global",
+        public_importance=2,
+        confidence=3,
+        options=(PresentationOption("standard", 60),),
+        content_blocks=(
+            StoryContentBlock("summary", "The open-source verification suite reached version 2.0."),
+            StoryContentBlock("technical_detail", "Pipeline checks: Automated equivalence checks cover RV64GC stages."),
+            StoryContentBlock("talking_point", "Nineteen universities adopted the open toolchain."),
+            StoryContentBlock("timeline", "Initial specification published.", display_date="March 2024", iso_date="2024-03"),
+            StoryContentBlock("background", "The effort began as an academic verification kit."),
+        ),
+    )
+    xhtml = render_story_xhtml(story)
+    assert "<ul>" not in xhtml and "<ol>" not in xhtml and "<li>" not in xhtml
+    assert "<h3>" not in xhtml
+    assert "<strong>Pipeline checks:</strong>" in xhtml
+    assert '<strong><time datetime="2024-03">March 2024</time>:</strong>' in xhtml
+    assert "<strong>Background:</strong>" in xhtml
+    assert '<p class="sources">Sources: <a href="https://example.org/paper">OpenAlex</a></p>' in xhtml

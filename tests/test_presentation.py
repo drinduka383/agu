@@ -64,3 +64,22 @@ def test_trailing_website_invitation_is_removed_without_deleting_article_prose()
     _, body = present('<p>The programme will explore the Moon. For additional information on the missions, visit:</p>'
                       '<p><a href="https://example.test/mission">https://example.test/mission</a></p>')
     assert body.text_content().strip() == 'The programme will explore the Moon.'
+
+
+def test_lists_flatten_into_newspaper_prose_while_preserving_bold():
+    raw = (
+        '<p>Key developments:</p>'
+        '<ul>'
+        '<li><strong>Open labs:</strong> Hardware for robotics and EMG sensors.</li>'
+        '<li><strong>Grants:</strong> Additional funding for applied engineering.</li>'
+        '</ul>'
+        '<ol>'
+        '<li>First panelist</li><li>Second panelist</li><li>Third panelist</li>'
+        '</ol>'
+    )
+    _, body = present(raw)
+    assert not body.findall('.//ul')
+    assert not body.findall('.//ol')
+    assert [el.text for el in body.findall('.//strong')] == ['Open labs:', 'Grants:']
+    paragraphs = [p.text_content().strip() for p in body.findall('p')]
+    assert 'First panelist; Second panelist; Third panelist.' in paragraphs

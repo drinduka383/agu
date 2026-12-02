@@ -18,18 +18,18 @@ from .reading_time import normalize_language_tag
 _PUBLICATION_TITLE = "agu"
 
 _CSS = """
-body { font-family: serif; line-height: 1.45; margin: 5%; }
+body { font-family: serif; line-height: 1.5; margin: 5%; }
 h1, h2 { font-family: sans-serif; line-height: 1.2; }
-h1, h2, h3 { break-after: avoid; page-break-after: avoid; }
+h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
 h1 { margin-top: 0; }
 article { margin: 0 0 1.8em; }
 article + article { border-top: 1px solid #888; padding-top: 1.4em; }
+article p { margin: 0 0 0.75em; }
+article h3, article h4 { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.3; margin: 1.1em 0 0.35em; }
 .meta { font-size: 0.85em; font-style: italic; }
 .issue-date { font-style: italic; }
 .section-label { font-weight: 700; }
-.editorial-label { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.25; margin: 0.45em 0 0.05em; }
-.editorial-label + ul { margin-top: 0.1em; margin-bottom: 0.65em; }
-.key-facts { margin: 0.25em 0 0.65em; }
+.editorial-label { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.25; margin: 0.45em 0 0.25em; }
 .source-link, .code-note { font-size: 0.9em; }
 .sources { font-size: 0.85em; margin-top: 0.6em; }
 figure { margin: 1em 0; }
@@ -38,12 +38,12 @@ figcaption { font-size: 0.85em; margin-top: 0.4em; }
 figcaption small { display: block; font-size: 0.85em; }
 pre { font-size: 0.85em; line-height: 1.2; white-space: pre-wrap; overflow-wrap: break-word; margin: 0.6em 0; }
 code, kbd, samp { font-family: monospace; }
-blockquote { margin: 0.8em 1em; padding-left: 0.8em; border-left: 2px solid #888; }
+blockquote { margin: 0.9em 1em; padding-left: 0.85em; border-left: 2px solid #888; font-style: italic; }
 nav ol { padding-left: 1.2em; margin: 0.25em 0; }
 nav > ol { list-style: none; padding-left: 0; }
 nav > ol > li { margin-bottom: 0.5em; }
 nav a { text-decoration: none; }
-a { color: inherit; text-decoration: underline; text-underline-offset: 0.12em; }
+a { color: inherit; text-decoration: underline; text-underline-offset: 0.14em; }
 """.strip()
 
 
