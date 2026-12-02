@@ -34,7 +34,7 @@ def main() -> None:
                         "assert Path(ereader_digest.__file__).resolve().is_relative_to(Path('installed').resolve())"],
                        cwd=directory, env=env, check=True)
         for command, expected in (
-            ("agu", "agu: build a local morning edition EPUB"),
+            ("agu", "agu: finite, multilingual, self-hosted morning edition"),
             ("ereader-digest", "agu: build a local morning edition EPUB"),
             ("agu-kobo", "Self-hosted native Kobo Sync server"),
         ):

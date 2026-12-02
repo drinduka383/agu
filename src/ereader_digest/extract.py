@@ -14,6 +14,7 @@ from lxml import etree, html as lxml_html
 from .http_client import fetch_bytes, safe_error
 from .images import select_image
 from .models import FeedConfig, Item, PublicationConfig
+from .reading_time import estimate_reading_minutes as _estimate_reading_minutes
 
 logger = logging.getLogger(__name__)
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -187,8 +188,7 @@ def text_to_xhtml(value: str) -> str:
 
 
 def estimate_reading_minutes(body_xhtml: str) -> int:
-    word_count = len(re.findall(r"\b[\w'-]+\b", _xhtml_text(body_xhtml)))
-    return max(1, (word_count + 219) // 220)
+    return _estimate_reading_minutes(body_xhtml)
 
 
 def _xhtml_text(value: str) -> str:

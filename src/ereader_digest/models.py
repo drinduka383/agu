@@ -15,6 +15,9 @@ class FeedConfig:
     priority: int = 0
     extract_linked_pages: bool = False
     trusted_image_hosts: tuple[str, ...] = ()
+    language: str | None = None
+    section: str | None = None
+    topics: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +80,7 @@ class Item:
     section: str | None = None
     navigation_title: str | None = None
     publication_date_display: str | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +214,7 @@ class Story:
     provenance: tuple[StoryProvenance, ...] = ()
     image_candidates: tuple[ArticleImage, ...] = ()
     constituent_story_ids: tuple[str, ...] = ()
+    language: str | None = None
 
     @property
     def published_at(self) -> datetime:

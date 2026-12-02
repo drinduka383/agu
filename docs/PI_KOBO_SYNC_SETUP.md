@@ -7,11 +7,21 @@ central account.
 
 ## 1. Initialize and publish an edition
 
+You can invoke the Kobo server either as `agu kobo ...` or `agu-kobo ...`:
+
 ```bash
-agu-kobo init --store ~/.local/share/agu/kobo
-agu-kobo publish --store ~/.local/share/agu/kobo \
+agu kobo init --store ~/.local/share/agu/kobo
+
+# Option A: Build today's edition and publish it straight into the Kobo store:
+agu build --config agu.toml --publish-kobo ~/.local/share/agu/kobo
+
+# Option B: Publish any existing EPUB file manually:
+agu kobo publish --store ~/.local/share/agu/kobo \
   --epub output/agu-morning.epub --date 2026-12-02
 ```
+
+Tip: set `[kobo] state_dir = "~/.local/share/agu/kobo"` in `agu.toml` so a daily
+cron/systemd timer only needs to run `agu build --config agu.toml`.
 
 Publishing is idempotent: re-publishing the same profile, date, and EPUB bytes
 returns the same book ID without creating duplicates on Kobo.

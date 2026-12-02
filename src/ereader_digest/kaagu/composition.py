@@ -19,6 +19,7 @@ from ..continuity import (
     update_fingerprint,
 )
 from ..discovery import has_term, profile_topic_matches, terms as profile_terms
+from ..reading_time import effective_word_count, estimate_reading_seconds
 from .adapter import canonical_source_url
 from ..models import (
     Edition,
@@ -1297,8 +1298,7 @@ def rendered_story_cost(story: Story) -> tuple[int, str]:
         f"{story.title} {source_name} {display_date} ~1 min {_text_content(body)} "
         f"{image.caption if image else ''} {image_credit} Read original".split()
     )
-    word_count = len(re.findall(r"\b[\w'-]+\b", rendered_text))
-    return max(1, math.ceil(word_count * 60 / 200)), body
+    return estimate_reading_seconds(rendered_text, words_per_minute=200), body
 
 
 def rendered_story_word_count(story: Story) -> int:
@@ -1313,7 +1313,7 @@ def rendered_story_word_count(story: Story) -> int:
         f"{story.title} {source_name} {display_date} ~1 min {_text_content(body)} "
         f"{image.caption if image else ''} {credit} Read original".split()
     )
-    return len(re.findall(r"\b[\w'-]+\b", text))
+    return effective_word_count(text)
 
 
 def _story_publication_date_label(story: Story) -> str:
@@ -1955,7 +1955,10 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
 
 
 def _matches_exclusion_term(term: str, content: str) -> bool:
-    return bool(re.search(rf"(?<!\w){re.escape(term.casefold())}s?(?!\w)", content))
+    folded = term.casefold()
+    if any("\u3400" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af" for ch in folded):
+        return folded in content
+    return bool(re.search(rf"(?<!\w){re.escape(folded)}s?(?!\w)", content))
 
 
 def _excluded(
@@ -2549,6 +2552,7 @@ def compose_corpus(
             has_full_feed_content=False, estimated_reading_minutes=max(1, (cost + 30) // 60),
             image=image, section=section, navigation_title=navigation_title(story.title),
             publication_date_display=_explicit_story_publication_date_label(story),
+            language=story.language or representative.language,
         ))
 
     next_history = {"schema": 1, "stories": dict(prior)}

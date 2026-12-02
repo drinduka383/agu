@@ -82,9 +82,28 @@ def compile_reader_profile(
         contextual_interests=contextual,
         enabled_providers=clean_providers,
     )
-    from .editorial import validate_profile
     validate_profile(profile)
     return profile
+
+
+def validate_profile(profile: ReaderProfile) -> None:
+    if type(profile.target_reading_minutes) is not int or profile.target_reading_minutes <= 0:
+        raise ValueError("target_reading_minutes must be a positive integer")
+    if not isinstance(profile.location, str) or not profile.location.strip():
+        raise ValueError("location must be non-empty text")
+    if not isinstance(profile.interests, dict) or any(
+        not isinstance(topic, str) or not topic.strip()
+        or type(level) is not int or level not in (1, 2, 3)
+        for topic, level in profile.interests.items()
+    ):
+        raise ValueError("interests must map topic names to importance 1, 2, or 3")
+    if len({topic.strip().casefold() for topic in profile.interests}) != len(profile.interests):
+        raise ValueError("interest names must be unique ignoring case and whitespace")
+    for values in (profile.preferred_sources, profile.nearby_regions, profile.tools):
+        if not isinstance(values, (tuple, list)) or any(
+            not isinstance(value, str) or not value.strip() for value in values
+        ):
+            raise ValueError("sources, nearby regions, and tools must be lists of non-empty text")
 
 
 def _local_information(value: LocalInformationPreferences) -> LocalInformationPreferences:

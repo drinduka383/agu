@@ -165,6 +165,8 @@ def _entry_to_item(feed: FeedConfig, entry: feedparser.FeedParserDict, now: date
             select_feed_image(entry, url, feed.url, feed.trusted_image_hosts)
             or select_image(raw_content or summary, url, feed.url, feed.trusted_image_hosts)
         ),
+        section=feed.section,
+        language=feed.language,
     )
 
 

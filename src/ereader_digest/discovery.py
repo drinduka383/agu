@@ -527,6 +527,44 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
                 Request("rss", "Prishtina Insight", "https://prishtinainsight.com/feed/", "local", "journalism", True),
                 Request("rss", "Kosovo government", "https://kryeministri.rks-gov.net/en/feed/", "local", "official statement", True),
             ))
+        else:
+            place = profile.city or profile.country_region or profile.location
+            categories = tuple(
+                category.replace("_", " ")
+                for category in profile.local_information.useful_categories[:6]
+            ) or ("civic", "education", "science", "technology", "culture", "public services")
+            query_terms = " OR ".join(f'"{term}"' if " " in term else term for term in categories)
+            primary_lang = profile.languages[0] if profile.languages else "en"
+            requests.extend((
+                Request(
+                    "rss",
+                    f"Google News · {place} local",
+                    "https://news.google.com/rss/search?" + urlencode({
+                        "q": f'"{place}" ({query_terms}) when:14d',
+                        "hl": "en-US",
+                        "gl": "US",
+                        "ceid": "US:en",
+                    }),
+                    "local",
+                    "web search",
+                    True,
+                    primary_lang,
+                ),
+                Request(
+                    "rss",
+                    f"Google News · {place} events",
+                    "https://news.google.com/rss/search?" + urlencode({
+                        "q": f'"{place}" (event OR festival OR exhibition OR lecture OR conference OR public service) when:30d',
+                        "hl": "en-US",
+                        "gl": "US",
+                        "ceid": "US:en",
+                    }),
+                    "local",
+                    "web search",
+                    True,
+                    primary_lang,
+                ),
+            ))
 
     enabled = set(profile.enabled_providers) or SUPPORTED_PROVIDERS
     unknown = enabled - SUPPORTED_PROVIDERS

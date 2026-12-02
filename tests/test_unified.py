@@ -1,0 +1,492 @@
+"""Tests for the unified multilingual agu pipeline, SQLite state, SSRF guards, and CLI."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+import json
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import httpx
+import pytest
+
+from ereader_digest.agu_cli import main as agu_main
+from ereader_digest.continuity import title_tokens, token_jaccard
+from ereader_digest.discovery import compile_plan
+from ereader_digest.epub import build_epub
+from ereader_digest.http_client import fetch_bytes, validate_public_url
+from ereader_digest.kobo_sync import KoboSyncStore
+from ereader_digest.models import (
+    Edition,
+    Item,
+    LocalInformationPreferences,
+    PublicationConfig,
+)
+from ereader_digest.profile import compile_reader_profile
+from ereader_digest.reading_time import (
+    detect_script_language,
+    effective_word_count,
+    estimate_reading_minutes,
+    estimate_reading_seconds,
+    normalize_language_tag,
+)
+from ereader_digest.state import AguState
+from ereader_digest.unified import build_edition, load_agu_config, replay_edition
+
+
+def test_multilingual_reading_time_and_script_detection() -> None:
+    en_text = " ".join(["robotics"] * 200)
+    assert estimate_reading_seconds(en_text) == 60
+    assert estimate_reading_minutes(f"<p>{en_text}</p>") == 1
+
+    # 450 Chinese characters ≈ 60 seconds (~1 minute), NOT 1 word!
+    zh_text = ("北京发布新一代康复机器人临床测试标准并推动开源辅具研发" * 20)[:450]
+    assert len(zh_text) == 450
+    assert estimate_reading_seconds(zh_text) == 60
+    assert estimate_reading_minutes(f"<p>{zh_text}</p>") == 1
+    assert effective_word_count(zh_text) == 200
+    assert detect_script_language(zh_text) == "zh"
+
+    sq_text = "Universiteti i Prishtinës ka hapur një laborator të ri për robotikë dhe inxhinieri biomjekësore në Kosovë."
+    assert detect_script_language(sq_text) == "sq"
+    assert effective_word_count(sq_text) >= 15
+
+    assert normalize_language_tag("zh_hans") == "zh-Hans"
+    assert normalize_language_tag("SQ") == "sq"
+    assert normalize_language_tag("bad tag!") is None
+
+
+def test_multilingual_continuity_tokens_handle_albanian_and_chinese() -> None:
+    sq_a = title_tokens("Prishtinë: Universiteti hap laborator të ri për robotikë")
+    sq_b = title_tokens("Universiteti në Prishtinë hap laborator të ri për robotikë")
+    assert len(sq_a & sq_b) >= 4
+    assert token_jaccard(sq_a, sq_b) >= 0.7
+
+    zh_a = title_tokens("上海发布开源康复机器人与假肢控制新框架")
+    zh_b = title_tokens("开源康复机器人与假肢控制框架在上海发布")
+    assert len(zh_a & zh_b) >= 5
+    assert token_jaccard(zh_a, zh_b) >= 0.65
+
+
+def test_epub_emits_per_article_xml_lang_and_multiple_dc_languages(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 2, 7, 0, tzinfo=UTC)
+    items = (
+        Item(
+            key="en-1", source_id="en", source_name="English Wire", source_priority=1,
+            source_item_id="en-1", canonical_url="https://example.test/en",
+            title="Robotics benchmark published", author=None, published_at=now, first_seen_at=now,
+            body_xhtml="<p>A new open-source robotics benchmark was released today.</p>",
+            section="World", language="en",
+        ),
+        Item(
+            key="sq-1", source_id="sq", source_name="Gazeta Prishtina", source_priority=2,
+            source_item_id="sq-1", canonical_url="https://example.test/sq",
+            title="Laborator i ri për robotikë në Prishtinë", author=None, published_at=now, first_seen_at=now,
+            body_xhtml="<p>Universiteti i Prishtinës ka hapur një laborator të ri kërkimor.</p>",
+            section="Local", language="sq",
+        ),
+        Item(
+            key="zh-1", source_id="zh", source_name="机器人前沿", source_priority=2,
+            source_item_id="zh-1", canonical_url="https://example.test/zh",
+            title="开源外骨骼控制系统发布新版本", author=None, published_at=now, first_seen_at=now,
+            body_xhtml="<p>研究团队发布了支持肌电信号反馈的开源假肢控制框架。</p>",
+            section="Tech", language="zh",
+        ),
+    )
+    pub = PublicationConfig(
+        title="agu", language="en", timezone="Europe/Belgrade", hours=24, max_items=10,
+        output_dir=tmp_path, database=tmp_path / "unused.sqlite3",
+        concurrency=1, connect_timeout_seconds=5, read_timeout_seconds=10, max_response_bytes=1_000_000,
+    )
+    edition = Edition("urn:test:multilang", "test", now, now.date(), 10, items)
+    out = build_epub(edition, pub, tmp_path / "multilang.epub")
+
+    ns = {
+        "opf": "http://www.idpf.org/2007/opf",
+        "dc": "http://purl.org/dc/elements/1.1/",
+        "x": "http://www.w3.org/1999/xhtml",
+    }
+    with ZipFile(out) as zf:
+        opf = ET.fromstring(zf.read("EPUB/package.opf"))
+        langs = [el.text for el in opf.findall("opf:metadata/dc:language", ns)]
+        assert langs == ["en", "sq", "zh"]
+
+        sq_page = ET.fromstring(zf.read("EPUB/section-002-local.xhtml"))
+        sq_article = sq_page.find(".//x:article", ns)
+        assert sq_article is not None
+        assert sq_article.get("lang") == "sq"
+        assert sq_article.get("{http://www.w3.org/XML/1998/namespace}lang") == "sq"
+
+        zh_page = ET.fromstring(zf.read("EPUB/section-003-tech.xhtml"))
+        zh_article = zh_page.find(".//x:article", ns)
+        assert zh_article is not None
+        assert zh_article.get("lang") == "zh"
+
+
+def test_ssrf_url_and_redirect_guard() -> None:
+    for bad in (
+        "file:///etc/passwd",
+        "http://127.0.0.1:8080/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/internal",
+        "http://192.168.1.1/router",
+        "http://[::1]/secret",
+        "http://localhost/local",
+        "https://printer.local/status",
+        "https://user:pass@example.test/feed",
+    ):
+        with pytest.raises(ValueError):
+            validate_public_url(bad)
+
+    assert validate_public_url("https://example.test/rss.xml") == "https://example.test/rss.xml"
+
+    # Public URL redirecting to cloud metadata IP must be blocked before fetching the target!
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.host == "public.example":
+            return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+        return httpx.Response(200, content=b"SECRET")
+
+    async def run_redirect() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+            await fetch_bytes(client, asyncio.Semaphore(1), "https://public.example/feed", 10_000)
+
+    with pytest.raises(ValueError, match="non-public"):
+        asyncio.run(run_redirect())
+    assert seen == ["https://public.example/feed"]
+
+
+def test_discovery_compile_plan_generates_generic_local_queries_for_any_city() -> None:
+    profile = compile_reader_profile(
+        city="Berlin",
+        country_region="Germany",
+        languages=("de", "en"),
+        minimum_reading_minutes=8,
+        target_reading_minutes=10,
+        maximum_reading_minutes=12,
+        broad_interests={"science": 2},
+        specific_interests={"robotics": 3},
+        exclusions=(),
+        world_news_appetite=1,
+        local_information=LocalInformationPreferences(
+            appetite=2,
+            policy="ordinary",
+            useful_categories=("science_research", "public_events", "civic_infrastructure"),
+        ),
+    )
+    plan = compile_plan(profile, datetime(2026, 12, 2, 7, 0, tzinfo=UTC))
+    local_reqs = [req for req in plan.requests if req.local]
+    assert len(local_reqs) >= 2
+    assert any("Berlin" in req.source for req in local_reqs)
+
+
+def _rss_payload(title: str, items: list[tuple[str, str, str, str]]) -> bytes:
+    entries = "".join(
+        f"<item><title>{t}</title><guid>{g}</guid><link>{u}</link>"
+        f"<pubDate>{d}</pubDate><description><![CDATA[{b}]]></description></item>"
+        for g, t, u, d, b in [(f"id-{i}", *item) for i, item in enumerate(items, 1)]
+    )
+    return f'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>{title}</title>{entries}</channel></rss>'.encode("utf-8")
+
+
+def test_unified_multilingual_build_kagi_gap_dedupe_replay_and_kobo_publish(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Scenario:
+    # - Build runs at 2026-12-02 06:00 UTC (07:00 CET).
+    # - Kagi batch was built 18 hours earlier (2026-12-01 12:00 UTC).
+    # - Direct feeds provide:
+    #   1) Albanian breaking story published at 2026-12-02 04:00 UTC (fresh since Kagi batch!)
+    #   2) Chinese robotics story published at 2026-12-02 03:00 UTC (fresh + overlaps Kagi URL -> keeps zh direct!)
+    #   3) Excluded crime/gossip story -> filtered out!
+    # - Day 2 (2026-12-03): Kagi catches up with yesterday's Albanian breaking story URL -> suppressed by SQLite continuity!
+    day1_now = datetime(2026, 12, 2, 6, 0, tzinfo=UTC)
+    kagi_day1_ts = "2026-12-01T12:00:00Z"
+
+    sq_feed_bytes = _rss_payload(
+        "Gazeta Prishtina",
+        [
+            (
+                "Universiteti i Prishtinës hap qendrën e re për robotikë",
+                "https://gazeta.example/prishtina-robotike",
+                "Wed, 02 Dec 2026 04:00:00 GMT",
+                "<p>Universiteti i Prishtinës ka përuruar sot qendrën e re kërkimore për robotikë dhe proteza "
+                "biomjekësore me pjesëmarrjen e studentëve dhe profesorëve nga rajoni i Ballkanit. Projekti "
+                "përfshin laboratorë të hapur për prototipim dhe testime praktike me sensorë EMG.</p>",
+            ),
+            (
+                "Celebrity influencer gossip drama",
+                "https://gazeta.example/gossip",
+                "Wed, 02 Dec 2026 04:30:00 GMT",
+                "<p>Influencers argued online about a brand sponsorship deal for ten minutes today.</p>",
+            ),
+        ],
+    )
+    zh_feed_bytes = _rss_payload(
+        "机器人前沿",
+        [
+            (
+                "开源肌电假肢手控制框架完成真实临床测试",
+                "https://robotics-cn.example/emg-hand-2026",
+                "Wed, 02 Dec 2026 03:00:00 GMT",
+                "<p>上海研究团队正式发布了新一代开源肌电信号假肢手控制算法框架，在二十四名受试者的日常抓取任务中"
+                "将响应延迟降低至三十毫秒以下，并公开了全部硬件电路图、腱绳驱动机械结构文件与固件源代码，方便高校与开源社区复现。</p>",
+            ),
+        ],
+    )
+
+    kagi_day1_categories = {
+        "batchId": "batch-day1",
+        "createdAt": kagi_day1_ts,
+        "categories": [{"id": "uuid-tech", "categoryId": "tech", "categoryName": "Technology"}],
+    }
+    kagi_day1_stories = {
+        "batchId": "batch-day1",
+        "createdAt": kagi_day1_ts,
+        "categoryId": "tech",
+        "categoryName": "Technology",
+        "stories": [
+            {
+                "cluster_number": 1,
+                "title": "Open-source EMG prosthetic hand tested in clinical trials",
+                "short_summary": "Researchers released an open-source myoelectric prosthetic hand controller evaluated in 24 participants with latency under 30 milliseconds.",
+                "technical_details": ["Tendon-driven actuator mechanism with closed-loop EMG feedback and open firmware."],
+                "articles": [
+                    {
+                        "title": "开源肌电假肢手控制框架完成真实临床测试",
+                        "link": "https://robotics-cn.example/emg-hand-2026?utm_source=kagi",
+                        "domain": "robotics-cn.example",
+                        "date": "2026-12-01T11:00:00Z",
+                    }
+                ],
+            },
+            {
+                "cluster_number": 2,
+                "title": "RISC-V open silicon verification toolchain reaches 2.0 release",
+                "short_summary": "The open-source RISC-V hardware verification suite announced version 2.0 with formal RTL checks, reducing FPGA synthesis errors by 40 percent across benchmark cores.",
+                "technical_details": ["Formal verification pipeline integrated with Verilator and Yosys synthesis tools."],
+                "articles": [
+                    {
+                        "title": "RISC-V verification 2.0",
+                        "link": "https://silicon.example/riscv-2-0",
+                        "domain": "silicon.example",
+                        "date": "2026-12-01T10:00:00Z",
+                    }
+                ],
+            },
+        ],
+    }
+
+    kagi_day2_categories = {
+        "batchId": "batch-day2",
+        "createdAt": "2026-12-02T14:00:00Z",
+        "categories": [{"id": "uuid-tech", "categoryId": "tech", "categoryName": "Technology"}],
+    }
+    kagi_day2_stories = {
+        "batchId": "batch-day2",
+        "createdAt": "2026-12-02T14:00:00Z",
+        "categoryId": "tech",
+        "categoryName": "Technology",
+        "stories": [
+            {
+                "cluster_number": 1,
+                "title": "Prishtina University opens new robotics center",
+                "short_summary": "Prishtina University inaugurated a new robotics and biomedical prosthetics laboratory with EMG sensor prototyping.",
+                "articles": [
+                    {
+                        "title": "Universiteti i Prishtinës hap qendrën e re për robotikë",
+                        "link": "https://gazeta.example/prishtina-robotike",
+                        "domain": "gazeta.example",
+                        "date": "2026-12-02T04:00:00Z",
+                    }
+                ],
+            },
+        ],
+    }
+
+    current_kagi = {"categories": kagi_day1_categories, "stories": kagi_day1_stories}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://gazeta.example/rss":
+            return httpx.Response(200, content=sq_feed_bytes, headers={"Content-Type": "application/rss+xml"})
+        if url == "https://robotics-cn.example/rss":
+            return httpx.Response(200, content=zh_feed_bytes, headers={"Content-Type": "application/rss+xml"})
+        if "/api/batches/latest/categories" in url or "/categories" in url and "/stories" not in url:
+            return httpx.Response(200, json=current_kagi["categories"])
+        if "/stories" in url:
+            return httpx.Response(200, json=current_kagi["stories"])
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(mock_handler)
+    real_async = httpx.AsyncClient
+    real_sync = httpx.Client
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_async(transport=transport, **kw))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_sync(transport=transport, **kw))
+
+    cfg_path = tmp_path / "agu.toml"
+    kobo_dir = tmp_path / "kobo-state"
+    cfg_path.write_text(
+        f"""
+[edition]
+title = "agu"
+timezone = "Europe/Belgrade"
+language = "en"
+languages = ["en", "sq", "zh"]
+minimum_minutes = 5
+target_minutes = 10
+maximum_minutes = 12
+lookback_hours = 36
+output_dir = "output"
+state_db = "var/agu.sqlite3"
+fetch_images = false
+
+[profile]
+city = "Prishtina"
+country_region = "Kosovo"
+exclusions = ["influencers", "crime"]
+world_news_appetite = 1
+
+[profile.specific_interests]
+robotics = 3
+prosthetics = 3
+risc_v = 2
+open_source = 2
+
+[profile.local_information]
+appetite = 3
+policy = "ordinary"
+useful_categories = ["education", "science_research", "technology_engineering"]
+
+[providers.kagi]
+enabled = true
+categories = ["tech"]
+language = "en"
+
+[kobo]
+state_dir = "{kobo_dir.as_posix()}"
+
+[[feeds]]
+id = "gazeta-sq"
+name = "Gazeta Prishtina"
+url = "https://gazeta.example/rss"
+language = "sq"
+section = "Local"
+priority = 2
+
+[[feeds]]
+id = "robotics-zh"
+name = "机器人前沿"
+url = "https://robotics-cn.example/rss"
+language = "zh"
+section = "Robotics"
+topics = ["robotics", "prosthetics"]
+priority = 2
+""".strip(),
+        encoding="utf-8",
+    )
+
+    config = load_agu_config(cfg_path)
+    report1 = build_edition(config, as_of=day1_now)
+
+    # All 3 languages present: Albanian direct feed, Chinese direct feed (deduped with Kagi!), English Kagi RISC-V!
+    assert report1["story_count"] == 3
+    assert set(report1["languages"]) == {"sq", "zh", "en"}
+    assert report1["fresh_since_kagi_count"] == 2
+    assert len(report1["merged_duplicates"]) == 1
+    assert report1["merged_duplicates"][0]["kept_language"] == "zh"
+    assert report1["state_written"] is True
+    assert report1["kobo"] is not None
+
+    # Verify excluded story did not enter edition
+    excluded = [d for d in report1["decisions"] if d["status"] == "excluded"]
+    assert len(excluded) == 1 and "influencers" in excluded[0]["reason"]
+
+    # Verify EPUB has per-article xml:lang for all three languages
+    with ZipFile(report1["epub_path"]) as zf:
+        opf_text = zf.read("EPUB/package.opf").decode("utf-8")
+        assert "<dc:language>en</dc:language>" in opf_text
+        assert "<dc:language>sq</dc:language>" in opf_text
+        assert "<dc:language>zh</dc:language>" in opf_text
+
+    # Verify KoboSyncStore immediately received the edition!
+    store = KoboSyncStore(kobo_dir)
+    books = store.list_editions()
+    assert len(books) == 1
+    assert books[0].book_id == report1["kobo"]["book_id"]
+
+    # Verify offline deterministic replay matches Day 1 with zero network and zero DB writes!
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: (_ for _ in ()).throw(AssertionError("network forbidden")))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: (_ for _ in ()).throw(AssertionError("network forbidden")))
+    replay_report = replay_edition(config, Path(report1["snapshot_path"]))
+    assert replay_report["replay"] is True
+    assert replay_report["state_written"] is False
+    assert replay_report["story_count"] == report1["story_count"]
+    assert replay_report["epub_sha256"] == report1["epub_sha256"]
+
+    # Day 2: Kagi finally catches up with yesterday's Albanian breaking story -> SQLite continuity suppresses it!
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_async(transport=transport, **kw))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_sync(transport=transport, **kw))
+    current_kagi["categories"] = kagi_day2_categories
+    current_kagi["stories"] = kagi_day2_stories
+
+    report2 = build_edition(config, as_of=day1_now + timedelta(days=1))
+    assert report2["story_count"] == 0
+    suppressed = [d for d in report2["decisions"] if d["status"] == "suppressed_repeat"]
+    assert any("gazeta" in d["provider"] or d["provider"] == "kagi" for d in suppressed)
+
+
+def test_agu_cli_init_status_import_history_and_compat(tmp_path: Path, capsys) -> None:
+    cfg_path = tmp_path / "agu.toml"
+    assert agu_main(["init", "--output", str(cfg_path)]) == 0
+    assert cfg_path.is_file()
+    loaded = load_agu_config(cfg_path)
+    assert loaded.edition.title == "agu"
+    assert len(loaded.feeds) >= 2
+
+    # Import legacy schema-1 history.json into SQLite state cleanly
+    legacy = tmp_path / "history.json"
+    legacy.write_text(
+        json.dumps({
+            "schema": 1,
+            "stories": {
+                "kaagu:abc": {
+                    "title": "Previous Robotics Paper",
+                    "source_urls": ["https://arxiv.org/abs/2601.00001"],
+                    "block_signatures": ["sig1"],
+                    "update_claims": [],
+                    "update_fingerprint": "fp1",
+                    "published_in": "2026-12-01T07:00:00+00:00",
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert agu_main(["import-history", str(legacy), "--config", str(cfg_path)]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["imported"] == 1
+    # Re-run import-history to confirm idempotency (imported == 0 second time)
+    assert agu_main(["import-history", str(legacy), "--config", str(cfg_path)]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["imported"] == 0
+
+    assert agu_main(["status", "--config", str(cfg_path)]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["published_story_count"] == 1
+    assert status["edition_count"] == 0
+
+    # `agu kobo --help` routes directly to native Kobo Sync server CLI
+    with pytest.raises(SystemExit) as exc:
+        agu_main(["kobo", "--help"])
+    assert exc.value.code == 0
+    assert "Self-hosted native Kobo Sync server" in capsys.readouterr().out
+
+    # `agu morning --help` preserves backward compatibility
+    with pytest.raises(SystemExit) as exc:
+        agu_main(["morning", "--help"])
+    assert exc.value.code == 0
+    assert "agu morning" in capsys.readouterr().out

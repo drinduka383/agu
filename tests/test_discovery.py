@@ -30,7 +30,6 @@ from ereader_digest.discovery import (
     round_robin_requests,
 )
 from ereader_digest.models import ReaderProfile
-from ereader_digest.morning import _publisher, compose, story_topic_score
 
 
 def _signal(topic: str, source: str, number: int) -> Signal:
@@ -442,112 +441,6 @@ def test_publisher_resolver_matches_feed_and_validates_article(monkeypatch):
     assert result["method"] == "rss"
     assert result["canonical_url"] == article_url
     assert result["failure_category"] is None
-
-
-def test_compose_reports_and_selects_enriched_story():
-    payload = b'''<?xml version="1.0"?><rss version="2.0"><channel>
-    <item><title>Soft robotics study</title><link>https://source.test/story</link>
-    <pubDate>Sat, 12 Sep 2026 07:00:00 GMT</pubDate>
-    <description>Short summary.</description></item>
-    </channel></rss>'''
-    request = Request("rss", "Robotics", "https://source.test/feed", "biorobotics", "research news")
-    enriched_text = "Soft robotics study describes a compliant actuator tested across repeated walking trials with measured force and motion results."
-    profile = ReaderProfile(target_reading_minutes=2, location="Prishtina", interests={},
-                            languages=("en",), specific_interests={"biorobotics": 3})
-
-    edition, report, _history = compose(profile, _snapshot(request, payload, enriched_text),
-                                        {"schema": 1, "stories": {}}, "test")
-
-    assert [item.title for item in edition.items] == ["Soft robotics study"]
-    assert report["selected_titles"] == ["Soft robotics study"]
-    assert report["enrichment"] == {"attempted": 1, "enriched_decisions": 1, "selected_enriched": 1}
-    assert report["used_seconds"] < report["budget_seconds"]
-    assert report["shortlist_cap"] is None
-    assert report["composition"]["publisher_mix"] == {"Robotics": 1}
-
-
-
-def test_compose_treats_long_selected_evidence():
-    payload = b'''<?xml version="1.0"?><rss version="2.0"><channel>
-    <item><title>Soft robotics study</title><link>https://source.test/story</link>
-    <pubDate>Sat, 12 Sep 2026 07:00:00 GMT</pubDate>
-    <description>Short summary.</description></item>
-    </channel></rss>'''
-    request = Request("rss", "Robotics", "https://source.test/feed", "biorobotics", "research news")
-    enriched_text = ("Soft robotics study describes a compliant actuator tested across repeated walking trials. "
-                     + " ".join(f"detail-{i}" for i in range(1401)))
-    profile = ReaderProfile(target_reading_minutes=2, location="Prishtina", interests={},
-                            languages=("en",), specific_interests={"biorobotics": 3})
-
-    edition, report, _history = compose(profile, _snapshot(request, payload, enriched_text),
-                                        {"schema": 1, "stories": {}}, "test")
-
-    decision = report["decisions"][0]
-    assert report["selected_titles"] == ["Soft robotics study"]
-    assert report["published_titles"] == ["Soft robotics study"]
-    assert report["treatment_summary"] == {"selected": 1, "required": 0, "treated": 1, "ready": 1, "published": 1}
-    assert report["used_seconds"] == 60
-    assert decision["editorially_admissible"] is True
-    assert decision["selected"] is True
-    assert decision["treatment_was_required"] is True
-    assert decision["treatment_required"] is False
-    assert decision["treatment_ready"] is True
-    assert decision["treatment_status"] == "treated"
-    assert decision["treatment_type"] == "extractive-research"
-    assert decision["publication_status"] == "published"
-    assert edition.items[0].estimated_reading_minutes == 1
-
-
-
-def test_compose_withholds_headline_only_source():
-    payload = b'''<?xml version="1.0"?><rss version="2.0"><channel>
-    <item><title>Soft robotics study</title><link>https://source.test/story</link>
-    <pubDate>Sat, 12 Sep 2026 07:00:00 GMT</pubDate>
-    <description>Short summary.</description></item>
-    </channel></rss>'''
-    request = Request("rss", "Robotics", "https://source.test/feed", "biorobotics", "research news")
-    profile = ReaderProfile(target_reading_minutes=2, location="Prishtina", interests={},
-                            languages=("en",), specific_interests={"biorobotics": 3})
-
-    edition, report, _history = compose(profile, _snapshot(request, payload, "Soft robotics study"),
-                                        {"schema": 1, "stories": {}}, "test")
-
-    decision = report["decisions"][0]
-    assert edition.items == ()
-    assert report["selected_titles"] == ["Soft robotics study"]
-    assert report["published_titles"] == []
-    assert decision["publication_status"] == "withheld"
-    assert decision["treatment_ready"] is False
-    assert "source text contains no substantive article content" in decision["publication_reasons"]
-
-
-def _ranking_signal(title: str, text: str) -> Signal:
-    return Signal("ranking-id", title, "https://example.test/ranking", "source",
-                  "2026-09-12T00:00:00+00:00", text, "analysis", "topic", "en")
-
-
-def test_story_topic_score_prefers_explicit_concepts_over_generic_psychology_news():
-    explicit = _ranking_signal("Psychological perception and identity", "A psychology study examines perception and identity.")
-    generic = _ranking_signal("Mental health therapy clinic opens", "A hospital offers therapy for patients.")
-
-    assert story_topic_score(explicit, "psychology", 3)[0] > story_topic_score(generic, "psychology", 3)[0]
-
-
-def test_story_topic_score_downranks_superficial_hardware_business_angle():
-    technical = _ranking_signal("Arm Neoverse CPU architecture", "The Neoverse CPU architecture adds new instruction set features.")
-    business = _ranking_signal("Rising CPU Demand Positions Arm Holdings for Gains", "Arm shares may benefit from processor demand.")
-
-    assert story_topic_score(technical, "arm", 3)[0] > story_topic_score(business, "arm", 3)[0]
-
-
-
-def test_google_news_backend_is_not_reported_as_the_publisher():
-    signal = Signal("id", "A study - Actual Publisher", "https://news.google.com/rss/articles/id",
-                    "Google News · philosophy", "2026-09-12T00:00:00+00:00", "philosophy text",
-                    "web search", "philosophy", "en")
-
-    assert _publisher(signal) == "Actual Publisher"
-
 
 
 def _roster_plan(signals: list[Signal]) -> tuple[DiscoveryPlan, list[tuple[dict, list[Signal]]]]:

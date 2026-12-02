@@ -1,9 +1,0 @@
-# Synthetic reader: security practitioner using the affected fictional tool.
-target_reading_minutes = 12
-location = "California"
-tools = ["developer-tool"]
-
-[interests]
-technology = 2
-software_security = 3
-world = 1

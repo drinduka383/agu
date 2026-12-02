@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .models import (Config, FeedConfig, LocalInformationPreferences,
                      PublicationConfig, ReaderProfile)
 from .profile import compile_reader_profile
+from .reading_time import normalize_language_tag
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _HOST_RE = re.compile(
@@ -153,6 +154,19 @@ def _feed(value: object) -> FeedConfig:
             raise ValueError(f"feed {feed_id!r} has invalid trusted image host: {host!r}")
         if normalized not in normalized_hosts:
             normalized_hosts.append(normalized)
+    raw_language = value.get("language")
+    language: str | None = None
+    if raw_language is not None:
+        language = normalize_language_tag(raw_language)
+        if language is None:
+            raise ValueError(f"feed {feed_id!r} has invalid language tag: {raw_language!r}")
+    raw_section = value.get("section")
+    section: str | None = None
+    if raw_section is not None:
+        if not isinstance(raw_section, str) or not raw_section.strip():
+            raise ValueError(f"feed {feed_id!r} section must be non-empty text")
+        section = raw_section.strip()
+    topics = tuple(_text_list(value, "topics"))
     return FeedConfig(
         id=feed_id,
         name=_text(value, "name"),
@@ -160,6 +174,9 @@ def _feed(value: object) -> FeedConfig:
         priority=_integer(value, "priority", 0),
         extract_linked_pages=extract,
         trusted_image_hosts=tuple(normalized_hosts),
+        language=language,
+        section=section,
+        topics=topics,
     )
 
 

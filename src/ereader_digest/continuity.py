@@ -75,13 +75,45 @@ def _canonical_token(token: str) -> str:
     return _ALIASES.get(token, token)
 
 
+_CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+
+
+def _fold_latin(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _cjk_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    for run in _CJK_RUN_RE.findall(text):
+        if len(run) == 1:
+            tokens.append(run)
+        else:
+            tokens.extend(run[index : index + 2] for index in range(len(run) - 1))
+    return tokens
+
+
 def _tokens(text: str) -> list[str]:
     normalized = unicodedata.normalize("NFKC", text).casefold()
-    raw = re.findall(r"[a-z0-9]+(?:[./-][a-z0-9]+)*", normalized)
-    return sorted({
+    folded = _fold_latin(normalized)
+    raw = re.findall(r"[a-z0-9]+(?:[./-][a-z0-9]+)*", folded)
+    latin = {
         token for token in (_canonical_token(value) for value in raw)
         if len(token) > 2 and token not in _STOPWORDS
-    })
+    }
+    return sorted(latin | set(_cjk_tokens(normalized)))
+
+
+def title_tokens(text: str) -> frozenset[str]:
+    """Multilingual normalized tokens (Latin/Albanian folded + CJK bigrams) for dedupe."""
+    return frozenset(_tokens(text))
+
+
+def token_jaccard(left: frozenset[str] | set[str], right: frozenset[str] | set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    union = len(left | right)
+    return len(left & right) / union if union else 0.0
 
 
 def material_update_claims(text: str) -> list[dict[str, object]]:

@@ -13,6 +13,7 @@ from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from .models import Edition, Item, PublicationConfig
+from .reading_time import normalize_language_tag
 
 _PUBLICATION_TITLE = "agu"
 
@@ -63,9 +64,16 @@ def build_epub(
     images = {item.image.href: item.image for item in edition.items if item.image and item.image.data}
     for href, image in images.items():
         files[f"EPUB/{href}"] = image.data
+    extra_languages = tuple(dict.fromkeys(
+        lang
+        for item in edition.items
+        if (lang := normalize_language_tag(item.language))
+        and lang.casefold() != (normalize_language_tag(publication.language) or publication.language).casefold()
+    ))
     files["EPUB/package.opf"] = _package(
         publication, edition.id, generated_at, edition.publication_date, section_files,
         {href: image.media_type for href, image in images.items()},
+        extra_languages=extra_languages,
     ).encode()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -176,8 +184,14 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
             linked_image = (f'<a href="{html.escape(image.source_page_url, quote=True)}">{image_tag}</a>'
                             if image.source_page_url else image_tag)
             figure = f"<figure>{linked_image}{caption}</figure>"
+        article_lang = normalize_language_tag(item.language)
+        lang_attrs = (
+            f' lang="{html.escape(article_lang, quote=True)}" xml:lang="{html.escape(article_lang, quote=True)}"'
+            if article_lang
+            else ""
+        )
         articles.append(
-            f'<article id="{_article_id(item)}"><h2>{html.escape(item.title)}</h2>'
+            f'<article id="{_article_id(item)}"{lang_attrs}><h2>{html.escape(item.title)}</h2>'
             f"{meta}{figure}{item.body_xhtml}{source_link}</article>"
         )
     return _xhtml(language, source, f'<main><h1 class="section-label">{html.escape(source)}</h1>{"".join(articles)}</main>')
@@ -190,6 +204,8 @@ def _package(
     issue_date: object,
     section_files: list[str],
     images: dict[str, str],
+    *,
+    extra_languages: tuple[str, ...] = (),
 ) -> str:
     manifest = [
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
@@ -212,12 +228,15 @@ def _package(
         if isinstance(issue_date, date)
         else publication.title
     )
+    extra_lang_tags = "".join(
+        f"\n    <dc:language>{html.escape(lang)}</dc:language>" for lang in extra_languages
+    )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="{html.escape(publication.language, quote=True)}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="pub-id">{html.escape(issue_id)}</dc:identifier>
     <dc:title>{html.escape(package_title)}</dc:title>
-    <dc:language>{html.escape(publication.language)}</dc:language>
+    <dc:language>{html.escape(publication.language)}</dc:language>{extra_lang_tags}
     <dc:date>{issue_date}</dc:date>
     <meta property="dcterms:modified">{modified}</meta>
   </metadata>

@@ -1,0 +1,71 @@
+# agu unified configuration — edit your feeds, languages, and optional providers.
+# Build an edition:   agu build --config agu.toml
+# Replay offline:     agu replay output/<date>/snapshot --config agu.toml
+# Sync to Kobo:       agu kobo init --state-dir var/kobo && agu kobo serve --state-dir var/kobo
+
+[edition]
+title = "agu"
+timezone = "Europe/Belgrade"
+language = "en"
+languages = ["en", "sq", "zh"]
+minimum_minutes = 8
+target_minutes = 11
+maximum_minutes = 14
+lookback_hours = 36
+output_dir = "../output"
+state_db = "../var/agu.sqlite3"
+fetch_images = true
+strict_licensed_text = false
+max_per_feed = 3
+max_per_section = 6
+
+[profile]
+path = "alpha-prishtina.toml"
+
+[providers.kagi]
+# Optional Kagi News batches. Direct [[feeds]] below fill Kagi's timezone/batch blind spot
+# and deduplicate automatically when Kagi catches up the next day.
+enabled = false
+categories = ["world", "tech", "science"]
+language = "en"
+
+[providers.research]
+# Optional profile-driven research and open-source release discovery.
+enabled = false
+sources = ["arxiv", "openalex", "github", "pubmed", "eric", "plos"]
+window_days = 14
+
+[kobo]
+# Uncomment to automatically publish each non-review build into your local agu-kobo server:
+# state_dir = "../var/kobo"
+
+# Continuous direct RSS/Atom feeds — always fresh right up to build time,
+# preserved in their original language with per-article EPUB xml:lang support.
+[[feeds]]
+id = "prishtina-insight"
+name = "Prishtina Insight"
+url = "https://prishtinainsight.com/feed/"
+language = "en"
+section = "Local"
+priority = 2
+extract_linked_pages = false
+
+[[feeds]]
+id = "mit-robotics"
+name = "MIT News Robotics"
+url = "https://news.mit.edu/topic/mitrobotics-rss.xml"
+language = "en"
+section = "Robotics & Science"
+topics = ["robotics", "biorobotics"]
+priority = 2
+extract_linked_pages = false
+
+# Add your favorite Albanian (sq), Chinese (zh), or other original-language RSS feeds:
+# [[feeds]]
+# id = "koha"
+# name = "KOHA"
+# url = "https://www.koha.net/rss"
+# language = "sq"
+# section = "Local"
+# priority = 2
+# extract_linked_pages = true
