@@ -231,8 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.output == comparison_path:
             raise ValueError("--output must not use the reserved EDITORIAL_COMPARISON.md filename")
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(report, encoding="utf-8")
-        comparison_path.write_text(comparison, encoding="utf-8")
+        args.output.write_text(report, encoding="utf-8", newline="\n")
+        comparison_path.write_text(comparison, encoding="utf-8", newline="\n")
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"editorial experiment failed: {error}\n")
     print(f"{len(result.items)} stories, {_time(result.used_seconds)}/{profile.target_reading_minutes}:00; {args.output}")
