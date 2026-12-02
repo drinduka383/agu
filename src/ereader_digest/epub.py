@@ -60,17 +60,15 @@ nav > ol { list-style: none; padding-left: 0; }
 nav > ol > li { margin-bottom: 0.5em; }
 nav a, .contents a { text-decoration: none; }
 a { color: inherit; text-decoration: underline; text-underline-offset: 0.14em; }
-.contents-head { margin: 0 0 1.2em; }
-.contents-head h1 { font-family: serif; font-size: 1.25em; font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase; margin: 0 0 0.2em; }
-.contents-date { font-size: 0.82em; letter-spacing: 0.08em; text-transform: uppercase; color: #555; margin: 0; }
-.contents-section { font-family: serif; font-size: 0.78em; font-weight: 400; letter-spacing: 0.12em; text-transform: uppercase; color: #555; border-bottom: 1px solid #ccc; padding-bottom: 0.25em; margin: 1.25em 0 0.35em; }
+.contents-head { margin: 0 0 1.4em; }
+.contents-head h1 { margin: 0 0 0.25em; }
+.contents-date { font-size: 0.85em; color: #555; margin: 0; }
+.contents-section { font-size: 1.05em; font-weight: 700; margin: 1.3em 0 0.45em; }
 .contents-list { width: 100%; border-collapse: collapse; margin: 0 0 0.4em; }
-.contents-list td { vertical-align: top; padding: 0.38em 0; }
-.toc-num { width: 2em; padding-right: 0.5em; font-size: 0.85em; color: #666; }
-.toc-entry { padding-right: 0.75em; }
+.contents-list td { vertical-align: top; padding: 0.35em 0; }
+.toc-num { width: 2.1em; padding-right: 0.45em; font-family: sans-serif; font-size: 0.85em; color: #666; }
 .toc-link { display: block; font-weight: 700; line-height: 1.3; }
-.toc-meta { display: block; font-size: 0.82em; color: #555; margin-top: 0.12em; }
-.toc-time { width: 2.6em; text-align: right; white-space: nowrap; font-size: 0.85em; color: #555; }
+.toc-meta { display: block; font-size: 0.85em; color: #555; margin-top: 0.12em; }
 """.strip()
 
 
@@ -188,13 +186,13 @@ def _contents_page(
         for item in items:
             story_number += 1
             lang_label = _language_label(item.language, publication.language)
-            meta_parts = [part for part in (item.source_name, lang_label) if part]
+            minutes = max(1, int(item.estimated_reading_minutes))
+            meta_parts = [part for part in (item.source_name, lang_label, f"~{minutes} min") if part]
             meta_html = (
                 f'<span class="toc-meta">{html.escape(" · ".join(meta_parts))}</span>'
                 if meta_parts
                 else ""
             )
-            minutes = max(1, int(item.estimated_reading_minutes))
             article_lang = normalize_language_tag(item.language)
             lang_attrs = (
                 f' lang="{html.escape(article_lang, quote=True)}" xml:lang="{html.escape(article_lang, quote=True)}"'
@@ -206,7 +204,6 @@ def _contents_page(
                 f'<td class="toc-num">{story_number:02d}</td>'
                 f'<td class="toc-entry"><a class="toc-link" href="{target}#{_article_id(item)}"{lang_attrs}>'
                 f'{html.escape(item.title)}</a>{meta_html}</td>'
-                f'<td class="toc-time">{minutes}m</td>'
                 f'</tr>'
             )
         blocks.append(

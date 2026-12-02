@@ -249,9 +249,8 @@ def test_contents_page_renders_upright_numbered_index_with_metadata(tmp_path: Pa
         contents = ET.fromstring(archive.read("EPUB/contents.xhtml"))
         assert contents.find(".//h:h1", ns).text == "Contents"
         assert [n.text for n in contents.findall(".//h:td[@class='toc-num']", ns)] == ["01", "02"]
-        assert [n.text for n in contents.findall(".//h:td[@class='toc-time']", ns)] == ["2m", "3m"]
         metas = [n.text for n in contents.findall(".//h:span[@class='toc-meta']", ns)]
-        assert metas == ["Radio Evropa e Lirë · Shqip", "Sixth Tone"]
+        assert metas == ["Radio Evropa e Lirë · Shqip · ~2 min", "Sixth Tone · ~3 min"]
         for link in contents.findall(".//h:a", ns):
             path, _, anchor = link.get("href").partition("#")
             page = ET.fromstring(archive.read("EPUB/" + path))
