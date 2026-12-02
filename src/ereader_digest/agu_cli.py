@@ -137,10 +137,7 @@ def _parse_as_of(value: str | None) -> datetime | None:
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
 
-    # Preserve backward compatibility for legacy `agu morning ...` and `agu --config config/example.toml`
-    if arguments and arguments[0] == "morning":
-        from .kaagu.autonomous import main as autonomous_main
-        return autonomous_main(arguments)
+    # Preserve backward compatibility for legacy `agu --config config/example.toml`
     if arguments and arguments[0] == "kobo":
         return kobo_main(arguments[1:])
     if arguments and arguments[0].startswith("-") and arguments[0] not in {"-h", "--help"}:

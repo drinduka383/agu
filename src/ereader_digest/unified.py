@@ -25,20 +25,20 @@ from .extract import extract_linked_pages
 from .feeds import FeedResult, fetch_feeds
 from .images import embed_article_images
 from .kaagu.adapter import canonical_source_url, capture_snapshot as capture_kagi_snapshot, load_snapshot as load_kagi_snapshot
-from .kaagu.autonomous import source_text_is_reusable, story_from_signal
-from .kaagu.composition import (
-    _matches_exclusion_term,
-    editorial_information_value,
-    navigation_title,
-    profile_relevance,
-    render_story_xhtml,
-    rendered_story_cost,
-)
 from .kaagu.supplemental import (
     DEFAULT_CONFIG as DEFAULT_SUPPLEMENTAL_CONFIG,
     PROVIDERS as SUPPLEMENTAL_PROVIDERS,
     capture_standalone_supplemental_snapshot,
     load_supplemental_snapshot,
+)
+from .story_render import (
+    editorial_information_value,
+    matches_exclusion_term as _matches_exclusion_term,
+    navigation_title,
+    profile_relevance,
+    rendered_story_cost,
+    source_text_is_reusable,
+    story_from_signal,
 )
 from .kobo_sync import KoboSyncStore
 from .models import (
@@ -1082,7 +1082,7 @@ def _score_candidate(
 
     if candidate.provider_kind == "kagi" and candidate.raw_story is not None:
         rel = profile_relevance(candidate.raw_story, profile)
-        info = editorial_information_value(candidate.raw_story, rel.get("local_relevance"))
+        info = editorial_information_value(candidate.raw_story)
         matched = [m["interest"] for m in rel.get("matched_interests", ()) if m.get("gate_qualified")]
         if rel.get("passed"):
             info_bonus = 1.5 if info["level"] == "substantial" else 0.7 if info["level"] == "supported" else 0.0

@@ -485,12 +485,6 @@ def test_agu_cli_init_status_import_history_and_compat(tmp_path: Path, capsys) -
     assert exc.value.code == 0
     assert "Self-hosted native Kobo Sync server" in capsys.readouterr().out
 
-    # `agu morning --help` preserves backward compatibility
-    with pytest.raises(SystemExit) as exc:
-        agu_main(["morning", "--help"])
-    assert exc.value.code == 0
-    assert "agu morning" in capsys.readouterr().out
-
 
 def test_multilingual_material_update_triggers_for_albanian_and_chinese(
     tmp_path: Path, monkeypatch

@@ -2,7 +2,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 import zipfile
 
-from ereader_digest.kaagu.composition import navigation_title, render_story_xhtml
+from ereader_digest.story_render import navigation_title, render_story_xhtml
 from ereader_digest.epub import build_epub
 from ereader_digest.models import (
     Edition, Item, PresentationOption, PublicationConfig, Story, StoryContentBlock,

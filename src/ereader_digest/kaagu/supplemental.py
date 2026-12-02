@@ -117,7 +117,7 @@ def _story(
         2 if blocks else 1, (PresentationOption("standard", 1),),
         content_blocks=blocks, provenance=(provenance,),
     )
-    from .composition import rendered_story_cost
+    from ..story_render import rendered_story_cost
     seconds, _ = rendered_story_cost(story)
     return replace(story, options=(PresentationOption("standard", seconds),))
 
@@ -941,7 +941,7 @@ def load_combined_snapshot(path: Path) -> tuple[KagiCorpus, dict[str, object]]:
     possible = _possible_duplicates(combined_stories)
     deduplicated, duplicate_decisions = _merge_exact_doi_duplicates(combined_stories)
     merged = merge_category_duplicates(deduplicated)
-    from .composition import rendered_story_cost
+    from ..story_render import rendered_story_cost
     merged = tuple(replace(story, options=(PresentationOption("standard", rendered_story_cost(story)[0]),))
                    for story in merged)
     counts = Counter()

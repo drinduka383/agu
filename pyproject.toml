@@ -22,9 +22,7 @@ dev = ["pytest>=8,<9"]
 [project.scripts]
 agu = "ereader_digest.agu_cli:main"
 agu-kobo = "ereader_digest.kobo_sync:main"
-agu-delivery = "ereader_digest.delivery_setup:main"
 ereader-digest = "ereader_digest.cli:main"
-kaagu = "ereader_digest.kaagu.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

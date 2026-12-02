@@ -35,8 +35,10 @@ import zipfile
 import httpx
 from PIL import Image, ImageDraw, ImageFont
 
-from .delivery import MAX_BYTES, SLUG
 from .epub import _validate_epub
+
+MAX_BYTES = 25 * 1024 * 1024
+SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 
 _AGU_UUID_NAMESPACE = uuid.UUID("6f7a9c18-5f8d-4f63-9f25-3c1a6e82b4d1")
 _TOKEN_RE = re.compile(r"^[a-f0-9]{32,64}\Z")
