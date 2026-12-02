@@ -457,11 +457,15 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
     map_y0 = -0.02 * h * ss
     map_h = 0.78 * h * ss
 
-    index_w = max(1, round(u * 0.0033 * ss))
-    minor_w = max(1, round(u * 0.0019 * ss))
-    # Pure white line opacities (naturally dissolve to zero contrast as bg -> 255!)
-    index_val = 122  # ~48%
-    minor_val = 58   # ~23%
+    # Resolution-adaptive strictly white contour visibility:
+    # Small My Books list thumbnails (e.g. 149x198) need brighter, crisper white
+    # strokes so Prishtina's ridges remain unmistakable on 16-level e-ink;
+    # large sleep-screen covers keep refined architectural hairlines.
+    small_t = max(0.0, min(1.0, (640.0 - float(w)) / 380.0))
+    index_w = max(2 if w <= 360 else 1, round(u * (0.0036 + 0.0018 * small_t) * ss))
+    minor_w = max(1, round(u * (0.0020 + 0.0008 * small_t) * ss))
+    index_val = round(148 + 62 * small_t)  # 58% large -> 82% small list thumbnail
+    minor_val = round(68 + 28 * small_t)   # 27% large -> 38% small list thumbnail
 
     for is_index, pts in _load_prishtina_contours():
         coords = [(map_x0 + px * map_w, map_y0 + py * map_h) for px, py in pts]

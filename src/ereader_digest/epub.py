@@ -40,6 +40,7 @@ h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
 h1 { margin-top: 0; }
 article { margin: 0 0 1.8em; }
 article + article { border-top: 1px solid #888; padding-top: 1.4em; }
+.article-anchor { height: 0; margin: 0; padding: 0; }
 article p { margin: 0 0 0.75em; }
 article h3, article h4 { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.3; margin: 1.1em 0 0.35em; }
 .meta { font-size: 0.85em; font-style: italic; }
@@ -76,7 +77,13 @@ def _stylesheet(font_scale: float = 1.0) -> str:
     if abs(font_scale - 1.0) < 1e-6:
         return _CSS
     scale = f"{font_scale:.3g}"
-    return f"{_CSS}\nmain {{ font-size: {scale}em; }}\ntable {{ font-size: 1em; }}"
+    return (
+        f"{_CSS}\n"
+        f"main {{ font-size: {scale}em; }}\n"
+        "main p, main li, main td, main blockquote, main table { font-size: inherit; }\n"
+        "main .meta, main .sources, main figcaption, main pre, main .contents-date, main .toc-num, main .toc-meta { font-size: 0.85em; }\n"
+        "main .source-link, main .code-note { font-size: 0.9em; }"
+    )
 
 
 def build_epub(
@@ -285,8 +292,12 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
             if article_lang
             else ""
         )
+        # Target an empty anchor div inside <article> rather than <article id="...">
+        # so Kobo's KePub renderer treats Contents links as normal jumps instead of
+        # opening the entire article inside a footnote preview popup.
         articles.append(
-            f'<article id="{_article_id(item)}"{lang_attrs}><h2>{html.escape(item.title)}</h2>'
+            f'<article{lang_attrs}><div id="{_article_id(item)}" class="article-anchor"></div>'
+            f"<h2>{html.escape(item.title)}</h2>"
             f"{meta}{figure}{item.body_xhtml}{source_link}</article>"
         )
     return _xhtml(language, source, f'<main><h1 class="section-label">{html.escape(source)}</h1>{"".join(articles)}</main>')

@@ -79,11 +79,15 @@ def test_epub_article_ids_are_unique_valid_ncnames_without_prefix_collisions(tmp
     ns = {"h": "http://www.w3.org/1999/xhtml"}
     with ZipFile(out) as archive:
         section = ET.fromstring(archive.read("EPUB/section-001-curiosities.xhtml"))
-        ids = [node.get("id") for node in section.findall(".//h:article", ns)]
+        anchors = section.findall(".//h:article/h:div[@class='article-anchor']", ns)
+        ids = [node.get("id") for node in anchors]
         assert len(ids) == 4
         assert len(set(ids)) == 4
         assert all(re.fullmatch(r"article-[0-9a-f]{16}", value or "") for value in ids)
         assert ids == [article_id(key) for key in keys]
+        # Empty anchor prevents Kobo KePub from popping up the entire article as a footnote.
+        assert all("".join(node.itertext()) == "" for node in anchors)
+        assert all(node.get("id") is None for node in section.findall(".//h:article", ns))
 
         nav = ET.fromstring(archive.read("EPUB/nav.xhtml"))
         hrefs = [a.get("href") for a in nav.findall(".//h:nav/h:ol/h:li/h:ol/h:li/h:a", ns)]
@@ -256,4 +260,4 @@ def test_epub_font_scale_emits_relative_main_em_rule(tmp_path: Path) -> None:
     with ZipFile(scaled_epub) as zf:
         scaled_css = zf.read("EPUB/style.css").decode("utf-8")
     assert "main { font-size: 1.5em; }" in scaled_css
-    assert "table { font-size: 1em; }" in scaled_css
+    assert "main p, main li, main td, main blockquote, main table { font-size: inherit; }" in scaled_css
