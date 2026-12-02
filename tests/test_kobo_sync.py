@@ -205,6 +205,7 @@ def test_full_native_kobo_sync_lifecycle_without_calibre(tmp_path: Path) -> None
         assert len(removed_delta) == 1
         assert removed_delta[0]["ChangedEntitlement"]["BookEntitlement"]["Id"] == published.book_id
         assert removed_delta[0]["ChangedEntitlement"]["BookEntitlement"]["IsRemoved"] is True
+        assert removed_delta[0]["ChangedEntitlement"]["BookMetadata"]["EntitlementId"] == published.book_id
 
         # Logs never expose the bearer token.
         assert token not in logs.getvalue()

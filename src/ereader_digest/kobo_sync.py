@@ -491,6 +491,17 @@ def _book_entitlement(edition: PublishedEdition) -> dict[str, object]:
     }
 
 
+def _removed_metadata(edition: PublishedEdition) -> dict[str, object]:
+    return {
+        "CoverImageId": edition.book_id,
+        "CrossRevisionId": edition.book_id,
+        "EntitlementId": edition.book_id,
+        "RevisionId": edition.book_id,
+        "Title": edition.title,
+        "WorkId": edition.book_id,
+    }
+
+
 def _book_metadata(edition: PublishedEdition, kobo_base: str) -> dict[str, object]:
     return {
         "Categories": [_DUMMY_CATEGORY_ID],
@@ -955,6 +966,7 @@ def make_kobo_server(
                     items.append({
                         "ChangedEntitlement": {
                             "BookEntitlement": _book_entitlement(edition),
+                            "BookMetadata": _removed_metadata(edition),
                         }
                     })
                 else:
