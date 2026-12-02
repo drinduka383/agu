@@ -5,6 +5,7 @@ import asyncio
 import base64
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -196,10 +197,21 @@ ORTHOPEDIC_IMPLANT_LURES = ("prosthetic joint", "joint replacement", "knee arthr
 ACADEMIC_METHOD_TERMS = ("study", "research", "method", "methodology", "sample", "participant", "data", "analysis", "result", "finding", "survey", "interview", "experiment", "trial", "review", "meta-analysis", "validation", "model")
 ACADEMIC_FRINGE_MARKERS = ("multiverse", "universal invariant", "meaning-first", "primordial", "dna-preinstalled", "resistance-anchored realism", "archetypal entropy", "energetic neglect", "permanent integration", "cosmological framework")
 
+@lru_cache(maxsize=1024)
+def _vocab_pattern(vocabulary: tuple[str, ...]) -> re.Pattern[str] | None:
+    terms = sorted({term.casefold() for term in vocabulary if term}, key=len, reverse=True)
+    if not terms:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(term) for term in terms) + r")(?!\w)")
+
+
 def has_term(text: str, vocabulary: tuple[str, ...]) -> bool:
-    folded = text.casefold()
-    return any(re.search(r"(?<!\w)" + re.escape(term.casefold()) + r"(?!\w)", folded)
-               for term in vocabulary)
+    if not text or not vocabulary:
+        return False
+    pattern = _vocab_pattern(tuple(vocabulary))
+    if pattern is None:
+        return False
+    return bool(pattern.search(text.casefold()))
 
 ACADEMIC = {
     "biorobotics": 'all:"soft robotics" OR all:biorobotics OR all:"bio-inspired robot" OR all:"robot-assisted rehabilitation"',

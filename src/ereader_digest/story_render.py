@@ -416,7 +416,7 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, Any]:
             vocab = profile_terms(topic)
             hit = topic in story.topics or has_term(text, vocab) or has_term(text, (topic.replace("_", " "),))
             context = profile.contextual_interests.get(topic, ())
-            if hit and context and not any(has_term(text, (term,)) for term in context):
+            if hit and context and not has_term(text, tuple(context)):
                 hit = False
             if not hit:
                 continue

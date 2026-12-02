@@ -1053,17 +1053,75 @@ def deduplicate_candidates(
 ) -> tuple[list[UnifiedCandidate], list[dict[str, Any]]]:
     """Merge cross-provider duplicates while preserving original-language voice and freshness."""
     preferred_non_en = {_base_lang(lang) for lang in preferred_languages if _base_lang(lang) != "en"}
+
+    # Precompute normalized identity keys once (O(N)) and use inverted posting lists
+    # to avoid O(N^2) pairwise token comparisons across large multi-provider snapshots.
     groups: list[list[UnifiedCandidate]] = []
+    group_meta: list[list[tuple[str | None, set[str], set[str], float | None]]] = []
+    by_doi: dict[str, set[int]] = {}
+    by_url: dict[str, set[int]] = {}
+    by_token: dict[str, set[int]] = {}
+
     for candidate in candidates:
-        matched_group = None
-        for group in groups:
-            if any(_candidates_overlap(candidate, member) for member in group):
-                matched_group = group
+        c_doi = candidate.doi.casefold() if candidate.doi else None
+        c_urls = {
+            norm
+            for url in (candidate.canonical_url, *candidate.source_urls)
+            if (norm := dedupe_url_key(url))
+        }
+        c_tokens = title_tokens(candidate.title)
+        c_ts = candidate.published_at.timestamp() if candidate.published_at else None
+
+        candidate_group_ids: set[int] = set()
+        if c_doi and c_doi in by_doi:
+            candidate_group_ids.update(by_doi[c_doi])
+        for url_key in c_urls:
+            if url_key in by_url:
+                candidate_group_ids.update(by_url[url_key])
+        if len(c_tokens) >= 3:
+            token_hits: Counter[int] = Counter()
+            for tok in c_tokens:
+                for gid in by_token.get(tok, ()):
+                    token_hits[gid] += 1
+            for gid, hits in token_hits.items():
+                if hits >= 3:
+                    candidate_group_ids.add(gid)
+
+        matched_gid: int | None = None
+        for gid in sorted(candidate_group_ids):
+            for m_doi, m_urls, m_tokens, m_ts in group_meta[gid]:
+                if c_doi and m_doi and c_doi == m_doi:
+                    matched_gid = gid
+                    break
+                if c_urls and m_urls and (c_urls & m_urls):
+                    matched_gid = gid
+                    break
+                if c_ts is not None and m_ts is not None and abs(c_ts - m_ts) > 48 * 3600:
+                    continue
+                shared = len(c_tokens & m_tokens)
+                if shared >= 3 and (
+                    token_jaccard(c_tokens, m_tokens) >= 0.60
+                    or shared / min(len(c_tokens), len(m_tokens)) >= 0.75
+                ):
+                    matched_gid = gid
+                    break
+            if matched_gid is not None:
                 break
-        if matched_group is not None:
-            matched_group.append(candidate)
-        else:
+
+        if matched_gid is None:
+            matched_gid = len(groups)
             groups.append([candidate])
+            group_meta.append([(c_doi, c_urls, c_tokens, c_ts)])
+        else:
+            groups[matched_gid].append(candidate)
+            group_meta[matched_gid].append((c_doi, c_urls, c_tokens, c_ts))
+
+        if c_doi:
+            by_doi.setdefault(c_doi, set()).add(matched_gid)
+        for url_key in c_urls:
+            by_url.setdefault(url_key, set()).add(matched_gid)
+        for tok in c_tokens:
+            by_token.setdefault(tok, set()).add(matched_gid)
 
     merged: list[UnifiedCandidate] = []
     merge_notes: list[dict[str, Any]] = []
@@ -1118,7 +1176,7 @@ def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple
         label = topic.replace("_", " ")
         if has_term(text, vocab) or has_term(text, (label,)):
             context = profile.contextual_interests.get(topic, ())
-            if context and not any(has_term(text, (term,)) for term in context):
+            if context and not has_term(text, tuple(context)):
                 continue
             if topic == "artificial_intelligence" and not _AI_MECHANISM.search(text):
                 continue
