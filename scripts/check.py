@@ -31,9 +31,13 @@ def main() -> None:
         # Load the built package, not the editable checkout; dependencies use this interpreter.
         subprocess.run([sys.executable, "-c",
                         "import ereader_digest; from pathlib import Path; "
-                        "assert Path(ereader_digest.__file__).is_relative_to(Path('installed').resolve())"],
+                        "assert Path(ereader_digest.__file__).resolve().is_relative_to(Path('installed').resolve())"],
                        cwd=directory, env=env, check=True)
-        for command in ("agu", "ereader-digest"):
+        for command, expected in (
+            ("agu", "agu: build a local morning edition EPUB"),
+            ("ereader-digest", "agu: build a local morning edition EPUB"),
+            ("agu-kobo", "Self-hosted native Kobo Sync server"),
+        ):
             script = next(
                 (
                     candidate
@@ -47,7 +51,7 @@ def main() -> None:
                 raise ValueError(f"{command} console script missing from wheel install")
             argv = [str(script), "--help"] if script.suffix.lower() == ".exe" else [sys.executable, str(script), "--help"]
             result = subprocess.run(argv, cwd=directory, env=env, check=True, capture_output=True, text=True)
-            if "agu: build a local morning edition EPUB" not in result.stdout:
+            if expected not in result.stdout:
                 raise ValueError(f"{command} help smoke test failed")
     print("check PASS: pytest + EPUBCheck, wheel build, agu and compatibility CLI smoke tests")
 
