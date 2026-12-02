@@ -94,3 +94,10 @@ EPUBCHECK_JAR=/path/to/epubcheck.jar .venv/bin/python scripts/check.py
 ```
 
 CI runs the full test suite, EPUBCheck 5.3.0 (including multilingual EPUB 3 validation), wheel installation, and CLI smoke tests on Ubuntu (Python 3.11 & 3.13) and Windows (Python 3.13).
+
+## License
+
+`agu` is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**: anyone may use, modify, redistribute, and self-host it for noncommercial purposes. Commercial use requires separate permission from the author.
+
+If you enable the optional **Kagi News** provider, Kagi's curated news data remains subject to Kagi's own noncommercial terms (**CC BY-NC**; contact Kagi for commercial data rights).
+

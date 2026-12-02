@@ -42,7 +42,8 @@ blockquote { margin: 0.8em 1em; padding-left: 0.8em; border-left: 2px solid #888
 nav ol { padding-left: 1.2em; margin: 0.25em 0; }
 nav > ol { list-style: none; padding-left: 0; }
 nav > ol > li { margin-bottom: 0.5em; }
-a { color: inherit; }
+nav a { text-decoration: none; }
+a { color: inherit; text-decoration: underline; text-underline-offset: 0.12em; }
 """.strip()
 
 

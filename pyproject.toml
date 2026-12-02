@@ -7,6 +7,8 @@ name = "agu"
 version = "0.1.0"
 description = "A finite, personalized morning edition for your e-reader"
 readme = "README.md"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "feedparser>=6.0.12,<7",
