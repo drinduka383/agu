@@ -37,6 +37,7 @@ from .kaagu.supplemental import (
     load_supplemental_snapshot,
 )
 from .story_render import (
+    _AI_MECHANISM,
     editorial_information_value,
     matches_exclusion_term as _matches_exclusion_term,
     navigation_title,
@@ -1116,6 +1117,11 @@ def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple
         vocab = profile_terms(topic)
         label = topic.replace("_", " ")
         if has_term(text, vocab) or has_term(text, (label,)):
+            context = profile.contextual_interests.get(topic, ())
+            if context and not any(has_term(text, (term,)) for term in context):
+                continue
+            if topic == "artificial_intelligence" and not _AI_MECHANISM.search(text):
+                continue
             matched.append(topic)
             title_hit = has_term(candidate.title, vocab) or has_term(candidate.title, (label,))
             score += (0.85 if title_hit else 0.55) * weight

@@ -44,8 +44,9 @@ _DANGLING_CITATION_RE = re.compile(r"\s*\[[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2
 _WEIRD_SPACE_RE = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+")
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060]+")
 _AI_MECHANISM = re.compile(
-    r"\b(?:agent|algorithm|architecture|benchmark|code|dataset|GPU|inference|"
-    r"machine learning|neural|parameter|reasoning|token|training|transformer|weight)\b",
+    r"\b(?:agent|agentic|algorithm|architecture|benchmark|code|dataset|distillation|embodied|GPU|"
+    r"inference|interpretability|machine learning|neural|open-weight|open weight|parameter|"
+    r"quantization|reasoning|robot learning|safety|token|training|transformer|weight)\b",
     re.I,
 )
 _QUANTITATIVE = re.compile(r"\b\d[\d,.]*(?:%|°[CF]?|\s*(?:ms|s|hz|khz|mhz|ghz|mm|cm|m|kg|nm|gb|tb))?\b", re.I)

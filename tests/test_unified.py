@@ -927,3 +927,72 @@ priority = 2
     replayed = replay_edition(config, Path(report["snapshot_path"]))
     assert replayed["epub_sha256"] == report["epub_sha256"]
     assert all(story["has_image"] for story in replayed["selected_stories"])
+
+
+def test_contextual_interests_and_ai_mechanism_gate_apply_to_direct_feeds() -> None:
+    from ereader_digest.unified import UnifiedCandidate, _profile_boost
+
+    profile = compile_reader_profile(
+        city="Prishtina",
+        country_region="Kosovo",
+        languages=("en", "sq"),
+        minimum_reading_minutes=8,
+        target_reading_minutes=11,
+        maximum_reading_minutes=13,
+        broad_interests={"education": 3, "culture_arts": 2},
+        specific_interests={
+            "child_development": 3,
+            "artificial_intelligence": 3,
+            "religious_philosophy": 2,
+            "craftsmanship": 2,
+            "emg": 3,
+        },
+        exclusions=(),
+        world_news_appetite=1,
+        local_information=LocalInformationPreferences(appetite=3, policy="ordinary"),
+        contextual_interests={"child_development": ("education", "learning", "pedagogy", "research")},
+    )
+
+    def _cand(title: str, text: str) -> UnifiedCandidate:
+        return UnifiedCandidate(
+            story_key="k", provider="feed:test", provider_kind="feed", source_id="test",
+            source_name="Test", section="World", title=title, language="en",
+            canonical_url="https://example.test/x", source_urls=(), doi=None,
+            published_at=None, publication_date_display=None, body_xhtml=f"<p>{text}</p>",
+            plain_text=text, image=None, reading_seconds=60, effective_words=40,
+            update_claims=(), content_hash="h", base_priority=1.0,
+        )
+
+    # Generic parenting screen-time post must NOT trigger contextual child_development.
+    _, matched_parenting = _profile_boost(
+        _cand("Five ways to limit screen time at dinner", "Parents set timers for family meals."),
+        profile,
+    )
+    assert "child_development" not in matched_parenting
+
+    # Serious education research on screen exposure DOES trigger contextual child_development.
+    _, matched_research = _profile_boost(
+        _cand("Longitudinal study on screen exposure and early learning", "Education research tracked classroom pedagogy."),
+        profile,
+    )
+    assert "child_development" in matched_research
+
+    # Substantive AI mechanism boosts; marketing fluff without mechanism does not.
+    _, matched_fluff = _profile_boost(
+        _cand("Startup launches shiny AI brand campaign", "Executives announced a new marketing slogan for artificial intelligence."),
+        profile,
+    )
+    assert "artificial_intelligence" not in matched_fluff
+
+    _, matched_real_ai = _profile_boost(
+        _cand("Open-weight reasoning model architecture benchmark", "Researchers evaluated inference latency on artificial intelligence benchmarks."),
+        profile,
+    )
+    assert "artificial_intelligence" in matched_real_ai
+
+    # Rich vocabularies match Islamic philosophy, craftsmanship, and surface EMG.
+    _, matched_rich = _profile_boost(
+        _cand("Sufi metaphysics and handmade weaving instruments", "Artisans studied Islamic intellectual history alongside surface EMG sensors."),
+        profile,
+    )
+    assert {"religious_philosophy", "craftsmanship", "emg"} <= set(matched_rich)
