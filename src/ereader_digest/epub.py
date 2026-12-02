@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import html
 import re
+import tempfile
 import textwrap
 import zipfile
 from collections import OrderedDict
@@ -67,7 +69,10 @@ def build_epub(
     ).encode()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output_path.with_suffix(output_path.suffix + ".tmp")
+    with tempfile.NamedTemporaryFile(
+        dir=output_path.parent, prefix=f".{output_path.name}.", suffix=".tmp", delete=False
+    ) as handle:
+        temporary = Path(handle.name)
     timestamp = _zip_timestamp(generated_at)
     try:
         with zipfile.ZipFile(temporary, "w") as archive:
@@ -202,11 +207,16 @@ def _package(
         )
         spine.append(f'<itemref idref="{item_id}"/>')
     modified = generated_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    package_title = (
+        f"{publication.title} — {_display_date(issue_date)}"
+        if isinstance(issue_date, date)
+        else publication.title
+    )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="{html.escape(publication.language, quote=True)}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="pub-id">{issue_id}</dc:identifier>
-    <dc:title>{_PUBLICATION_TITLE}</dc:title>
+    <dc:identifier id="pub-id">{html.escape(issue_id)}</dc:identifier>
+    <dc:title>{html.escape(package_title)}</dc:title>
     <dc:language>{html.escape(publication.language)}</dc:language>
     <dc:date>{issue_date}</dc:date>
     <meta property="dcterms:modified">{modified}</meta>
@@ -228,8 +238,12 @@ def _xhtml(language: str, title: str, body: str) -> str:
 """
 
 
+def article_id(item_key: str) -> str:
+    return f"article-{hashlib.sha256(item_key.encode('utf-8')).hexdigest()[:16]}"
+
+
 def _article_id(item: Item) -> str:
-    return f"article-{item.key[:16]}"
+    return article_id(item.key)
 
 
 def _slug(value: str) -> str:

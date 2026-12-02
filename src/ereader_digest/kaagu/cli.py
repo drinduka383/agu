@@ -173,16 +173,20 @@ def _render(
     if write_history and history_output and read_history(history_output) != history:
         raise ValueError("history changed since capture; refusing publication")
     replay_time, replay_basis = _replay_timestamp(corpus, acquisition)
-    while True:
-        # Replay uses the latest recorded capture time; live builds use the actual build time.
-        composition_time = None if write_history else replay_time
+    composition_time = datetime.now(UTC) if write_history else replay_time
+    seen_pending: set[tuple[str, ...]] = set()
+    max_passes = max(2, len(corpus.stories) + 2)
+    for _ in range(max_passes):
+        # Replay uses the latest recorded capture time; live builds freeze one UTC build clock.
         result = compose_corpus(corpus, profile, profile_path.stem, history, now=composition_time)
         if not capture_images:
             break
         selected = [item.story for item in result.plan]
         pending = stories_needing_images(snapshot_path, selected)
-        if not pending:
+        pending_key = tuple(story.id for story in pending)
+        if not pending or pending_key in seen_pending:
             break
+        seen_pending.add(pending_key)
         capture_selected_images(snapshot_path, pending)
         corpus, acquisition = load_combined_snapshot(snapshot_path)
         if only_story_ids is not None:

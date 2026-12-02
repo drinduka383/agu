@@ -4,13 +4,23 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: '3.11'
+          - os: ubuntu-latest
+            python-version: '3.13'
+          - os: windows-latest
+            python-version: '3.13'
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python-version }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -18,9 +28,21 @@ jobs:
       - run: python -m pip install -e '.[dev]'
       # Official distribution includes dependencies; never download only the JAR.
       # https://w3c.github.io/epubcheck/docs/installation/
-      - name: Install EPUBCheck 5.3.0
+      - name: Install EPUBCheck 5.3.0 (POSIX)
+        if: runner.os != 'Windows'
         run: |
           curl --fail --location --retry 3 https://github.com/w3c/epubcheck/releases/download/v5.3.0/epubcheck-5.3.0.zip -o "$RUNNER_TEMP/epubcheck.zip"
           unzip -q "$RUNNER_TEMP/epubcheck.zip" -d "$RUNNER_TEMP/epubcheck"
           echo "EPUBCHECK_JAR=$RUNNER_TEMP/epubcheck/epubcheck-5.3.0/epubcheck.jar" >> "$GITHUB_ENV"
-      - run: make check PYTHON=python
+      - name: Install EPUBCheck 5.3.0 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "epubcheck.zip"
+          $dest = Join-Path $env:RUNNER_TEMP "epubcheck"
+          Invoke-WebRequest -Uri "https://github.com/w3c/epubcheck/releases/download/v5.3.0/epubcheck-5.3.0.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $jar = Join-Path $dest "epubcheck-5.3.0\epubcheck.jar"
+          "EPUBCHECK_JAR=$jar" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run full check
+        run: python scripts/check.py

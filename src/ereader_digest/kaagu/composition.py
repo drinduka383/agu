@@ -1954,13 +1954,17 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, object]
     }
 
 
+def _matches_exclusion_term(term: str, content: str) -> bool:
+    return bool(re.search(rf"(?<!\w){re.escape(term.casefold())}s?(?!\w)", content))
+
+
 def _excluded(
     story: Story, profile: ReaderProfile, local_relevance: dict[str, object] | None = None,
 ) -> str | None:
     content = (story.title + " " + _story_text(story)).casefold()
     civic = (local_relevance or {}).get("civic_significance", {})
     return next((term for term in profile.exclusions
-                 if term.casefold() in content
+                 if _matches_exclusion_term(term, content)
                  and not (term.casefold() == "crime" and civic.get("qualifies"))), None)
 
 
@@ -2210,7 +2214,7 @@ def compose_corpus(
                                            if match["level"] == "specific"],
             "matched_broad_interests": [match["interest"] for match in assessment["matched_interests"]
                                         if match["level"] == "broad"],
-            "relevant_evidence_terms": assessment["evidence_terms"],
+            "relevant_evidence_terms": public_assessment["evidence_terms"],
             "specificity": assessment["specificity"],
             "profile_gate_passed": assessment["passed"],
             "final_order_reason": (
@@ -2235,7 +2239,7 @@ def compose_corpus(
             update_claims_by_id[story.id] = new_claims
             crime_override = any(
                 term.casefold() == "crime"
-                and term.casefold() in (story.title + " " + _story_text(story)).casefold()
+                and _matches_exclusion_term(term, (story.title + " " + _story_text(story)).casefold())
                 for term in profile.exclusions
             ) and assessment["local_relevance"]["civic_significance"]["qualifies"]
             if crime_override:

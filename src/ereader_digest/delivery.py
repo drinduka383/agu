@@ -3,7 +3,7 @@ import argparse
 import base64
 import hashlib
 import hmac
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import shutil
@@ -157,7 +157,7 @@ def make_server(store, profile, password, host='127.0.0.1', port=8787, allow_lan
                         self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError, TimeoutError):
                     pass
-    return HTTPServer((host, port), Handler)
+    return ThreadingHTTPServer((host, port), Handler)
 
 
 def main():
@@ -179,7 +179,7 @@ def main():
     if a.command == 'publish':
         print(publish(a.epub, a.store, a.profile, a.date).name)
     else:
-        password = a.password_file.read_text().strip()
+        password = a.password_file.read_text(encoding='utf-8').strip()
         server = make_server(a.store, a.profile, password, a.host, a.port, a.allow_lan_http)
         print(f'agu listening on {a.host}:{server.server_port}; credentials are never logged', flush=True)
         try:

@@ -24,7 +24,9 @@ from .adapter import KagiCorpus, canonical_source_url, load_snapshot, merge_cate
 
 SNAPSHOT_SCHEMA = 1
 COMBINED_SCHEMA = 1
-DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "kaagu-supplemental.toml"
+_REPO_CONFIG = Path(__file__).resolve().parents[3] / "config" / "kaagu-supplemental.toml"
+_PACKAGED_CONFIG = Path(__file__).resolve().with_name("default_supplemental.toml")
+DEFAULT_CONFIG = _REPO_CONFIG if _REPO_CONFIG.is_file() else _PACKAGED_CONFIG
 PROVIDERS = ("arxiv", "pubmed", "eric", "mit_news", "plos")
 _DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"']+", re.I)
 

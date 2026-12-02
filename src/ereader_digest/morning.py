@@ -872,7 +872,7 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     report["epub"] = str(output / f"agu-{name}-{end.date()}.epub") if edition.items else None
     write_json(output / "diagnostics.json", report)
     shortlist = [row for row in report["decisions"] if row["selected"]]
-    lines = [f"# {name}: {end.date()}", "", f"Window: {snapshot["plan"]["start"]} to {snapshot["plan"]["end"]}",
+    lines = [f"# {name}: {end.date()}", "", f"Window: {snapshot['plan']['start']} to {snapshot['plan']['end']}",
              f"Reading: {report['used_seconds'] // 60}/{profile.target_reading_minutes} minutes",
              f"Editorially admissible: {report['editorially_admissible']}",
              f"Editorial shortlist: {len(shortlist)}; treated: {report['treatment_summary']['treated']}; treatment-ready: {report['treatment_summary']['ready']}",

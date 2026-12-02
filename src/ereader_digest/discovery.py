@@ -1011,9 +1011,25 @@ def _publisher_title(signal: Signal) -> str:
     return title
 
 
+_MULTI_LABEL_PUBLIC_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+    "com.au", "org.au", "net.au", "edu.au", "gov.au",
+    "co.nz", "org.nz", "govt.nz",
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+    "com.br", "org.br", "gov.br",
+    "co.in", "org.in", "gov.in", "ac.in",
+    "co.za", "org.za", "gov.za",
+    "com.cn", "org.cn", "gov.cn", "edu.cn",
+    "rks-gov.net", "gov.xk",
+})
+
+
 def _domain_root(host: str) -> str:
-    labels = host.casefold().rstrip(".").split(".")
-    return ".".join(labels[-2:]) if len(labels) >= 2 else host.casefold().rstrip(".")
+    clean = host.casefold().rstrip(".")
+    labels = clean.split(".")
+    if len(labels) >= 3 and ".".join(labels[-2:]) in _MULTI_LABEL_PUBLIC_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:]) if len(labels) >= 2 else clean
 
 
 def _publisher_domain_consistent(url: str | None, publisher_url: str) -> bool:
@@ -1535,37 +1551,6 @@ async def capture(plan: DiscoveryPlan, path: Path, *, enrich_pages: bool = True)
                 "observations": [observation for observation, _ in fetched]}
     write_json(path, snapshot)
     return snapshot
-
-
-def _pre_enrichment_priority(signal: Signal, plan: DiscoveryPlan, all_signals: list[Signal]) -> tuple:
-    """Rank only thin, relevant candidates before any page retrieval."""
-    profile = plan.profile
-    text = f"{signal.title} {signal.text}".casefold()
-    specific = max((weight for topic, weight in profile.get("specific_interests", {}).items()
-                    if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    broad = max((weight for topic, weight in profile.get("broad_interests", {}).items()
-                 if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    technical_terms = ("architecture", "processor", "cpu", "gpu", "chip", "semiconductor", "foundry",
-                       "euv", "lithography", "wafer", "memory", "neural", "nvlink", "n4", "platform",
-                       "infrastructure", "printing", "manufacturing", "fabrication", "research", "study",
-                       "design", "system", "pulses", "inference", "accelerator")
-    technical = sum(term in text for term in technical_terms)
-    directness = 3 if "google news" not in signal.source.casefold() else 1
-    corroboration = sum(1 for other in all_signals
-                        if other.identity != signal.identity and
-                        other.title.casefold() == signal.title.casefold())
-    lure_terms = ("britannica", "how to", "driver", "stock", "shares", "gains", "finance", "gaming",
-                  "games", "benchmark", "list", "history", "overview", "million", "raises", "funding")
-    lure_penalty = sum(term in text for term in lure_terms)
-    try:
-        freshness = max(0, 30 - (datetime.fromisoformat(plan.end) -
-                                 datetime.fromisoformat(signal.published or plan.start)).days)
-    except (TypeError, ValueError):
-        freshness = 0
-    # Insufficiency is an eligibility gate, never a positive score component.
-    score = specific * 100 + broad * 15 + technical * 35 + directness * 20
-    score += corroboration * 30 + freshness - lure_penalty * 80
-    return (score, specific, technical, directness, corroboration, freshness, -lure_penalty, signal.identity)
 
 
 def _underlying_source_key(signal: Signal) -> str:

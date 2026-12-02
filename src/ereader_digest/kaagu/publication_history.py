@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -12,7 +11,12 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-from ..epub import _validate_epub
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+from ..epub import _validate_epub, article_id
 from .composition import (
     _agent_incident_relationship, _block_signature, _continuity_ids, _editorial_bundle,
     _make_history_entry, _story_text, material_update_claims,
@@ -91,9 +95,23 @@ def history_warning(path: Path, output: Path) -> str | None:
 @contextmanager
 def _locked(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(path.name + ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+    lock_path = path.with_name(path.name + ".lock")
+    with lock_path.open("a+b") as lock:
+        if os.name == "nt":
+            lock.seek(0)
+            if lock.read(1) == b"":
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
 
 def save_history(path: Path, value: dict, *, expected: dict) -> str | None:
@@ -189,14 +207,16 @@ def publication_evidence(epub: Path, issue_date: str, reference_lock: Path | Non
             root = ET.fromstring(archive.read("EPUB/" + href))
             actual_articles.extend(a.get("id") for a in root.findall(".//x:article", ns))
         expected_articles = []
+        legacy_articles = []
         sections: dict[str, list[dict]] = {}
         for row in selected:
             sections.setdefault(row["section"], []).append(row)
         for row in (row for section in sections.values() for row in section):
             key = ("kaagu-bundle-" + row["editorial_bundle_id"].removeprefix("kaagu:bundle:")
                    if row.get("editorial_bundle_id") else "kaagu-" + row["story_id"].removeprefix("kaagu:"))
-            expected_articles.append("article-" + key[:16])
-        if actual_articles != expected_articles:
+            expected_articles.append(article_id(key))
+            legacy_articles.append("article-" + key[:16])
+        if actual_articles != expected_articles and actual_articles != legacy_articles:
             raise ValueError("EPUB article identities/order do not match publication reports")
     captured_history = read_history(snapshot / "history-input.json")
     manifest_data = _object(snapshot / "manifest.json")

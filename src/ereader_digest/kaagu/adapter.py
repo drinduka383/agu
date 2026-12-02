@@ -158,7 +158,7 @@ def capture_snapshot(
 
         for category_id, category in selected:
             offset = 0
-            while True:
+            for _ in range(50):
                 params = {"lang": language, "limit": 100, "offset": offset}
                 url = (f"{API_BASE}/api/batches/{batch_id}/categories/"
                        f"{category['id']}/stories")
@@ -172,7 +172,7 @@ def capture_snapshot(
                 responses.append(("stories", request_url, raw,
                                   {"category_id": category_id, "offset": offset}))
                 count = len(payload["stories"])
-                if count < 100:
+                if count < 100 or count == 0:
                     break
                 offset += count
 
@@ -545,10 +545,16 @@ def _image_selection_reason(candidate: ArticleImage, report: dict, preferred: di
 def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -> tuple[dict, ...]:
     """Download only selected Kagi-supplied images; persist successes and failures for replay."""
     root = Path(snapshot)
+    selected_list = tuple(selected_stories)
     corpus = load_snapshot(root)
-    urls = {image.source_url for story in selected_stories for image in story.image_candidates}
+    urls = {image.source_url for story in selected_list for image in story.image_candidates}
     stories = [story for story in corpus.stories
                if any(image.source_url in urls for image in story.image_candidates)]
+    known_ids = {story.id for story in stories}
+    for story in selected_list:
+        if story.id not in known_ids and story.image_candidates:
+            stories.append(story)
+            known_ids.add(story.id)
     entries = _read_image_cache(root)
     timeout = httpx.Timeout(20.0, connect=5.0)
     diagnostics = []
@@ -560,6 +566,8 @@ def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -
             for candidate in story.image_candidates:
                 url = _safe_image_url(candidate.source_url)
                 if not url:
+                    entries[candidate.source_url] = {"status": "failed", "reason": "rejected image URL"}
+                    _write_image_cache(root, entries)
                     attempts.append({"url": candidate.source_url, "status": "rejected"})
                     continue
                 entry = entries.get(url)

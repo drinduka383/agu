@@ -8,10 +8,12 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, time
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 
 from ..config import load_reader_profile
 from ..discovery import (
@@ -59,11 +61,19 @@ def _json_bytes(value: object) -> bytes:
 
 def _atomic_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("xb") as stream:
-        stream.write(_json_bytes(value))
-        stream.flush()
-    temporary.replace(path)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(_json_bytes(value))
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _timestamp(value: str | None) -> datetime | None:
@@ -416,7 +426,7 @@ def run_morning(
     title = "agu — Autonomous Curiosity Review" if review else "agu — Autonomous Morning Edition"
     publication = PublicationConfig(
         title=title,
-        language=language, timezone="Europe/Pristina", hours=168, max_items=100,
+        language=language, timezone="Europe/Belgrade", hours=168, max_items=100,
         output_dir=output.parent.resolve(), database=output.parent / ".unused.sqlite3",
         concurrency=1, connect_timeout_seconds=5, read_timeout_seconds=30,
         max_response_bytes=10_000_000, title_page_title=title,
@@ -426,9 +436,13 @@ def run_morning(
         save_history(Path(history_path), {**history, **result.history}, expected=history)
 
     by_story = {row["story_id"]: row for row in result.decisions}
+    bundle_by_component = {
+        component_id: row for row in result.decisions if row.get("is_editorial_bundle")
+        for component_id in row.get("component_story_ids", ())
+    }
     candidates_by_provider: dict[str, dict[str, int]] = {}
     for story in corpus.stories:
-        decision = by_story[story.id]
+        decision = bundle_by_component.get(story.id, by_story[story.id])
         for provider in decision["providers"]:
             counts = candidates_by_provider.setdefault(provider, {"normalized": 0, "profile_passed": 0, "selected": 0})
             counts["normalized"] += 1
@@ -441,7 +455,7 @@ def run_morning(
     selection = []
     for item, plan_item in zip(edition.items, result.plan, strict=True):
         story = plan_item.story
-        decision = by_story[story.id]
+        decision = bundle_by_component.get(story.id, by_story[story.id])
         selection.append({
             "title": story.title, "story_id": story.id,
             "providers": decision["providers"],
