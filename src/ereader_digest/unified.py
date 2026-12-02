@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import _feed, load_reader_profile
 from .continuity import multilingual_update_claims, new_update_claims, title_tokens, token_jaccard
-from .discovery import Budgets, capture as capture_discovery, compile_plan, has_term, normalize_snapshot
+from .discovery import Budgets, capture as capture_discovery, compile_plan, has_term, normalize_snapshot, terms as profile_terms
 from .epub import build_epub, default_output_path
 from .extract import extract_linked_pages
 from .feeds import FeedResult, fetch_feeds
@@ -87,6 +87,7 @@ class EditionSettings:
     strict_licensed_text: bool = False
     max_per_feed: int = 3
     max_per_section: int = 6
+    max_article_seconds: int | None = None
     concurrency: int = 3
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 20.0
@@ -296,6 +297,11 @@ def load_agu_config(path: str | Path) -> AguConfig:
         strict_licensed_text=_bool_opt(edition_raw, "strict_licensed_text", False),
         max_per_feed=_int_opt(edition_raw, "max_per_feed", 3, minimum=1),
         max_per_section=_int_opt(edition_raw, "max_per_section", 6, minimum=1),
+        max_article_seconds=(
+            _int_opt(edition_raw, "max_article_seconds", 240, minimum=30)
+            if "max_article_seconds" in edition_raw
+            else None
+        ),
         concurrency=_int_opt(edition_raw, "concurrency", 3, minimum=1, maximum=10),
         connect_timeout_seconds=_float_opt(edition_raw, "connect_timeout_seconds", 5.0, minimum=0.1),
         read_timeout_seconds=_float_opt(edition_raw, "read_timeout_seconds", 20.0, minimum=0.1),
@@ -1023,23 +1029,31 @@ def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple
     text = f"{candidate.title} {candidate.plain_text}"
     matched: list[str] = []
     score = 0.0
+    feed_tag_bonus = 0.0
 
     for topic, weight in profile.specific_interests.items():
         if weight <= 0:
             continue
+        vocab = profile_terms(topic)
         label = topic.replace("_", " ")
-        if topic in candidate.topics or has_term(text, (label,)):
+        if has_term(text, vocab) or has_term(text, (label,)):
             matched.append(topic)
-            score += 0.9 * weight
+            title_hit = has_term(candidate.title, vocab) or has_term(candidate.title, (label,))
+            score += (0.85 if title_hit else 0.55) * weight
+        elif topic in candidate.topics:
+            feed_tag_bonus += 0.25
 
     for topic, weight in profile.broad_interests.items():
         if weight <= 0:
             continue
+        vocab = profile_terms(topic)
         label = topic.replace("_", " ")
-        if topic in candidate.topics or has_term(text, (label,)):
+        if has_term(text, vocab) or has_term(text, (label,)):
             if topic not in matched:
                 matched.append(topic)
-                score += 0.35 * weight
+                score += 0.25 * weight
+        elif topic in candidate.topics:
+            feed_tag_bonus += 0.15
 
     places = tuple(
         place for place in (profile.city, profile.country_region, *profile.nearby_regions)
@@ -1047,9 +1061,10 @@ def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple
     )
     if places and profile.local_information.appetite > 0 and has_term(text, places):
         matched.append("local_place")
-        score += 0.8 * profile.local_information.appetite
+        score += 0.7 * profile.local_information.appetite
 
-    return round(min(score, 8.0), 3), matched
+    total = min(score, 6.0) + min(feed_tag_bonus, 0.7)
+    return round(total, 3), matched
 
 
 def _score_candidate(
@@ -1222,37 +1237,65 @@ def compose_unified(
 
     target_seconds = config.edition.target_minutes * 60
     maximum_seconds = config.edition.maximum_minutes * 60
+    article_cap_seconds = (
+        config.edition.max_article_seconds
+        if config.edition.max_article_seconds is not None
+        else min(maximum_seconds, max(180, int(target_seconds * 0.35)))
+    )
     used_seconds = 0
     feed_counts: Counter[str] = Counter()
     section_counts: Counter[str] = Counter()
     selected_rows: list[tuple[UnifiedCandidate, dict[str, Any]]] = []
+    selected_keys: set[str] = set()
 
-    for _score, candidate, decision in evaluated:
+    def _try_admit(candidate: UnifiedCandidate, decision: dict[str, Any]) -> bool:
+        nonlocal used_seconds
+        if candidate.story_key in selected_keys:
+            return False
+        if candidate.reading_seconds > article_cap_seconds:
+            decision["status"] = "too_long"
+            decision["reason"] = f"exceeds single-article morning cap ({article_cap_seconds}s)"
+            return False
         if candidate.provider_kind == "feed" and feed_counts[candidate.source_id] >= config.edition.max_per_feed:
             decision["status"] = "capped_feed"
             decision["reason"] = f"reached max_per_feed ({config.edition.max_per_feed})"
-            continue
+            return False
         if section_counts[candidate.section] >= config.edition.max_per_section:
             decision["status"] = "capped_section"
             decision["reason"] = f"reached max_per_section ({config.edition.max_per_section})"
-            continue
+            return False
         cost = candidate.reading_seconds
         if used_seconds + cost > maximum_seconds:
             decision["status"] = "over_budget"
             decision["reason"] = "exceeds maximum reading-time budget"
-            continue
+            return False
         if used_seconds >= target_seconds:
             decision["status"] = "budget_full"
             decision["reason"] = "target reading-time budget reached"
-            continue
+            return False
 
         used_seconds += cost
+        selected_keys.add(candidate.story_key)
         if candidate.provider_kind == "feed":
             feed_counts[candidate.source_id] += 1
         section_counts[candidate.section] += 1
         decision["selected"] = True
         decision["status"] = "selected"
         selected_rows.append((candidate, decision))
+        return True
+
+    # Pass 1: give each represented section a fair first slot (in score order).
+    seen_sections: set[str] = set()
+    for _score, candidate, decision in evaluated:
+        sec_key = candidate.section.casefold()
+        if sec_key in seen_sections:
+            continue
+        if _try_admit(candidate, decision):
+            seen_sections.add(sec_key)
+
+    # Pass 2: fill remaining finite reading budget by strongest overall score.
+    for _score, candidate, decision in evaluated:
+        _try_admit(candidate, decision)
 
     # Calm section ordering: Local -> World/News -> Custom feed sections -> Research & Releases
     selected_rows.sort(

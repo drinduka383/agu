@@ -83,3 +83,9 @@ def test_lists_flatten_into_newspaper_prose_while_preserving_bold():
     assert [el.text for el in body.findall('.//strong')] == ['Open labs:', 'Grants:']
     paragraphs = [p.text_content().strip() for p in body.findall('p')]
     assert 'First panelist; Second panelist; Third panelist.' in paragraphs
+
+
+def test_leading_and_trailing_br_tags_are_stripped():
+    _, body = present('<br/><br/><p>Clean newspaper opening paragraph.</p><br/>')
+    assert [child.tag for child in body] == ['p']
+    assert body[0].text == 'Clean newspaper opening paragraph.'

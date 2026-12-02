@@ -178,6 +178,12 @@ def morning_item(item: Item) -> Item:
     for node in reversed(list(tree.iterdescendants())):
         if node.tag not in {"br", "hr"} and not node.text_content().strip() and not len(node):
             node.drop_tree()
+    while len(tree) and tree[0].tag == "br" and not (tree.text or "").strip():
+        tail = tree[0].tail or ""
+        tree.remove(tree[0])
+        tree.text = (tree.text or "") + tail
+    while len(tree) and tree[-1].tag == "br" and not (tree[-1].tail or "").strip():
+        tree.remove(tree[-1])
     body = html.escape(tree.text or "") + "".join(etree.tostring(n, encoding="unicode", method="xml") for n in tree)
     caption = html.escape(item.image.caption) if item.image and item.image.data else ""
     return replace(item, body_xhtml=body, estimated_reading_minutes=estimate_reading_minutes(body + " " + caption))

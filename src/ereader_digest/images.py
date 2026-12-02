@@ -218,7 +218,14 @@ def prepare_image(candidate: ArticleImage, data: bytes, content_type: str) -> Ar
         image = image.convert("RGBA" if expected == "PNG" and alpha else "RGB")
         image.info.clear()
         output = BytesIO()
-        image.save(output, format=expected, **({"quality": 80} if expected == "JPEG" else {"compress_level": 6}))
+        if expected == "JPEG":
+            for quality in (80, 68, 56):
+                output = BytesIO()
+                image.save(output, format="JPEG", quality=quality, optimize=True)
+                if output.tell() <= MAX_PACKAGED_BYTES:
+                    break
+        else:
+            image.save(output, format=expected, compress_level=6)
         if output.tell() > MAX_PACKAGED_BYTES:
             raise ValueError("resized image exceeded the package size cap")
         return replace(candidate, data=output.getvalue(), media_type="image/jpeg" if expected == "JPEG" else "image/png",

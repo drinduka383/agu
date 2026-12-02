@@ -688,3 +688,92 @@ def test_opml_import_feed_add_doctor_and_setup_pi_offline(tmp_path: Path, capsys
         "--public-url", "http://192.168.1.50:8787",
     ]) == 1
     capsys.readouterr()
+
+
+def test_section_balance_and_single_article_cap_prevent_essay_starvation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    now = datetime(2026, 12, 2, 7, 0, tzinfo=UTC)
+    marathon_words = " ".join(["history"] * 1200)
+    crisp_words = " ".join(["engineering"] * 180)
+    local_words = " ".join(["Prishtina", "universiteti", "energji", "projekti", "qytetarët"] * 30)
+
+    mag_feed = _rss_payload(
+        "Tech Magazine",
+        [
+            ("Long historical toy essay", "https://mag.example/long", "Wed, 02 Dec 2026 06:00:00 GMT", f"<p>{marathon_words}</p>"),
+            ("Crisp robotics controller design", "https://mag.example/crisp", "Wed, 02 Dec 2026 05:00:00 GMT", f"<p>{crisp_words}</p>"),
+        ],
+    )
+    local_feed = _rss_payload(
+        "KALLXO",
+        [
+            ("KEDS: Rritet konsumi i energjisë në Prishtinë", "https://kallxo.example/keds", "Wed, 02 Dec 2026 06:15:00 GMT", f"<p>{local_words}</p>"),
+        ],
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://mag.example/rss":
+            return httpx.Response(200, content=mag_feed, headers={"Content-Type": "application/rss+xml"})
+        if str(request.url) == "https://kallxo.example/rss":
+            return httpx.Response(200, content=local_feed, headers={"Content-Type": "application/rss+xml"})
+        return httpx.Response(404)
+
+    real_async = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_async(transport=httpx.MockTransport(handler), **kw))
+
+    cfg_path = tmp_path / "agu.toml"
+    cfg_path.write_text(
+        """
+[edition]
+title = "agu"
+timezone = "Europe/Belgrade"
+language = "en"
+languages = ["en", "sq"]
+minimum_minutes = 6
+target_minutes = 10
+maximum_minutes = 12
+lookback_hours = 36
+output_dir = "output"
+state_db = "var/agu.sqlite3"
+fetch_images = false
+
+[profile]
+city = "Prishtina"
+country_region = "Kosovo"
+
+[profile.specific_interests]
+robotics = 3
+engineering = 3
+
+[profile.local_information]
+appetite = 3
+policy = "ordinary"
+
+[[feeds]]
+id = "mag"
+name = "Tech Magazine"
+url = "https://mag.example/rss"
+language = "en"
+section = "Technology"
+topics = ["robotics", "engineering"]
+priority = 2
+
+[[feeds]]
+id = "kallxo"
+name = "KALLXO"
+url = "https://kallxo.example/rss"
+language = "sq"
+section = "Local"
+priority = 2
+""".strip(),
+        encoding="utf-8",
+    )
+
+    report = build_edition(load_agu_config(cfg_path), as_of=now)
+    selected_titles = {s["title"] for s in report["selected_stories"]}
+    assert "Long historical toy essay" not in selected_titles
+    assert "Crisp robotics controller design" in selected_titles
+    assert "KEDS: Rritet konsumi i energjisë në Prishtinë" in selected_titles
+    too_long = [d for d in report["decisions"] if d["status"] == "too_long"]
+    assert len(too_long) == 1 and too_long[0]["title"] == "Long historical toy essay"
