@@ -452,15 +452,15 @@ def _prepare_kagi_image(
             raise
         last_error = error
 
-    with Image.open(BytesIO(data), formats=("JPEG", "PNG")) as source:
+    with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as source:
         source.load()
         original = ImageOps.exif_transpose(source).copy()
     dimension = min(MAX_DIMENSION, max(original.size))
     image_type = content_type.split(";", 1)[0].strip().lower()
-    expected = {"image/jpeg": "JPEG", "image/png": "PNG"}[image_type]
+    expected = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "JPEG"}[image_type]
     retries = (
         ((1.0, 74), (0.9, 80), (0.9, 74), (0.8, 74), (0.7, 72))
-        if image_type == "image/jpeg"
+        if expected == "JPEG"
         else ((0.9, 80), (0.8, 80), (0.7, 80), (0.6, 80))
     )
     attempts = 1
@@ -559,7 +559,7 @@ def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -
     timeout = httpx.Timeout(20.0, connect=5.0)
     diagnostics = []
     with httpx.Client(timeout=timeout, follow_redirects=False,
-                      headers={"User-Agent": "kaagu/0.1", "Accept": "image/jpeg, image/png"}) as client:
+                      headers={"User-Agent": "kaagu/0.1", "Accept": "image/jpeg, image/png, image/webp"}) as client:
         for story in stories:
             attempts = []
             chosen_url = None
@@ -740,7 +740,15 @@ def _citation_text(text: str, by_domain: dict[str, list[Item]]) -> tuple[str, tu
         output.append(prefix)
         length += len(prefix)
         domain, number = match.group(1).lower(), int(match.group(2))
-        candidates = by_domain.get(domain) or by_domain.get(domain.removeprefix("www.")) or []
+        bare = domain.removeprefix("www.")
+        candidates = by_domain.get(domain) or by_domain.get(bare) or []
+        if not candidates:
+            prefix_matches = [
+                rows for key, rows in by_domain.items()
+                if key.startswith(bare + ".")
+            ]
+            if len(prefix_matches) == 1:
+                candidates = prefix_matches[0]
         if 1 <= number <= len(candidates):
             citations.append(StoryCitation(candidates[number - 1].key, length))
         else:

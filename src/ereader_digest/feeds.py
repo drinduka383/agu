@@ -8,7 +8,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import feedparser
 import httpx
@@ -181,7 +181,7 @@ def normalize_url(url: str) -> str:
         hostname = f"[{hostname}]"
     if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
         hostname = f"{hostname}:{port}"
-    path = parts.path or "/"
+    path = quote(parts.path or "/", safe="/:@!$&'()*+,;=-._~%")
     return urlunsplit((scheme, hostname, path, parts.query, ""))
 
 

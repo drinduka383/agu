@@ -23,8 +23,13 @@ from .discovery import Budgets, capture as capture_discovery, compile_plan, has_
 from .epub import build_epub, default_output_path
 from .extract import extract_linked_pages
 from .feeds import FeedResult, fetch_feeds
-from .images import embed_article_images
-from .kaagu.adapter import canonical_source_url, capture_snapshot as capture_kagi_snapshot, load_snapshot as load_kagi_snapshot
+from .images import embed_article_images, embed_selected_feed_images
+from .kaagu.adapter import (
+    canonical_source_url,
+    capture_selected_images as capture_kagi_images,
+    capture_snapshot as capture_kagi_snapshot,
+    load_snapshot as load_kagi_snapshot,
+)
 from .kaagu.supplemental import (
     DEFAULT_CONFIG as DEFAULT_SUPPLEMENTAL_CONFIG,
     PROVIDERS as SUPPLEMENTAL_PROVIDERS,
@@ -64,6 +69,8 @@ from .state import AguState, dedupe_url_key, match_prior_story
 
 SNAPSHOT_SCHEMA = 2
 SNAPSHOT_KIND = "agu-unified-edition"
+SELECTED_IMAGE_CACHE_SCHEMA = 1
+SELECTED_IMAGE_CACHE_PATH = Path("selected-images/manifest.json")
 _DEFAULT_KAGI_CATEGORIES = ("world", "tech", "science")
 _DISCOVERY_RESEARCH_SOURCES = frozenset({"openalex", "github"})
 _SUPPLEMENTAL_RESEARCH_SOURCES = frozenset(SUPPLEMENTAL_PROVIDERS)
@@ -843,6 +850,74 @@ def _story_to_candidate(
     )
 
 
+def _load_selected_feed_image_cache(root: Path) -> dict[str, ArticleImage]:
+    manifest_path = root / SELECTED_IMAGE_CACHE_PATH
+    if not manifest_path.exists():
+        return {}
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if payload.get("schema") != SELECTED_IMAGE_CACHE_SCHEMA or not isinstance(payload.get("entries"), dict):
+        raise ValueError("unsupported selected image cache format")
+    hydrated: dict[str, ArticleImage] = {}
+    for story_key, entry in payload["entries"].items():
+        if not isinstance(entry, dict) or entry.get("status") != "embedded":
+            continue
+        rel = Path(str(entry.get("path", "")))
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError("selected image cache path is unsafe")
+        data = (root / rel).read_bytes()
+        if _sha256(data) != entry.get("sha256") or entry.get("media_type") not in {"image/jpeg", "image/png"}:
+            raise ValueError(f"selected image cache checksum mismatch: {rel}")
+        hydrated[str(story_key)] = ArticleImage(
+            source_url=str(entry["source_url"]),
+            alt=str(entry.get("alt", "")),
+            caption=str(entry.get("caption", "")),
+            data=data,
+            media_type=str(entry["media_type"]),
+            width=int(entry.get("width", 0)),
+            height=int(entry.get("height", 0)),
+            credit=str(entry.get("credit", "")),
+            source_page_url=entry.get("source_page_url"),
+        )
+    return hydrated
+
+
+def _save_selected_feed_images(root: Path, embedded: dict[str, ArticleImage]) -> None:
+    if not embedded:
+        return
+    manifest_path = root / SELECTED_IMAGE_CACHE_PATH
+    entries: dict[str, dict[str, Any]] = {}
+    if manifest_path.exists():
+        existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(existing.get("entries"), dict):
+            entries = dict(existing["entries"])
+    for story_key, image in embedded.items():
+        if not image.data or image.media_type not in {"image/jpeg", "image/png"}:
+            continue
+        digest = _sha256(image.data)
+        ext = "jpg" if image.media_type == "image/jpeg" else "png"
+        rel = Path("selected-images") / f"{digest}.{ext}"
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            tmp = target.with_suffix(target.suffix + ".tmp")
+            tmp.write_bytes(image.data)
+            tmp.replace(target)
+        entries[story_key] = {
+            "status": "embedded",
+            "path": rel.as_posix(),
+            "sha256": digest,
+            "source_url": image.source_url,
+            "alt": image.alt,
+            "caption": image.caption,
+            "media_type": image.media_type,
+            "width": image.width,
+            "height": image.height,
+            "credit": image.credit,
+            "source_page_url": image.source_page_url,
+        }
+    _atomic_json(manifest_path, {"schema": SELECTED_IMAGE_CACHE_SCHEMA, "entries": entries})
+
+
 def load_unified_snapshot(
     snapshot_dir: Path,
     config: AguConfig,
@@ -875,10 +950,14 @@ def load_unified_snapshot(
         kagi_batch_created_at = kagi_corpus.created_at
         kagi_stories = kagi_corpus.stories
 
+    selected_feed_images = _load_selected_feed_image_cache(root)
     candidates: list[UnifiedCandidate] = []
     feed_by_id = {feed.id: feed for feed in config.feeds}
     for row in feeds_data.get("items", ()):
         item = _deserialize_item(row, root)
+        story_key = f"feed:{item.source_id}:{item.key}"
+        if (item.image is None or not item.image.data) and story_key in selected_feed_images:
+            item = replace(item, image=selected_feed_images[story_key])
         candidates.append(
             _feed_item_to_candidate(
                 item,
@@ -1346,6 +1425,7 @@ def compose_unified(
             "content_hash": candidate.content_hash,
             "fresh_since_kagi_batch": candidate.fresh_since_kagi_batch,
             "continuity": decision["continuity"],
+            "has_image": bool(candidate.image and candidate.image.data),
         })
 
     identity_payload = {
@@ -1417,6 +1497,68 @@ def build_edition(
         edition, ledger_stories, decisions, merge_notes, used_seconds = compose_unified(
             candidates, config, prior_state, now=now, issue_date=issue_date
         )
+        if config.edition.fetch_images and edition.items:
+            selected_orig_keys = {d["story_key"] for d in decisions if d.get("selected")}
+            selected_candidates = [c for c in candidates if c.story_key in selected_orig_keys]
+            images_added = False
+
+            kagi_dir = target_snapshot / "kagi"
+            kagi_to_fetch = [
+                c.raw_story
+                for c in selected_candidates
+                if c.provider_kind == "kagi"
+                and c.raw_story is not None
+                and c.raw_story.image_candidates
+                and not (c.image and c.image.data)
+            ]
+            if kagi_to_fetch and (kagi_dir / "manifest.json").exists():
+                try:
+                    kagi_img_results = capture_kagi_images(kagi_dir, kagi_to_fetch)
+                    if any(row.get("status") == "embedded" for row in kagi_img_results):
+                        images_added = True
+                except Exception:
+                    pass
+
+            feed_by_id = {feed.id: feed for feed in config.feeds}
+            existing_hrefs = {
+                c.image.href for c in selected_candidates if c.image and c.image.data
+            }
+            missing_feed_items = tuple(
+                Item(
+                    key=c.story_key,
+                    source_id=c.source_id,
+                    source_name=c.source_name,
+                    source_priority=0,
+                    source_item_id=c.story_key,
+                    canonical_url=c.canonical_url,
+                    title=c.title,
+                    author=None,
+                    published_at=c.published_at,
+                    first_seen_at=now,
+                    body_xhtml=c.body_xhtml,
+                )
+                for c in selected_candidates
+                if c.provider_kind == "feed"
+                and c.canonical_url
+                and c.source_id in feed_by_id
+                and not (c.image and c.image.data)
+            )
+            if missing_feed_items:
+                fetched_feed_images = asyncio.run(
+                    embed_selected_feed_images(
+                        missing_feed_items, feed_by_id, pub, existing_hrefs=existing_hrefs
+                    )
+                )
+                if fetched_feed_images:
+                    _save_selected_feed_images(target_snapshot, fetched_feed_images)
+                    images_added = True
+
+            if images_added:
+                candidates, prior_state, meta = load_unified_snapshot(target_snapshot, config)
+                edition, ledger_stories, decisions, merge_notes, used_seconds = compose_unified(
+                    candidates, config, prior_state, now=now, issue_date=issue_date
+                )
+
         build_epub(edition, pub, target_epub)
         epub_sha256 = _sha256(target_epub.read_bytes())
 
@@ -1556,6 +1698,7 @@ def _build_report(
                 "reading_seconds": s["reading_seconds"],
                 "fresh_since_kagi_batch": s["fresh_since_kagi_batch"],
                 "continuity": s["continuity"],
+                "has_image": s.get("has_image", False),
                 "canonical_url": s["canonical_url"],
             }
             for s in ledger_stories

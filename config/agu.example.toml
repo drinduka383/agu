@@ -65,13 +65,14 @@ extract_linked_pages = false
 
 # Add your favorite local (e.g. Albanian `sq`) or international English-edition feeds:
 # [[feeds]]
-# id = "koha"
-# name = "KOHA"
-# url = "https://www.koha.net/rss"
+# id = "evropa-e-lire"
+# name = "Radio Evropa e Lirë"
+# url = "https://www.evropaelire.org/api/zkmiol-vomx-tpej-mp"
 # language = "sq"
 # section = "Local"
 # priority = 2
 # extract_linked_pages = true
+# trusted_image_hosts = ["gdb.rferl.org"]
 #
 # [[feeds]]
 # id = "sixth-tone"
@@ -80,4 +81,4 @@ extract_linked_pages = false
 # language = "en"
 # section = "China & Asia"
 # priority = 1
-# extract_linked_pages = false
+# extract_linked_pages = true

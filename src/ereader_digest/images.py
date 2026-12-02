@@ -24,7 +24,7 @@ _DECORATION = re.compile(
     r"(?:^|[-_\s/])(?:logo|avatar|favicon|icon|sprite|banner|advertisement|advert|promo|tracking|pixel|share|social)(?:[-_\s/.]|$)",
     re.I,
 )
-_SUPPORTED_TYPES = {"image/jpeg", "image/png"}
+_SUPPORTED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
 def _image_url(
@@ -201,11 +201,32 @@ def _useful_size(width: int, height: int) -> bool:
     return min(width, height) >= 240 and max(width, height) / min(width, height) <= 3.5
 
 
+def _encode_jpeg_bounded(image: Image.Image) -> BytesIO:
+    output = BytesIO()
+    for quality in (80, 68, 56):
+        output = BytesIO()
+        image.save(output, format="JPEG", quality=quality, optimize=True)
+        if output.tell() <= MAX_PACKAGED_BYTES:
+            break
+    return output
+
+
+def _flatten_alpha_to_rgb(image: Image.Image) -> Image.Image:
+    rgba = image.convert("RGBA")
+    background = Image.new("RGB", rgba.size, (255, 255, 255))
+    background.paste(rgba, mask=rgba.getchannel("A"))
+    return background
+
+
 def prepare_image(candidate: ArticleImage, data: bytes, content_type: str) -> ArticleImage:
-    expected = {"image/jpeg": "JPEG", "image/png": "PNG"}.get(content_type.split(";", 1)[0].strip().lower())
+    expected = {
+        "image/jpeg": "JPEG",
+        "image/png": "PNG",
+        "image/webp": "WEBP",
+    }.get(content_type.split(";", 1)[0].strip().lower())
     if expected is None or len(data) > MAX_DOWNLOAD_BYTES:
         raise ValueError("unsupported image type or download size")
-    with Image.open(BytesIO(data), formats=("JPEG", "PNG")) as image:
+    with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
         if (image.format != expected or image.width * image.height > MAX_PIXELS
                 or not _useful_size(image.width, image.height) or getattr(image, "is_animated", False)):
             raise ValueError("image format or dimensions are unsuitable")
@@ -215,20 +236,41 @@ def prepare_image(candidate: ArticleImage, data: bytes, content_type: str) -> Ar
         image = ImageOps.exif_transpose(original)
         image.thumbnail((MAX_DIMENSION, MAX_DIMENSION), Image.Resampling.LANCZOS)
         alpha = "A" in image.getbands() or "transparency" in image.info
-        image = image.convert("RGBA" if expected == "PNG" and alpha else "RGB")
-        image.info.clear()
-        output = BytesIO()
-        if expected == "JPEG":
-            for quality in (80, 68, 56):
+        if expected == "PNG":
+            image = image.convert("RGBA" if alpha else "RGB")
+            image.info.clear()
+            output = BytesIO()
+            image.save(output, format="PNG", compress_level=6)
+            media_type = "image/png"
+            if output.tell() > MAX_PACKAGED_BYTES and not alpha:
+                output = _encode_jpeg_bounded(image)
+                media_type = "image/jpeg"
+        elif expected == "WEBP":
+            if alpha:
+                rgba = image.convert("RGBA")
+                rgba.info.clear()
                 output = BytesIO()
-                image.save(output, format="JPEG", quality=quality, optimize=True)
-                if output.tell() <= MAX_PACKAGED_BYTES:
-                    break
+                rgba.save(output, format="PNG", compress_level=6)
+                media_type = "image/png"
+                if output.tell() > MAX_PACKAGED_BYTES:
+                    flat = _flatten_alpha_to_rgb(rgba)
+                    flat.info.clear()
+                    output = _encode_jpeg_bounded(flat)
+                    media_type = "image/jpeg"
+                image = rgba
+            else:
+                image = image.convert("RGB")
+                image.info.clear()
+                output = _encode_jpeg_bounded(image)
+                media_type = "image/jpeg"
         else:
-            image.save(output, format=expected, compress_level=6)
+            image = image.convert("RGB")
+            image.info.clear()
+            output = _encode_jpeg_bounded(image)
+            media_type = "image/jpeg"
         if output.tell() > MAX_PACKAGED_BYTES:
             raise ValueError("resized image exceeded the package size cap")
-        return replace(candidate, data=output.getvalue(), media_type="image/jpeg" if expected == "JPEG" else "image/png",
+        return replace(candidate, data=output.getvalue(), media_type=media_type,
                        width=image.width, height=image.height)
 
 
@@ -239,7 +281,7 @@ async def embed_article_images(items: tuple[Item, ...], feeds: dict[str, FeedCon
     seen_assets: set[str] = set()
     result = []
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
-                                headers={"User-Agent": "agu/0.1 (+local personal reader)", "Accept": "image/jpeg, image/png"}) as client:
+                                headers={"User-Agent": "agu/0.1 (+local personal reader)", "Accept": "image/jpeg, image/png, image/webp"}) as client:
         for item in items:
             candidate = item.image
             image = None
@@ -266,3 +308,72 @@ async def embed_article_images(items: tuple[Item, ...], feeds: dict[str, FeedCon
                                                                    "error": safe_error(error)})
             result.append(replace(item, image=image))
     return tuple(result)
+
+
+async def embed_selected_feed_images(
+    items: tuple[Item, ...],
+    feeds: dict[str, FeedConfig],
+    publication: PublicationConfig,
+    *,
+    existing_hrefs: set[str] | None = None,
+) -> dict[str, ArticleImage]:
+    """Fetch og:image / lead photos only for selected direct-feed items missing an image."""
+    timeout = httpx.Timeout(publication.read_timeout_seconds, connect=publication.connect_timeout_seconds)
+    seen_urls: set[str] = set()
+    seen_assets: set[str] = set(existing_hrefs or ())
+    embedded: dict[str, ArticleImage] = {}
+    semaphore = asyncio.Semaphore(1)
+    async with (
+        httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=True,
+            headers={"User-Agent": "agu/0.1 (+local personal reader)"},
+        ) as page_client,
+        httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            headers={
+                "User-Agent": "agu/0.1 (+local personal reader)",
+                "Accept": "image/jpeg, image/png, image/webp",
+            },
+        ) as img_client,
+    ):
+        for item in items:
+            if (item.image and item.image.data) or not item.canonical_url:
+                continue
+            feed = feeds.get(item.source_id)
+            if feed is None:
+                continue
+            try:
+                page_bytes, _, _ = await fetch_bytes(
+                    page_client, semaphore, item.canonical_url, publication.max_response_bytes
+                )
+                candidate = select_image(
+                    page_bytes, item.canonical_url, feed.url, feed.trusted_image_hosts
+                )
+                if not candidate or candidate.source_url in seen_urls:
+                    continue
+                seen_urls.add(candidate.source_url)
+                url = _image_url(
+                    candidate.source_url, item.canonical_url, feed.url, feed.trusted_image_hosts
+                )
+                if not url:
+                    continue
+                data, headers, _ = await fetch_bytes(
+                    img_client, semaphore, url, min(MAX_DOWNLOAD_BYTES, publication.max_response_bytes)
+                )
+                image = prepare_image(candidate, data, headers.get("content-type", ""))
+                if image.href in seen_assets:
+                    continue
+                seen_assets.add(image.href)
+                embedded[item.key] = image
+                logger.info(
+                    "selected_article_image_embedded",
+                    extra={"item_key": item.key, "source_id": item.source_id},
+                )
+            except (httpx.HTTPError, OSError, ValueError, Image.DecompressionBombError, UnidentifiedImageError) as error:
+                logger.warning(
+                    "selected_article_image_omitted",
+                    extra={"item_key": item.key, "source_id": item.source_id, "error": safe_error(error)},
+                )
+    return embedded

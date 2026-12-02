@@ -28,6 +28,9 @@ def _item(key: str, source: str, priority: int, age: int, title: str = "Article"
 def test_identity_is_stable_and_canonical_urls_dedupe_across_sources() -> None:
     url = normalize_url("HTTPS://Example.COM:443/story?id=1#comments")
     assert url == "https://example.com/story?id=1"
+    assert normalize_url("https://www.sixthtone.com/news/101/Speaking Like a Sailor") == (
+        "https://www.sixthtone.com/news/101/Speaking%20Like%20a%20Sailor"
+    )
     assert item_key("a", None, url, "Ignored", NOW) == item_key(
         "b", None, url, "Also ignored", NOW - timedelta(days=1)
     )

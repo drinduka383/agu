@@ -777,3 +777,153 @@ priority = 2
     assert "KEDS: Rritet konsumi i energjisë në Prishtinë" in selected_titles
     too_long = [d for d in report["decisions"] if d["status"] == "too_long"]
     assert len(too_long) == 1 and too_long[0]["title"] == "Long historical toy essay"
+
+
+def test_unified_build_embeds_kagi_and_selected_feed_images_and_replays_offline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from io import BytesIO
+    from PIL import Image
+
+    def _make_img(fmt: str, color: str) -> bytes:
+        buf = BytesIO()
+        with Image.new("RGB", (640, 400), color) as img:
+            img.save(buf, format=fmt)
+        return buf.getvalue()
+
+    feed_webp = _make_img("WEBP", "#2a5d84")
+    kagi_jpg = _make_img("JPEG", "#7a3b2e")
+    now = datetime(2026, 12, 2, 7, 0, tzinfo=UTC)
+
+    sq_feed = (
+        '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" '
+        'xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Local SQ</title>'
+        '<item><title>Prishtina hap laborator të ri për energji</title>'
+        '<guid>sq-1</guid><link>https://local-sq.example/lajm/energji</link>'
+        '<pubDate>Wed, 02 Dec 2026 05:00:00 GMT</pubDate>'
+        '<content:encoded><![CDATA[<p><span>Universiteti i Prishtinës njoftoi më 02.12.2026\xa0 se konsumi u ul për 15 % pas modernizimit të rrjetit. </span></p>]]></content:encoded>'
+        '</item></channel></rss>'
+    ).encode("utf-8")
+
+    kagi_categories = {
+        "batchId": "batch-img",
+        "createdAt": "2026-12-01T12:00:00Z",
+        "categories": [{"id": "uuid-tech", "categoryId": "tech", "categoryName": "Technology"}],
+    }
+    kagi_stories = {
+        "batchId": "batch-img",
+        "createdAt": "2026-12-01T12:00:00Z",
+        "categoryId": "tech",
+        "categoryName": "Technology",
+        "stories": [{
+            "cluster_number": 1,
+            "title": "Open-source robotics controller hits 2,000 Hz loop rate",
+            "short_summary": "Engineers released an open-source robotics controller running real-time torque loops at 2,000 Hz.",
+            "technical_details": ["Benchmarks verified 0.5 ms latency across 12 actuators [ithome.com#1] and [missing.example#9]."],
+            "primary_image": {
+                "url": "https://kagiproxy.com/img/robot-controller-1",
+                "caption": "Bench test of the robotics controller board.",
+                "credit": "Example Lab",
+                "link": "https://www.ithome.com.tw/news/180937",
+            },
+            "articles": [{
+                "title": "Robotics controller benchmark",
+                "link": "https://www.ithome.com.tw/news/180937",
+                "domain": "ithome.com.tw",
+                "date": "2026-12-01T11:00:00Z",
+            }],
+        }],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://local-sq.example/feed":
+            return httpx.Response(200, content=sq_feed, headers={"Content-Type": "application/rss+xml"})
+        if url == "https://local-sq.example/lajm/energji":
+            page = (
+                '<html><head><meta property="og:image" content="https://local-sq.example/img/hero.webp"/>'
+                '<meta property="og:image:alt" content="Pamje nga laboratori"/></head><body></body></html>'
+            )
+            return httpx.Response(200, text=page, headers={"Content-Type": "text/html"})
+        if url == "https://local-sq.example/img/hero.webp":
+            return httpx.Response(200, content=feed_webp, headers={"Content-Type": "image/webp"})
+        if "/api/batches/latest/categories" in url or ("/categories" in url and "/stories" not in url):
+            return httpx.Response(200, json=kagi_categories)
+        if "/stories" in url:
+            return httpx.Response(200, json=kagi_stories)
+        if url == "https://kagiproxy.com/img/robot-controller-1":
+            return httpx.Response(200, content=kagi_jpg, headers={"Content-Type": "image/jpeg"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    real_async = httpx.AsyncClient
+    real_sync = httpx.Client
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_async(transport=transport, **kw))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_sync(transport=transport, **kw))
+
+    cfg_path = tmp_path / "agu.toml"
+    cfg_path.write_text(
+        """
+[edition]
+title = "agu"
+timezone = "Europe/Belgrade"
+language = "en"
+languages = ["en", "sq"]
+minimum_minutes = 5
+target_minutes = 10
+maximum_minutes = 12
+lookback_hours = 36
+output_dir = "output"
+state_db = "var/agu.sqlite3"
+fetch_images = true
+
+[profile]
+city = "Prishtina"
+country_region = "Kosovo"
+
+[profile.specific_interests]
+robotics = 3
+
+[profile.local_information]
+appetite = 3
+policy = "ordinary"
+
+[providers.kagi]
+enabled = true
+categories = ["tech"]
+language = "en"
+
+[[feeds]]
+id = "local-sq"
+name = "Local SQ"
+url = "https://local-sq.example/feed"
+language = "sq"
+section = "Local"
+priority = 2
+""".strip(),
+        encoding="utf-8",
+    )
+
+    config = load_agu_config(cfg_path)
+    report = build_edition(config, as_of=now)
+    assert report["story_count"] == 2
+    assert all(story["has_image"] for story in report["selected_stories"])
+
+    with ZipFile(report["epub_path"]) as zf:
+        img_entries = [name for name in zf.namelist() if name.startswith("EPUB/images/")]
+        assert len(img_entries) == 2
+        local_xhtml = zf.read("EPUB/section-001-local.xhtml").decode("utf-8")
+        assert "<figure>" in local_xhtml
+        assert "02.12.2026 se konsumi u ul për 15%" in local_xhtml
+        assert "<span>" not in local_xhtml
+        tech_xhtml = zf.read("EPUB/section-002-technology.xhtml").decode("utf-8")
+        assert "<figure>" in tech_xhtml
+        assert "[ithome.com#1]" not in tech_xhtml
+        assert "[missing.example#9]" not in tech_xhtml
+
+    # Offline replay must reproduce the exact identical EPUB with both cached images and zero network!
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: (_ for _ in ()).throw(AssertionError("network forbidden")))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: (_ for _ in ()).throw(AssertionError("network forbidden")))
+    replayed = replay_edition(config, Path(report["snapshot_path"]))
+    assert replayed["epub_sha256"] == report["epub_sha256"]
+    assert all(story["has_image"] for story in replayed["selected_stories"])

@@ -9,9 +9,112 @@ from .extract import estimate_reading_minutes
 from .models import Item
 
 _EMPHASIS = {"strong", "b", "em", "i"}
+_STRONG_GROUP = {"strong", "b"}
+_ITALIC_GROUP = {"em", "i"}
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _BLOCK_CHILDREN = _HEADINGS | {"p", "div", "blockquote", "pre", "figure"}
+_PROSE_BLOCKS = _HEADINGS | {"p", "li", "blockquote"}
 _CODE_NOTE = "This article includes a code example in the original source."
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060]+")
+_WEIRD_SPACE_RE = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+")
+_WORD_CHAR_RE = re.compile(r"[\w\d]", re.UNICODE)
+
+
+def _clean_prose_text(value: str) -> str:
+    """Fix deterministic whitespace and punctuation spacing defects without altering wording."""
+    text = _ZERO_WIDTH_RE.sub("", value)
+    text = _WEIRD_SPACE_RE.sub(" ", text)
+    text = re.sub(r"[ \t\r\n]+", " ", text)
+    text = re.sub(r" +([,;:!?%])", r"\1", text)
+    text = re.sub(r" +(\.)(?!\d|\.\.)", r"\1", text)
+    text = re.sub(r"([(\[{«]) +", r"\1", text)
+    text = re.sub(r" +([)\]}»])", r"\1", text)
+    text = re.sub(r"“ +([^”]+?) *”", lambda m: f"“{m.group(1).strip()}”", text)
+    return text
+
+
+def _inside_code(node: lxml_html.HtmlElement) -> bool:
+    return any(anc.tag in {"pre", "code", "kbd", "samp"} for anc in (node, *node.iterancestors()))
+
+
+def _normalize_prose_typography(tree: lxml_html.HtmlElement) -> None:
+    """Remove HTML paste artifacts: empty spans, doubled emphasis, stray spaces, punctuation gaps."""
+    # 1. Unwrap meaningless spans, redundant nested emphasis, and formatting on bare punctuation.
+    for node in reversed(list(tree.iterdescendants())):
+        if node.getparent() is None or _inside_code(node):
+            continue
+        if node.tag == "span" and not node.attrib:
+            node.drop_tag()
+            continue
+        if node.tag in _EMPHASIS:
+            group = _STRONG_GROUP if node.tag in _STRONG_GROUP else _ITALIC_GROUP
+            if any(anc.tag in group for anc in node.iterancestors()):
+                node.drop_tag()
+                continue
+            if not len(node) and not _WORD_CHAR_RE.search(node.text or ""):
+                node.drop_tag()
+                continue
+
+    # 2. Move leading/trailing spaces out of inline emphasis tags (e.g. <em>word </em>next -> <em>word</em> next).
+    for node in list(tree.iter(*_EMPHASIS)):
+        parent = node.getparent()
+        if parent is None or _inside_code(node):
+            continue
+        if node.text and node.text[0].isspace():
+            stripped = node.text.lstrip()
+            if stripped != node.text:
+                node.text = stripped
+                prev = node.getprevious()
+                if prev is not None:
+                    prev.tail = (prev.tail or "") + " "
+                else:
+                    parent.text = (parent.text or "") + " "
+        if len(node):
+            last_child = node[-1]
+            if last_child.tail and last_child.tail[-1].isspace():
+                last_child.tail = last_child.tail.rstrip()
+                node.tail = " " + (node.tail or "")
+        elif node.text and node.text[-1].isspace():
+            node.text = node.text.rstrip()
+            node.tail = " " + (node.tail or "")
+
+    # 3. Normalize Unicode spaces, collapsed whitespace, and mechanical punctuation spacing in prose blocks.
+    for block in tree.iter(*_PROSE_BLOCKS):
+        if _inside_code(block):
+            continue
+        if block.text:
+            block.text = _clean_prose_text(block.text)
+        for child in block.iterdescendants():
+            if child.tag in _PROSE_BLOCKS:
+                continue
+            if child.text and not _inside_code(child):
+                child.text = _clean_prose_text(child.text)
+            parent = child.getparent()
+            if child.tail and (parent is None or not _inside_code(parent)):
+                child.tail = _clean_prose_text(child.tail)
+
+        # Collapse accidental double spaces across direct child boundaries.
+        prev_ended_space = bool(block.text and block.text.endswith(" "))
+        for child in block:
+            if child.tag in _PROSE_BLOCKS or _inside_code(child):
+                prev_ended_space = False
+                continue
+            if prev_ended_space and child.text and child.text.startswith(" "):
+                child.text = child.text.lstrip(" ")
+            child_content = child.text_content()
+            if child_content.endswith(" ") and child.tail and child.tail.startswith(" "):
+                child.tail = child.tail.lstrip(" ")
+            prev_ended_space = bool(child.tail and child.tail.endswith(" "))
+
+        # Trim outer whitespace on leaf prose blocks (skip container blocks holding nested blocks).
+        if not any(child.tag in _PROSE_BLOCKS for child in block):
+            if block.text:
+                block.text = block.text.lstrip()
+            if len(block):
+                if block[-1].tail:
+                    block[-1].tail = block[-1].tail.rstrip()
+            elif block.text:
+                block.text = block.text.rstrip()
 
 
 def _append_inline_contents(target: lxml_html.HtmlElement, source: lxml_html.HtmlElement) -> None:
@@ -175,6 +278,7 @@ def morning_item(item: Item) -> Item:
                 link.text = "in the original source"
             link.drop_tag()
     _flatten_lists_to_prose(tree)
+    _normalize_prose_typography(tree)
     for node in reversed(list(tree.iterdescendants())):
         if node.tag not in {"br", "hr"} and not node.text_content().strip() and not len(node):
             node.drop_tree()
@@ -184,6 +288,14 @@ def morning_item(item: Item) -> Item:
         tree.text = (tree.text or "") + tail
     while len(tree) and tree[-1].tag == "br" and not (tree[-1].tail or "").strip():
         tree.remove(tree[-1])
+    # Drop a leading heading that merely repeats the article headline verbatim (common in extracted pages).
+    norm_title = " ".join(item.title.split()).casefold()
+    if norm_title and len(tree):
+        for lead_idx in range(min(2, len(tree))):
+            node = tree[lead_idx]
+            if node.tag in _HEADINGS and " ".join(node.text_content().split()).casefold() == norm_title:
+                node.drop_tree()
+                break
     body = html.escape(tree.text or "") + "".join(etree.tostring(n, encoding="unicode", method="xml") for n in tree)
     caption = html.escape(item.image.caption) if item.image and item.image.data else ""
     return replace(item, body_xhtml=body, estimated_reading_minutes=estimate_reading_minutes(body + " " + caption))

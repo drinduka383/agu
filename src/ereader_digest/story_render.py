@@ -40,6 +40,9 @@ _MATH_SYMBOLS = {
 }
 _MATH_OPERATOR_SYMBOLS = frozenset({"×", "·", "±", "≤", "≥", "≠", "≈", "→"})
 _DOI_RE = re.compile(r"10\.\d{4,9}/[^\s<>\"']+", re.I)
+_DANGLING_CITATION_RE = re.compile(r"\s*\[[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,}#\d+\]")
+_WEIRD_SPACE_RE = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060]+")
 _AI_MECHANISM = re.compile(
     r"\b(?:agent|algorithm|architecture|benchmark|code|dataset|GPU|inference|"
     r"machine learning|neural|parameter|reasoning|token|training|transformer|weight)\b",
@@ -232,7 +235,16 @@ def _render_block_text(block: StoryContentBlock, sources: dict[str, Item]) -> st
         item = sources.get(citation.source_item_key)
         if item is None or not item.canonical_url:
             raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
-    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", block.text)
+    cleaned = _ZERO_WIDTH_RE.sub("", block.text)
+    cleaned = _WEIRD_SPACE_RE.sub(" ", cleaned)
+    cleaned = _DANGLING_CITATION_RE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r" +([,;:!?%])", r"\1", cleaned)
+    cleaned = re.sub(r" +(\.)(?!\d|\.\.)", r"\1", cleaned)
+    cleaned = re.sub(r"([(\[{«]) +", r"\1", cleaned)
+    cleaned = re.sub(r" +([)\]}»])", r"\1", cleaned)
+    cleaned = re.sub(r"“ +([^”]+?) *”", lambda m: f"“{m.group(1).strip()}”", cleaned)
+    cleaned = cleaned.strip()
     return _latex_inline_xhtml(cleaned)
 
 
