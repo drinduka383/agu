@@ -236,58 +236,93 @@ def _render_block_text(block: StoryContentBlock, sources: dict[str, Item]) -> st
     return _latex_inline_xhtml(cleaned)
 
 
-_LEAD_IN_RE = re.compile(r"^([^<>:]{2,48}):\s+(.+)$", re.S)
+def _ensure_sentence_end(fragment: str) -> str:
+    trimmed = fragment.rstrip()
+    if not trimmed:
+        return ""
+    if re.search(r"[.!?。！？][\"'’”»)\]}]*$", trimmed):
+        return trimmed
+    return trimmed + "."
 
 
-def _with_bold_lead_in(rendered: str) -> str:
-    """Turn 'Label: detail...' into a newspaper bold lead-in without rewriting prose."""
-    match = _LEAD_IN_RE.match(rendered)
+def _strip_digest_prefix(text: str) -> str:
+    """Remove synthetic 'Short Label: ' digest prefixes so sentences flow as natural prose."""
+    match = re.match(r"^([A-Za-z][A-Za-z0-9 /-]{1,36}):\s+([A-Z0-9].+)$", text.strip(), re.S)
     if not match:
-        return rendered
+        return text
     label, rest = match.group(1).strip(), match.group(2)
-    if label.casefold() in {"http", "https"} or len(label.split()) > 6:
-        return rendered
-    return f"<strong>{label}:</strong> {rest}"
+    if label.casefold() in {"http", "https", "note", "update"} or len(label.split()) > 4:
+        return text
+    return rest
+
+
+def _flow_paragraphs(fragments: list[str], *, target_words: int = 75) -> list[str]:
+    """Pack short sentences into natural 2-3 sentence newspaper paragraphs."""
+    paragraphs: list[str] = []
+    current: list[str] = []
+    current_words = 0
+    for raw in fragments:
+        sentence = _ensure_sentence_end(raw)
+        if not sentence:
+            continue
+        words = effective_word_count(sentence)
+        if current and (current_words + words > target_words and current_words >= 35 or len(current) >= 3):
+            paragraphs.append(" ".join(current))
+            current = [sentence]
+            current_words = words
+        else:
+            current.append(sentence)
+            current_words += words
+    if current:
+        paragraphs.append(" ".join(current))
+    return paragraphs
 
 
 def render_story_xhtml(story: Story) -> str:
-    """Render a structured Story as calm newspaper prose (no bullet or numbered lists)."""
+    """Render a structured Story in continuous newspaper prose (no bullets, numbers, or digest labels)."""
     sources = {item.key: item for item in story.source_items}
     blocks = [block for block in story.content_blocks if block.kind != "sources" and block.text.strip()]
     output: list[str] = []
 
     for block in blocks:
         if block.kind == "summary":
-            rendered = _render_block_text(block, sources)
-            label = f"<strong>{html.escape(block.heading)}:</strong> " if block.heading else ""
-            output.append(f'<p class="summary">{label}{rendered}</p>')
+            output.append(f'<p class="summary">{_render_block_text(block, sources)}</p>')
 
-    for kind in ("technical_detail", "scientific_detail", "talking_point"):
-        for block in blocks:
-            if block.kind == kind:
-                rendered = _with_bold_lead_in(_render_block_text(block, sources))
-                output.append(f"<p>{rendered}</p>")
-
-    for block in blocks:
-        if block.kind == "timeline":
-            date_label = html.escape(block.display_date or "")
-            date_attr = f' datetime="{html.escape(block.iso_date, quote=True)}"' if block.iso_date else ""
-            when = f"<strong><time{date_attr}>{date_label}</time>:</strong> " if date_label else ""
-            output.append(f"<p>{when}{_render_block_text(block, sources)}</p>")
-
-    for block in blocks:
-        if block.kind == "perspective":
-            output.append(f"<p>{_with_bold_lead_in(_render_block_text(block, sources))}</p>")
-
-    for block in blocks:
-        if block.kind in {"background", "context"}:
-            heading = block.heading or ("Background" if block.kind == "background" else "Context")
-            prefix = f"<strong>{html.escape(heading)}:</strong> " if heading else ""
-            output.append(f"<p>{prefix}{_render_block_text(block, sources)}</p>")
+    body_fragments = [
+        _render_block_text(
+            StoryContentBlock(block.kind, _strip_digest_prefix(block.text), citations=block.citations),
+            sources,
+        )
+        for block in blocks
+        if block.kind in {"technical_detail", "scientific_detail", "talking_point"}
+    ]
+    for paragraph in _flow_paragraphs(body_fragments):
+        output.append(f"<p>{paragraph}</p>")
 
     for block in blocks:
         if block.kind == "quote":
             output.append(f"<blockquote><p>{_render_block_text(block, sources)}</p></blockquote>")
+
+    context_fragments: list[str] = []
+    for block in blocks:
+        if block.kind in {"perspective", "background", "context"}:
+            context_fragments.append(
+                _render_block_text(
+                    StoryContentBlock(block.kind, _strip_digest_prefix(block.text), citations=block.citations),
+                    sources,
+                )
+            )
+        elif block.kind == "timeline":
+            date_label = html.escape(block.display_date or "")
+            date_attr = f' datetime="{html.escape(block.iso_date, quote=True)}"' if block.iso_date else ""
+            prefix = f"In <time{date_attr}>{date_label}</time>, " if date_label else ""
+            rendered = _render_block_text(block, sources)
+            if prefix and rendered and rendered[0].isupper() and not rendered[:2].isupper():
+                rendered = rendered[0].lower() + rendered[1:]
+            context_fragments.append(f"{prefix}{rendered}")
+
+    for paragraph in _flow_paragraphs(context_fragments):
+        output.append(f"<p>{paragraph}</p>")
 
     attribution = _plos_attribution(story)
     if attribution:

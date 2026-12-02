@@ -65,8 +65,14 @@ def _flatten_lists_to_prose(tree: lxml_html.HtmlElement) -> None:
                 paragraph.text = (paragraph.text or "").rstrip() + "."
             replacements.append(paragraph)
         else:
+            current_p: lxml_html.HtmlElement | None = None
+            current_words = 0
             for li in items:
                 if any(child.tag == "p" for child in li):
+                    if current_p is not None:
+                        replacements.append(current_p)
+                        current_p = None
+                        current_words = 0
                     if (li.text or "").strip():
                         lead = lxml_html.Element("p")
                         lead.text = li.text
@@ -79,9 +85,22 @@ def _flatten_lists_to_prose(tree: lxml_html.HtmlElement) -> None:
                             wrap.append(child)
                             replacements.append(wrap)
                 else:
-                    paragraph = lxml_html.Element("p")
-                    _append_inline_contents(paragraph, li)
-                    replacements.append(paragraph)
+                    words = len(li.text_content().split())
+                    if current_p is not None and current_words + words > 75 and current_words >= 30:
+                        replacements.append(current_p)
+                        current_p = None
+                        current_words = 0
+                    if current_p is None:
+                        current_p = lxml_html.Element("p")
+                    else:
+                        if len(current_p):
+                            current_p[-1].tail = (current_p[-1].tail or "").rstrip() + " "
+                        else:
+                            current_p.text = (current_p.text or "").rstrip() + " "
+                    _append_inline_contents(current_p, li)
+                    current_words += words
+            if current_p is not None:
+                replacements.append(current_p)
 
         if replacements:
             replacements[-1].tail = lst.tail

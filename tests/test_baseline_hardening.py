@@ -217,7 +217,8 @@ def test_structured_story_renders_as_calm_newspaper_prose_without_lists() -> Non
     xhtml = render_story_xhtml(story)
     assert "<ul>" not in xhtml and "<ol>" not in xhtml and "<li>" not in xhtml
     assert "<h3>" not in xhtml
-    assert "<strong>Pipeline checks:</strong>" in xhtml
-    assert '<strong><time datetime="2024-03">March 2024</time>:</strong>' in xhtml
-    assert "<strong>Background:</strong>" in xhtml
+    assert "Pipeline checks:" not in xhtml
+    assert "Background:" not in xhtml
+    assert "Automated equivalence checks cover RV64GC stages. Nineteen universities adopted the open toolchain." in xhtml
+    assert 'In <time datetime="2024-03">March 2024</time>, initial specification published.' in xhtml
     assert '<p class="sources">Sources: <a href="https://example.org/paper">OpenAlex</a></p>' in xhtml

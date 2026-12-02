@@ -171,10 +171,11 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
             if value
         ]
         meta = f'<p class="meta">{html.escape(" · ".join(metadata))}</p>' if metadata else ""
+        has_sources_line = '<p class="sources">' in item.body_xhtml
         source_link = (
             f'<p class="source-link"><a href="{html.escape(item.canonical_url, quote=True)}">'
             "Read original</a></p>"
-            if item.canonical_url
+            if item.canonical_url and not has_sources_line
             else ""
         )
         figure = ""
