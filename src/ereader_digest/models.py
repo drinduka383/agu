@@ -34,6 +34,7 @@ class PublicationConfig:
     read_timeout_seconds: float
     max_response_bytes: int
     title_page_title: str | None = None
+    font_scale: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)

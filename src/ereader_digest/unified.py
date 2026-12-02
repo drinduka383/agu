@@ -96,6 +96,7 @@ class EditionSettings:
     max_per_feed: int = 3
     max_per_section: int = 6
     max_article_seconds: int | None = None
+    font_scale: float = 1.0
     concurrency: int = 3
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 20.0
@@ -290,6 +291,10 @@ def load_agu_config(path: str | Path) -> AguConfig:
     if not minimum_minutes <= target_minutes <= maximum_minutes:
         raise ValueError("edition reading minutes must satisfy minimum <= target <= maximum")
 
+    font_scale = _float_opt(edition_raw, "font_scale", 1.0, minimum=0.5)
+    if font_scale > 3.0:
+        raise ValueError("font_scale must be at most 3.0")
+
     edition = EditionSettings(
         title=title,
         timezone=timezone,
@@ -310,6 +315,7 @@ def load_agu_config(path: str | Path) -> AguConfig:
             if "max_article_seconds" in edition_raw
             else None
         ),
+        font_scale=font_scale,
         concurrency=_int_opt(edition_raw, "concurrency", 3, minimum=1, maximum=10),
         connect_timeout_seconds=_float_opt(edition_raw, "connect_timeout_seconds", 5.0, minimum=0.1),
         read_timeout_seconds=_float_opt(edition_raw, "read_timeout_seconds", 20.0, minimum=0.1),
@@ -452,6 +458,7 @@ def _publication_config(edition: EditionSettings) -> PublicationConfig:
         read_timeout_seconds=edition.read_timeout_seconds,
         max_response_bytes=edition.max_response_bytes,
         title_page_title=edition.title,
+        font_scale=edition.font_scale,
     )
 
 

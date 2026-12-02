@@ -72,6 +72,13 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 0.14em; }
 """.strip()
 
 
+def _stylesheet(font_scale: float = 1.0) -> str:
+    if abs(font_scale - 1.0) < 1e-6:
+        return _CSS
+    scale = f"{font_scale:.3g}"
+    return f"{_CSS}\nmain {{ font-size: {scale}em; }}\ntable {{ font-size: 1em; }}"
+
+
 def build_epub(
     edition: Edition,
     publication: PublicationConfig,
@@ -81,7 +88,7 @@ def build_epub(
     sections = _sections(edition.items)
     files: dict[str, bytes] = {
         "META-INF/container.xml": _container().encode(),
-        "EPUB/style.css": _CSS.encode(),
+        "EPUB/style.css": _stylesheet(publication.font_scale).encode(),
         "EPUB/title.xhtml": _title_page(publication, edition).encode(),
         "EPUB/contents.xhtml": _contents_page(publication, edition, sections).encode(),
         "EPUB/nav.xhtml": _navigation(publication, edition, sections).encode(),

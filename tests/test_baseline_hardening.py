@@ -222,3 +222,38 @@ def test_structured_story_renders_as_calm_newspaper_prose_without_lists() -> Non
     assert "Automated equivalence checks cover RV64GC stages. Nineteen universities adopted the open toolchain." in xhtml
     assert 'In <time datetime="2024-03">March 2024</time>, initial specification published.' in xhtml
     assert '<p class="sources">Sources: <a href="https://example.org/paper">OpenAlex</a></p>' in xhtml
+
+
+def test_epub_font_scale_emits_relative_main_em_rule(tmp_path: Path) -> None:
+    edition = Edition(
+        id="urn:agu:font-scale",
+        profile_name="reader",
+        generated_at=NOW,
+        publication_date=NOW.date(),
+        target_reading_minutes=10,
+        items=(_item("s1", "Scaled story"),),
+    )
+    default_epub = build_epub(edition, _pub(tmp_path), tmp_path / "default.epub")
+    with ZipFile(default_epub) as zf:
+        default_css = zf.read("EPUB/style.css").decode("utf-8")
+    assert "main { font-size:" not in default_css
+
+    scaled_pub = PublicationConfig(
+        title="agu",
+        language="en",
+        timezone="UTC",
+        hours=24,
+        max_items=10,
+        output_dir=tmp_path,
+        database=tmp_path / "unused.sqlite3",
+        concurrency=1,
+        connect_timeout_seconds=1,
+        read_timeout_seconds=1,
+        max_response_bytes=100_000,
+        font_scale=1.5,
+    )
+    scaled_epub = build_epub(edition, scaled_pub, tmp_path / "scaled.epub")
+    with ZipFile(scaled_epub) as zf:
+        scaled_css = zf.read("EPUB/style.css").decode("utf-8")
+    assert "main { font-size: 1.5em; }" in scaled_css
+    assert "table { font-size: 1em; }" in scaled_css
