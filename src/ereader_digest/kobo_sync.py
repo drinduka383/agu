@@ -601,7 +601,10 @@ def _book_metadata(
         "DownloadUrls": [
             {
                 "DrmType": "None",
-                "Format": "EPUB",
+                # Kobo Nickel cloud sync silently ignores DRM-free downloads
+                # advertised as plain "EPUB"; "EPUB3" is required for Nickel to
+                # fetch and import the book over Wi-Fi Sync.
+                "Format": "EPUB3",
                 "Platform": "Generic",
                 "Size": edition.size_bytes,
                 "Url": f"{kobo_base}/v1/download/{edition.book_id}.epub",

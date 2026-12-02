@@ -137,7 +137,7 @@ def test_full_native_kobo_sync_lifecycle_without_calibre(tmp_path: Path) -> None
         assert entitlement["BookEntitlement"]["Id"] == published.book_id
         assert entitlement["BookMetadata"]["Title"] == "Morning Agu — 1 December 2026"
         download_info = entitlement["BookMetadata"]["DownloadUrls"][0]
-        assert download_info["Format"] == "EPUB"
+        assert download_info["Format"] == "EPUB3"
         assert download_info["DrmType"] == "None"
         assert download_info["Size"] == len(first_bytes)
 
@@ -400,7 +400,7 @@ def test_kobo_deduplicates_agu_title_and_serves_standard_epub_with_editorial_cov
         meta = payload[0]["NewEntitlement"]["BookMetadata"]
         assert meta["Title"] == "2 December 2026"
         assert meta["Contributors"] == ["agu"]
-        assert meta["DownloadUrls"][0]["Format"] == "EPUB"
+        assert meta["DownloadUrls"][0]["Format"] == "EPUB3"
         assert "Story agu-day" in meta["Description"]
 
         with _request(f"{base}/v1/books/{published.book_id}/thumbnail/300/450/false/image.jpg") as resp:
