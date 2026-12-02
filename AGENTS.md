@@ -4,6 +4,10 @@
 
 agu is a finite personalized morning edition for e-readers.
 
+## Delivery laptop handoff
+
+Read [the current delivery handoff](docs/DELIVERY_HANDOFF.md) before resuming wireless work. It records the actual Clara BW tests, unresolved native Sync/TLS failure, private-state migration boundaries and next diagnostic. Older claims of no physical testing are historical. No successful stock Sync delivery is established.
+
 ## Current state
 
 Completed:
