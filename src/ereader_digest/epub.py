@@ -153,8 +153,8 @@ def _title_page(publication: PublicationConfig, edition: Edition) -> str:
         publication.language,
         title,
         f"<main><h1>{html.escape(title)}</h1>"
-        f"<p class=\"meta\">Issue date: {_display_date(edition.publication_date)}<br/>"
-        f"Estimated reading time: {edition.estimated_reading_minutes} min</p></main>",
+        f"<p class=\"meta\">{_display_date(edition.publication_date)}<br/>"
+        f"~{edition.estimated_reading_minutes} min</p></main>",
     )
 
 

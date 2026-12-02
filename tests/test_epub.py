@@ -159,8 +159,10 @@ def test_canonical_edition_presentation_contract(tmp_path: Path) -> None:
         title = ET.fromstring(archive.read("EPUB/title.xhtml"))
         assert title.find(".//h:h1", ns).text == "agu"
         title_meta = " ".join(title.find(".//h:p[@class='meta']", ns).itertext())
-        assert "Issue date: 4 September 2026" in title_meta
-        assert "Estimated reading time: 3 min" in title_meta
+        assert "4 September 2026" in title_meta
+        assert "~3 min" in title_meta
+        assert "Issue date:" not in title_meta
+        assert "Estimated reading time:" not in title_meta
 
         nav = ET.fromstring(archive.read("EPUB/nav.xhtml"))
         assert nav.find(".//h:p[@class='issue-date']", ns).text == "4 September 2026"
