@@ -19,7 +19,7 @@ def fragment(value: str) -> ET.Element:
 
 
 def test_real_figures_are_omitted_and_code_keeps_exact_whitespace() -> None:
-    raw = (FIXTURES / "raspberry-pi.html").read_text()
+    raw = (FIXTURES / "raspberry-pi.html").read_text(encoding="utf-8")
     root = fragment(clean_to_xhtml(raw))
     code = root.findall(".//pre/code")
     assert len(code) == 1
@@ -37,7 +37,7 @@ def test_real_figures_are_omitted_and_code_keeps_exact_whitespace() -> None:
 
 
 def test_real_details_footer_and_detached_caption_are_removed() -> None:
-    result = clean_to_xhtml((FIXTURES / "nasa-details.html").read_text(), "https://example.test/story")
+    result = clean_to_xhtml((FIXTURES / "nasa-details.html").read_text(encoding="utf-8"), "https://example.test/story")
     root = fragment(result)
     assert len(root.findall(".//li")) == 5
     assert root.find(".//a").get("href") == "https://example.test/register"
@@ -49,7 +49,7 @@ def test_real_details_footer_and_detached_caption_are_removed() -> None:
 
 
 def test_real_press_footer_is_removed_but_source_information_stays() -> None:
-    result = clean_to_xhtml((FIXTURES / "nasa-press-footer.html").read_text())
+    result = clean_to_xhtml((FIXTURES / "nasa-press-footer.html").read_text(encoding="utf-8"))
     assert "controlled fires" in result and "For more information" in result
     assert "https://www.nasa.gov/ames" in result
     for residue in ("-end-", "Example Editor", "555", "subscribe", "editor@example.test"):

@@ -35,7 +35,7 @@ def test_real_intro_is_plain_but_heading_and_small_emphasis_survive():
 
 
 def test_code_omission_keeps_one_note_and_does_not_mutate_extracted_content():
-    raw = (Path(__file__).parent/'fixtures/raspberry-pi.html').read_text()
+    raw = (Path(__file__).parent/'fixtures/raspberry-pi.html').read_text(encoding="utf-8")
     original, body = present(raw + '<figure><pre><code>first()</code></pre><pre><code>second()</code></pre><figcaption>Listing</figcaption></figure>')
     assert '<pre><code>' in original.body_xhtml
     assert not body.findall('.//pre') and not body.findall('.//figure')

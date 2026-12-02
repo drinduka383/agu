@@ -53,7 +53,7 @@ def main():
     parser.add_argument('--allow-http', action='store_true')
     args = parser.parse_args()
     try:
-        digest = verify(args.url_file.read_text().strip(), args.epub, args.allow_http)
+        digest = verify(args.url_file.read_text(encoding='utf-8').strip(), args.epub, args.allow_http)
     except Exception:
         # HTTP exceptions contain the secret URL; keep failures private.
         raise SystemExit('Kobo acquisition proof failed; inspect the private server configuration/logs') from None

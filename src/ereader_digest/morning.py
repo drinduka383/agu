@@ -851,14 +851,14 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     output.mkdir(parents=True, exist_ok=True)
     plan = compile_plan(profile, end, hours)
     if replay:
-        snapshot = json.loads(replay.read_text())
+        snapshot = json.loads(replay.read_text(encoding="utf-8"))
         # Replay consumes the frozen plan embedded in the snapshot.
         # The snapshot is the authority for its original window and strategy.
         write_json(output / "snapshot.json", snapshot)
     else:
         snapshot = await capture(plan, output / "snapshot.json")
-    history = json.loads(history_input.read_text()) if history_input else (
-        json.loads(history_path.read_text()) if history_path and history_path.exists() else {"schema": 1, "stories": {}})
+    history = json.loads(history_input.read_text(encoding="utf-8")) if history_input else (
+        json.loads(history_path.read_text(encoding="utf-8")) if history_path and history_path.exists() else {"schema": 1, "stories": {}})
     edition, report, next_history = compose(profile, snapshot, history, name)
     report["images"] = {"enabled": images, "attempted": 0, "embedded": 0, "packaged_bytes": 0,
                         "max_images": 2, "max_download_bytes_each": 512_000, "max_packaged_bytes": 256_000}
@@ -885,7 +885,7 @@ async def run(profile_path: Path, output: Path, end: datetime, hours: int = 168,
     lines.extend(["", "## Decisions"])
     lines.extend(f"- {r['title']}: editorially_admissible={r['editorially_admissible']}; selected={r['selected']}; treatment={r['treatment_status']} ({r.get('treatment_type', 'unknown')}); status={r['publication_status']}; why={'; '.join(r['reasons']) or 'none'}; attention={r['attention']}, specificity={r['specificity']}, credibility={r['credibility']}, familiarity={r['familiarity']}, history={r['history']}, cost={r['cost_seconds']}s" for r in report["decisions"])
     lines.extend(["", "## Limits", *["- " + value for value in report["limitations"]]])
-    (output / "diagnostics.md").write_text("\n".join(lines) + "\n")
+    (output / "diagnostics.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     if not edition.items and not report["selected_titles"]:
         raise ValueError(f"no admissible stories; diagnostics written to {output}")
     if edition.items:

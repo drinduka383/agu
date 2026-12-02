@@ -79,7 +79,7 @@ def quality_edition() -> Edition:
         replace(sample_item(), key=str(index) * 64,
                 source_name="Raspberry Pi" if index == 1 else "NASA",
                 title="A descriptive article title with " + "additional detail " * 8,
-                body_xhtml=clean_to_xhtml((fixtures / name).read_text(), "https://example.test/story"))
+                body_xhtml=clean_to_xhtml((fixtures / name).read_text(encoding="utf-8"), "https://example.test/story"))
         for index, name in enumerate(("raspberry-pi.html", "nasa-details.html", "nasa-press-footer.html", "structured-article.html"), 1)
     ))
 

@@ -82,7 +82,7 @@ def test_full_feed_content_retains_publication_structure(tmp_path: Path, monkeyp
     entries = "".join(
         f'<item><title>{name}</title><guid>{name}</guid><link>https://example.test/{name}</link>'
         '<pubDate>Fri, 04 Sep 2026 05:00:00 GMT</pubDate>'
-        f'<content:encoded><![CDATA[{(fixtures / name).read_text()}]]></content:encoded></item>'
+        f'<content:encoded><![CDATA[{(fixtures / name).read_text(encoding="utf-8")}]]></content:encoded></item>'
         for name in ("raspberry-pi.html", "nasa-details.html", "nasa-press-footer.html")
     )
     payload = ('<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">'
