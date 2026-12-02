@@ -3,7 +3,8 @@
 Primary style (``aperture``):
     Pre-dawn pure monochrome black -> strict white gradient dissolving into an
     unruled pure white Japanese paper *obi* band, overlaid edge-to-edge with
-    strictly white 10 m NASA SRTM topographic contours of Prishtina and Gërmia.
+    strictly white 15 m NASA SRTM topographic contours of the full Prishtina
+    urban basin (Dragodan, Center, Dardania, Veternik, Bregu i Diellit, Gërmia).
 
 Alternate / fallback style (``broadsheet``):
     Asymmetric Swiss-Japanese editorial serif broadsheet with a double-ruled
@@ -270,8 +271,8 @@ def format_description(info: CoverInfo) -> str:
 
 @lru_cache(maxsize=1)
 def _load_prishtina_contours() -> tuple[tuple[bool, tuple[tuple[float, float], ...]], ...]:
-    """Load bundled offline 10 m NASA SRTM Prishtina-Gërmia contour polylines."""
-    asset = resources.files("ereader_digest").joinpath("assets/prishtina_contours_10m.json")
+    """Load bundled offline 15 m NASA SRTM full-city Prishtina contour polylines."""
+    asset = resources.files("ereader_digest").joinpath("assets/prishtina_contours.json")
     payload = json.loads(asset.read_text(encoding="utf-8"))
     out: list[tuple[bool, tuple[tuple[float, float], ...]]] = []
     for group in payload.get("contours", ()):
