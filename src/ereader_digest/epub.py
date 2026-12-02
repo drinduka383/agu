@@ -20,8 +20,10 @@ _PUBLICATION_TITLE = "agu"
 _CSS = """
 body { font-family: serif; line-height: 1.45; margin: 5%; }
 h1, h2 { font-family: sans-serif; line-height: 1.2; }
+h1, h2, h3 { break-after: avoid; page-break-after: avoid; }
 h1 { margin-top: 0; }
-article { margin: 0 0 2em; }
+article { margin: 0 0 1.8em; }
+article + article { border-top: 1px solid #888; padding-top: 1.4em; }
 .meta { font-size: 0.85em; font-style: italic; }
 .issue-date { font-style: italic; }
 .section-label { font-weight: 700; }
@@ -29,13 +31,14 @@ article { margin: 0 0 2em; }
 .editorial-label + ul { margin-top: 0.1em; margin-bottom: 0.65em; }
 .key-facts { margin: 0.25em 0 0.65em; }
 .source-link, .code-note { font-size: 0.9em; }
+.sources { font-size: 0.85em; margin-top: 0.6em; }
 figure { margin: 1em 0; }
 figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 figcaption { font-size: 0.85em; margin-top: 0.4em; }
 figcaption small { display: block; font-size: 0.85em; }
 pre { font-size: 0.85em; line-height: 1.2; white-space: pre-wrap; overflow-wrap: break-word; margin: 0.6em 0; }
 code, kbd, samp { font-family: monospace; }
-blockquote { margin: 0.8em 1em; }
+blockquote { margin: 0.8em 1em; padding-left: 0.8em; border-left: 2px solid #888; }
 nav ol { padding-left: 1.2em; margin: 0.25em 0; }
 nav > ol { list-style: none; padding-left: 0; }
 nav > ol > li { margin-bottom: 0.5em; }

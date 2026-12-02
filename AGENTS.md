@@ -2,74 +2,53 @@
 
 ## Project
 
-agu is a finite personalized morning edition for e-readers.
+**agu** is a finite, personalized, multilingual morning edition generator and self-hosted native Kobo Sync server for e-readers (noncommercial, self-hosted, zero mandatory Calibre/cloud/LLM/Kagi).
 
-## Delivery laptop handoff
+## Current branch & state (`v2/clean-core`)
 
-Read [the current delivery handoff](docs/DELIVERY_HANDOFF.md) before resuming wireless work. It records the actual Clara BW tests, unresolved native Sync/TLS failure, private-state migration boundaries and next diagnostic. Older claims of no physical testing are historical. No successful stock Sync delivery is established.
+`main` (`f7fa020`) and `delivery/wireless-foundation` (`5182bac`) remain untouched as rollback points.
 
-## Current state
+Completed on `v2/clean-core`:
 
-Completed:
+- **Milestone 1 (CI & baseline hardening):** Fixed Python 3.11 syntax, Windows portability (`msvcrt` locking, UTF-8, LF `.gitattributes`), EPUB XML `id` collisions, infinite image-fetch/pagination loops, exclusion word-boundary matching, and wheel packaging. CI validates Ubuntu (3.11 & 3.13) + Windows (3.13) with EPUBCheck 5.3.0.
+- **Milestone 2 (native Calibre-free Kobo Sync):** `src/ereader_digest/kobo_sync.py` (`agu kobo` / `agu-kobo`) backed by SQLite monotonic sync, Pillow e-ink cover thumbnails, `storeapi.kobo.com` pass-through proxy (preserving normal Kobo purchases), rolling shelf pruning (`agu kobo prune` / `[kobo] keep_latest`), and `agu setup-pi` systemd/Caddy generator.
+- **Milestone 3 (unified multilingual pipeline & cleanup):**
+  - Pruned 9 superseded legacy modules (`morning.py`, `treatment.py`, `editorial*.py`, `phase2b_*.py`).
+  - Added CJK + Latin/Albanian reading-time & script helpers (`reading_time.py`), per-article `xml:lang` + multi-`<dc:language>` EPUB 3 (`epub.py`), multilingual continuity & material-update detection (`continuity.py`), SSRF private-IP/redirect guards (`http_client.py`), and generic local discovery (`discovery.py`).
+  - Added unified SQLite WAL state (`state.py`), unified pipeline (`unified.py`) combining continuous direct feeds + optional Kagi News (with timezone-gap filling and cross-provider deduplication) + optional research APIs, offline OPML feed import (`feeds_manage.py`), offline diagnostics & Pi setup (`setup_tools.py`), and unified CLI (`agu_cli.py`).
 
-- Phase 1
-- Phase 1.5
-- Phase 1.6
-- Phase 2A
-- Phase 2A.1
-- Phase 2A.2 - bounded real-data editorial calibration
-- validation and review-handoff automation
-- Phase 2B Step 1 - source-roster audit and freeze
-- Phase 2B Step 2 - frozen real morning snapshot
-- Phase 2B Step 3 - candidate preparation, reviewed annotations, and event mapping
-- Phase 2B review-resolution checkpoint - publication suitability, date intervals, and frozen reviewed event mappings
-- Phase 2B Step 4 - selector-ready gate and frozen real-source editorial selection
-- Phase 2B policy calibration and exact frozen-fixture rerun
-- Phase 2B Step 5 development publication
-- Sep 9 Phase 2B historical control edition
-- deterministic private-alpha ReaderProfile and canonical renderer foundation
+## Pending physical hardware gate
 
-Current approved phase: **bounded private alpha**
-
-**Current priority override:** The user has authorized self-hosted wireless delivery and profile-to-delivery setup on the delivery branch. Prefer ordinary stock Kobo Sync, preserve normal Kobo purchases, and retain the free self-hosted path regardless of optional commercial licensing. Do not change editorial algorithms or native agu/main. Physical device settings still require explicit approval. See [self-hosted Kobo setup](docs/SELF_HOSTED_KOBO_SETUP.md). The earlier delivery deferrals below are historical and do not block this authorized work.
-
-Current authorization: **Implement the first coherent bounded discovery/editorial vertical slice**, per the explicit 2026-09-12 user assignment and [Product thesis](docs/PRODUCT_THESIS.md). This supersedes the prior stop-before-DiscoveryPlan gate.
-
-Preserve canonical ReaderProfile and Edition/EPUB and the frozen Sep 8/Sep 9 controls. Credential-free heterogeneous discovery, replayable snapshots, deterministic treatment, continuity, diagnostics and optional bounded images are authorized. Delivery, deployment, accounts, onboarding UI and ML remain outside scope.
-
-**Current product source of truth:** [Product thesis](docs/PRODUCT_THESIS.md). Historical Phase 2B documents and fixtures remain frozen experimental controls, not current discovery doctrine.
-
-## Canonical docs
-
-- [README](README.md)
-- [Project](docs/PROJECT.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Phase 2A.1 historical policy](docs/PHASE_2A_1.md)
-- [Phase 2A.2 calibration](docs/PHASE_2A_2.md)
-- [Phase 2B](docs/PHASE_2B.md)
-- [Phase 2B source audit](docs/PHASE_2B_SOURCES.md)
-- [Phase 2B frozen snapshot](docs/PHASE_2B_SNAPSHOT.md)
-- [Phase 2B candidate preparation](docs/PHASE_2B_PREPARATION.md)
-- [Phase 2B editorial selection](docs/PHASE_2B_SELECTION.md)
-- [Phase 2B development publication](docs/PHASE_2B_PUBLICATION.md)
-- [Sep 9 Phase 2B control edition](docs/PHASE_2B_CONTROL_2026-09-09.md)
+- Live Clara BW wireless Sync test via `agu kobo` behind trusted HTTPS (Tailscale Funnel or Caddy on the home Raspberry Pi) is still pending.
+- Read [docs/DELIVERY_HANDOFF.md](docs/DELIVERY_HANDOFF.md) and [docs/PI_KOBO_SYNC_SETUP.md](docs/PI_KOBO_SYNC_SETUP.md) before touching any physical Kobo device.
 
 ## Key commands
 
 ```bash
-make check
-make handoff PHASE=<name>
+# Local tests (offline)
+.venv/bin/python -m pytest
+
+# Strict validation with EPUBCheck + wheel smoke test
+EPUBCHECK_JAR=/path/to/epubcheck.jar .venv/bin/python scripts/check.py
+
+# Unified CLI
+agu init --output agu.toml
+agu feeds import subscriptions.opml --config agu.toml
+agu doctor --config agu.toml
+agu build --config agu.toml --publish-kobo var/kobo
+agu replay output/YYYY-MM-DD/snapshot --config agu.toml
+agu status --config agu.toml
+agu kobo serve --store var/kobo --public-url https://<host>
+agu kobo prune --store var/kobo --keep 14
+agu setup-pi --out deploy/pi --config /home/pi/agu/agu.toml --kobo-store /home/pi/.local/share/agu/kobo --public-url https://<host>
 ```
 
 ## Key rules
 
-- Git and repository docs are canonical; do not infer current state from stale historical phase wording.
-- Keep the live publication path and editorial abstractions conceptually distinct.
 - Add no filler merely to hit the attention budget; underfill is valid.
 - Do not introduce engagement optimization.
-- No AI/rewrite layer, delivery, UI, scheduler, accounts, or billing work is approved yet.
-- Keep Phase 2A.2 policy frozen after this one bounded calibration; record new failures before considering another change.
-- Selector cost must match the actual published text.
-- Do not alter the frozen Phase 2B fixture while evaluating policy.
-- Stop at documented review gates.
+- Selector reading-time cost must match the actual published text (including CJK scripts).
+- Never print, log, or commit private bearer `/kobo/<token>` URLs or credentials.
+- Never modify physical Kobo files (`Kobo eReader.conf`, certificates, or `KoboReader.sqlite`) without explicit user approval and a private backup first.
+- Keep `main` and `delivery/wireless-foundation` untouched unless the user explicitly asks to merge.
+- Do not add `break-inside: avoid` / `page-break-inside: avoid` to EPUB CSS (causes Kobo pagination gaps).

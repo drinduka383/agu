@@ -18,7 +18,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import _feed, load_reader_profile
-from .continuity import material_update_claims, new_update_claims, title_tokens, token_jaccard
+from .continuity import multilingual_update_claims, new_update_claims, title_tokens, token_jaccard
 from .discovery import Budgets, capture as capture_discovery, compile_plan, has_term, normalize_snapshot
 from .epub import build_epub, default_output_path
 from .extract import extract_linked_pages
@@ -117,6 +117,7 @@ class AguConfig:
     kagi: KagiProviderConfig = KagiProviderConfig()
     research: ResearchProviderConfig = ResearchProviderConfig()
     kobo_state_dir: Path | None = None
+    kobo_keep_latest: int | None = None
     profile_name: str = "agu"
 
 
@@ -402,6 +403,11 @@ def load_agu_config(path: str | Path) -> AguConfig:
         if kobo_raw.get("state_dir")
         else None
     )
+    kobo_keep_latest = (
+        _int_opt(kobo_raw, "keep_latest", 14, minimum=1)
+        if "keep_latest" in kobo_raw
+        else None
+    )
 
     if not feeds and not kagi.enabled and not research.enabled:
         raise ValueError("enable at least one source: [[feeds]], [providers.kagi], or [providers.research]")
@@ -413,6 +419,7 @@ def load_agu_config(path: str | Path) -> AguConfig:
         kagi=kagi,
         research=research,
         kobo_state_dir=kobo_state_dir,
+        kobo_keep_latest=kobo_keep_latest,
         profile_name=profile_name,
     )
 
@@ -716,7 +723,7 @@ def _feed_item_to_candidate(
     rendered_for_cost = f"{item.title} {item.source_name} {display_date or ''} {body_plain} {caption} Read original"
     cost = estimate_reading_seconds(rendered_for_cost, words_per_minute=200)
     words = 0 if placeholder else effective_word_count(f"{item.title} {body_plain}")
-    claims = tuple(material_update_claims(f"{item.title}. {body_plain}"))
+    claims = tuple(multilingual_update_claims(f"{item.title}. {body_plain}", language))
     source_urls = (canon,) if canon else ()
     fresh_since_kagi = bool(
         kagi_batch_created_at is not None
@@ -791,7 +798,7 @@ def _story_to_candidate(
     display_date = metadata.get("publication_date_display") or _display_date(published)
     image = next((img for img in working_story.image_candidates if img.data), None)
     words = effective_word_count(f"{working_story.title} {body_plain}")
-    claims = tuple(material_update_claims(f"{working_story.title}. {body_plain}"))
+    claims = tuple(multilingual_update_claims(f"{working_story.title}. {body_plain}", language))
     rank = working_story.provenance[0].provider_rank if working_story.provenance else None
     base_priority = max(0.0, 2.0 - (rank - 1) * 0.15) if isinstance(rank, int) and rank > 0 else 0.5
     fresh_since_kagi = bool(
@@ -948,7 +955,8 @@ def _candidates_overlap(left: UnifiedCandidate, right: UnifiedCandidate) -> bool
             return False
     lt = title_tokens(left.title)
     rt = title_tokens(right.title)
-    if len(lt & rt) >= 3 and token_jaccard(lt, rt) >= 0.65:
+    shared = len(lt & rt)
+    if shared >= 3 and (token_jaccard(lt, rt) >= 0.60 or shared / min(len(lt), len(rt)) >= 0.75):
         return True
     return False
 
@@ -1390,10 +1398,14 @@ def build_edition(
         store = KoboSyncStore(Path(kobo_dir))
         profile_slug = re.sub(r"[^a-z0-9-]+", "-", config.profile_name.casefold()).strip("-") or "default"
         published = store.publish(target_epub, profile=profile_slug, day=issue_date.isoformat())
+        pruned_count = 0
+        if config.kobo_keep_latest is not None:
+            pruned_count = len(store.prune(config.kobo_keep_latest, profile=profile_slug))
         kobo_record = {
             "state_dir": str(Path(kobo_dir).resolve()),
             "book_id": published.book_id,
             "title": published.title,
+            "pruned_count": pruned_count,
         }
 
     report = _build_report(

@@ -328,3 +328,53 @@ def test_bind_policy_config_snippet_and_cli(tmp_path: Path, capsys) -> None:
     assert kobo_main(["list", "--store", str(tmp_path / "store")]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert len(listed) == 1 and listed[0]["book_id"] == out["book_id"]
+
+
+def test_kobo_prune_archives_older_editions_over_incremental_sync(tmp_path: Path, capsys) -> None:
+    store = KoboSyncStore(tmp_path / "store")
+    token = store.ensure_token()
+    published = [
+        store.publish(_sample_epub(tmp_path, f"d{day}", f"2026-12-0{day}"), day=f"2026-12-0{day}")
+        for day in (1, 2, 3, 4)
+    ]
+
+    server = make_kobo_server(store, host="127.0.0.1", port=0, proxy_store=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with _request(f"{base}/kobo/{token}/v1/library/sync") as first:
+            assert first.status == 200
+            assert len(json.loads(first.read())) == 4
+            sync_token = first.headers["x-kobo-synctoken"]
+
+        # Keep only the 2 newest issues (Dec 3 & Dec 4) and delete pruned files from disk.
+        assert kobo_main([
+            "prune", "--store", str(tmp_path / "store"), "--keep", "2", "--delete-files"
+        ]) == 0
+        prune_out = json.loads(capsys.readouterr().out)
+        assert prune_out["pruned_count"] == 2
+        assert set(prune_out["pruned_book_ids"]) == {published[0].book_id, published[1].book_id}
+        assert len(store.list_editions()) == 2
+        assert not (store.books_dir / published[0].filename).exists()
+        assert (store.books_dir / published[3].filename).is_file()
+
+        # Next Kobo Sync receives ChangedEntitlement IsRemoved=True + BookMetadata for Dec 1 & Dec 2.
+        with _request(
+            f"{base}/kobo/{token}/v1/library/sync",
+            headers={"x-kobo-synctoken": sync_token},
+        ) as second:
+            assert second.status == 200
+            payload = json.loads(second.read())
+            assert len(payload) == 2
+            removed_ids = {
+                entry["ChangedEntitlement"]["BookEntitlement"]["Id"]
+                for entry in payload
+            }
+            assert removed_ids == {published[0].book_id, published[1].book_id}
+            assert all(entry["ChangedEntitlement"]["BookEntitlement"]["IsRemoved"] is True for entry in payload)
+            assert all("BookMetadata" in entry["ChangedEntitlement"] for entry in payload)
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

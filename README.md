@@ -17,13 +17,20 @@ python3 -m venv .venv
 # 1. Create a starter config and customize your feeds, languages, and interests:
 agu init --output agu.toml
 
-# 2. Build today's morning edition EPUB (and capture an immutable replay snapshot):
+# Optional: import feeds from an OPML export or add one directly:
+agu feeds import subscriptions.opml --config agu.toml
+agu feeds add https://www.koha.net/rss --name KOHA --language sq --section Local --extract --config agu.toml
+
+# 2. Verify your setup offline:
+agu doctor --config agu.toml
+
+# 3. Build today's morning edition EPUB (and capture an immutable replay snapshot):
 agu build --config agu.toml
 
-# 3. Inspect recent editions, continuity count, and feed health:
+# 4. Inspect recent editions, continuity count, and feed health:
 agu status --config agu.toml
 
-# 4. Deterministic offline replay from any snapshot (zero network, zero DB writes):
+# 5. Deterministic offline replay from any snapshot (zero network, zero DB writes):
 agu replay output/YYYY-MM-DD/snapshot --config agu.toml
 ```
 
@@ -42,6 +49,15 @@ agu build --config agu.toml --publish-kobo ~/.local/share/agu/kobo
 
 # Serve native Kobo Sync on loopback (expose via Tailscale Funnel / Caddy):
 agu kobo serve --store ~/.local/share/agu/kobo \
+  --public-url https://<your-pi>.<your-tailnet>.ts.net
+
+# Keep only the newest 14 issues on your Kobo shelf (older ones archive cleanly on next Sync):
+agu kobo prune --store ~/.local/share/agu/kobo --keep 14
+
+# Generate ready-to-install Raspberry Pi systemd units + Caddy snippet:
+agu setup-pi --out deploy/pi \
+  --config /home/pi/agu/agu.toml \
+  --kobo-store /home/pi/.local/share/agu/kobo \
   --public-url https://<your-pi>.<your-tailnet>.ts.net
 ```
 

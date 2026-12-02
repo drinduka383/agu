@@ -373,6 +373,47 @@ class KoboSyncStore:
             )
             return True
 
+    def prune(
+        self,
+        keep_latest: int = 14,
+        *,
+        profile: str | None = None,
+        delete_files: bool = False,
+    ) -> list[PublishedEdition]:
+        """Keep the newest N active editions and mark older issues removed for Kobo Sync."""
+        if type(keep_latest) is not int or keep_latest < 1:
+            raise ValueError("keep_latest must be a positive integer")
+        if profile is not None and not SLUG.fullmatch(profile):
+            raise ValueError("profile must be a lowercase slug (letters, digits, hyphens)")
+        with self._connect() as conn:
+            if profile is not None:
+                rows = conn.execute(
+                    "SELECT * FROM editions WHERE removed = 0 AND profile = ? ORDER BY issue_date DESC, seq DESC",
+                    (profile,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM editions WHERE removed = 0 ORDER BY issue_date DESC, seq DESC"
+                ).fetchall()
+        active = [self._row_to_edition(row) for row in rows]
+        to_remove = active[keep_latest:]
+        pruned: list[PublishedEdition] = []
+        for edition in to_remove:
+            if self.mark_removed(edition.book_id):
+                pruned.append(edition)
+        if delete_files and pruned:
+            with self._connect() as conn:
+                still_used = {
+                    row["filename"]
+                    for row in conn.execute("SELECT DISTINCT filename FROM editions WHERE removed = 0")
+                }
+            for edition in pruned:
+                if edition.filename not in still_used:
+                    candidate = (self.books_dir / edition.filename).resolve()
+                    if candidate.parent == self.books_dir:
+                        candidate.unlink(missing_ok=True)
+        return pruned
+
     def list_editions(self, *, include_removed: bool = False) -> list[PublishedEdition]:
         query = "SELECT * FROM editions" if include_removed else "SELECT * FROM editions WHERE removed = 0"
         with self._connect() as conn:
@@ -1091,6 +1132,16 @@ def main(argv: list[str] | None = None) -> int:
     list_cmd = sub.add_parser("list", help="list published editions in the Kobo sync store")
     list_cmd.add_argument("--store", type=Path, required=True)
 
+    prune_cmd = sub.add_parser("prune", help="keep the newest N editions and archive older ones off Kobo")
+    prune_cmd.add_argument("--store", type=Path, required=True)
+    prune_cmd.add_argument("--keep", type=int, default=14, help="number of recent editions to keep active")
+    prune_cmd.add_argument("--profile", default=None, help="limit pruning to one profile slug")
+    prune_cmd.add_argument("--delete-files", action="store_true", help="also delete pruned EPUB files from disk")
+
+    remove_cmd = sub.add_parser("remove", help="mark one edition removed so Kobo archives it on next Sync")
+    remove_cmd.add_argument("--store", type=Path, required=True)
+    remove_cmd.add_argument("--book-id", required=True)
+
     serve_cmd = sub.add_parser("serve", help="run the native Kobo Sync HTTP server")
     serve_cmd.add_argument("--store", type=Path, required=True)
     serve_cmd.add_argument("--host", default="127.0.0.1")
@@ -1133,6 +1184,20 @@ def main(argv: list[str] | None = None) -> int:
                 for ed in store.list_editions()
             ]
             print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "prune":
+            pruned = store.prune(args.keep, profile=args.profile, delete_files=args.delete_files)
+            print(json.dumps({
+                "kept_limit": args.keep,
+                "pruned_count": len(pruned),
+                "pruned_book_ids": [ed.book_id for ed in pruned],
+            }, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "remove":
+            removed = store.mark_removed(args.book_id)
+            if not removed:
+                raise ValueError(f"edition not found: {args.book_id}")
+            print(json.dumps({"removed": True, "book_id": args.book_id}, indent=2))
             return 0
         if args.command == "kobo-config":
             out = write_kobo_config_snippet(store, args.public_url, args.output)

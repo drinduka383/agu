@@ -20,8 +20,19 @@ agu kobo publish --store ~/.local/share/agu/kobo \
   --epub output/agu-morning.epub --date 2026-12-02
 ```
 
-Tip: set `[kobo] state_dir = "~/.local/share/agu/kobo"` in `agu.toml` so a daily
-cron/systemd timer only needs to run `agu build --config agu.toml`.
+Tip: set `[kobo] state_dir = "~/.local/share/agu/kobo"` and `keep_latest = 14` in `agu.toml`
+so a daily timer builds today's edition, publishes it to Kobo, and automatically archives
+issues older than 14 days off your Kobo shelf on the next Sync.
+
+To generate ready-to-install user `systemd` units (`agu-kobo.service`, `agu-morning.service`,
+`agu-morning.timer`) and a `Caddyfile.snippet` automatically:
+
+```bash
+agu setup-pi --out deploy/pi \
+  --config /home/pi/agu/agu.toml \
+  --kobo-store /home/pi/.local/share/agu/kobo \
+  --public-url https://<your-pi>.<your-tailnet>.ts.net
+```
 
 Publishing is idempotent: re-publishing the same profile, date, and EPUB bytes
 returns the same book ID without creating duplicates on Kobo.

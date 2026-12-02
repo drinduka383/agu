@@ -62,6 +62,15 @@ def facts(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
 
 
+def multilingual_facts(text: str) -> list[str]:
+    """Split sentences across Latin (.!?) and CJK (。！？) punctuation."""
+    return [
+        part.strip()
+        for part in re.split(r"(?<=[.!?])\s+|(?<=[。！？])\s*|\n+", text)
+        if part.strip()
+    ]
+
+
 def _canonical_token(token: str) -> str:
     token = _ALIASES.get(token, token)
     if token.endswith("ies") and len(token) > 4:
@@ -134,6 +143,34 @@ def material_update_claims(text: str) -> list[dict[str, object]]:
             continue
         claim = {"kind": "+".join(kinds), "tokens": tokens, "text": normalized}
         claims.setdefault(str(claim["kind"]) + "|" + " ".join(tokens), claim)
+    return sorted(claims.values(), key=lambda claim: (str(claim["kind"]), tuple(claim["tokens"])))
+
+
+_MULTILINGUAL_TERMINAL = re.compile(r"[.!?。！？][\"'»”’」』\)\]]*$")
+_NUMERIC_CLAIM = re.compile(r"\d+(?:[.,]\d+)?(?:\s*%|°[CF]?|\b)")
+
+
+def multilingual_update_claims(text: str, language: str = "en") -> list[dict[str, object]]:
+    """Extract factual update claims across English, Albanian, Chinese, and other scripts."""
+    base = (language or "en").split("-", 1)[0].casefold()
+    if base == "en":
+        return material_update_claims(text)
+    claims: dict[str, dict[str, object]] = {}
+    for part in multilingual_facts(text):
+        normalized = " ".join(unicodedata.normalize("NFKC", part).split())
+        if not normalized or normalized.endswith(("?", "？")):
+            continue
+        lowered = normalized.casefold()
+        if lowered in _NOISE or _CAPTION.search(normalized):
+            continue
+        if not _MULTILINGUAL_TERMINAL.search(normalized):
+            continue
+        tokens = _tokens(normalized)
+        if len(tokens) < 4:
+            continue
+        kind = "quantitative" if _NUMERIC_CLAIM.search(normalized) else "statement"
+        claim = {"kind": kind, "tokens": tokens, "text": normalized}
+        claims.setdefault(f"{kind}|" + " ".join(tokens), claim)
     return sorted(claims.values(), key=lambda claim: (str(claim["kind"]), tuple(claim["tokens"])))
 
 

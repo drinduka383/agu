@@ -38,6 +38,8 @@ window_days = 14
 [kobo]
 # Uncomment to automatically publish each non-review build into your local agu-kobo server:
 # state_dir = "../var/kobo"
+# Automatically archive older newspapers off Kobo after N issues:
+# keep_latest = 14
 
 # Continuous direct RSS/Atom feeds — always fresh right up to build time,
 # preserved in their original language with per-article EPUB xml:lang support.

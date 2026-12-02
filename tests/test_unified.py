@@ -490,3 +490,207 @@ def test_agu_cli_init_status_import_history_and_compat(tmp_path: Path, capsys) -
         agu_main(["morning", "--help"])
     assert exc.value.code == 0
     assert "agu morning" in capsys.readouterr().out
+
+
+def test_multilingual_material_update_triggers_for_albanian_and_chinese(
+    tmp_path: Path, monkeypatch
+) -> None:
+    day1 = datetime(2026, 12, 2, 6, 0, tzinfo=UTC)
+    day2 = day1 + timedelta(days=1)
+    day3 = day1 + timedelta(days=2)
+
+    state_payload = {
+        "sq": _rss_payload(
+            "Gazeta Prishtina",
+            [(
+                "Kuvendi shqyrton projektbuxhetin e ri për arsim dhe shkencë",
+                "https://gazeta.example/buxheti-arsim",
+                "Wed, 02 Dec 2026 04:00:00 GMT",
+                "<p>Kuvendi i Kosovës ka nisur shqyrtimin e projektbuxhetit vjetor prej 30 milionë eurosh "
+                "për laboratorët universitarë dhe kërkimin shkencor në Prishtinë.</p>",
+            )],
+        ),
+        "zh": _rss_payload(
+            "机器人前沿",
+            [(
+                "开源肌电假肢手控制框架完成首期测试",
+                "https://robotics-cn.example/emg-hand",
+                "Wed, 02 Dec 2026 03:00:00 GMT",
+                "<p>上海研究团队发布了开源肌电假肢手控制框架，在24名受试者测试中响应延迟为30毫秒。</p>",
+            )],
+        ),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://gazeta.example/rss":
+            return httpx.Response(200, content=state_payload["sq"], headers={"Content-Type": "application/rss+xml"})
+        if str(request.url) == "https://robotics-cn.example/rss":
+            return httpx.Response(200, content=state_payload["zh"], headers={"Content-Type": "application/rss+xml"})
+        return httpx.Response(404)
+
+    real_async = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_async(transport=httpx.MockTransport(handler), **kw))
+
+    cfg_path = tmp_path / "agu.toml"
+    cfg_path.write_text(
+        """
+[edition]
+title = "agu"
+timezone = "Europe/Belgrade"
+language = "en"
+languages = ["en", "sq", "zh"]
+target_minutes = 10
+maximum_minutes = 12
+lookback_hours = 72
+output_dir = "output"
+state_db = "var/agu.sqlite3"
+fetch_images = false
+
+[[feeds]]
+id = "gazeta-sq"
+name = "Gazeta Prishtina"
+url = "https://gazeta.example/rss"
+language = "sq"
+section = "Local"
+priority = 2
+
+[[feeds]]
+id = "robotics-zh"
+name = "机器人前沿"
+url = "https://robotics-cn.example/rss"
+language = "zh"
+section = "Robotics"
+priority = 2
+""".strip(),
+        encoding="utf-8",
+    )
+    config = load_agu_config(cfg_path)
+
+    # Day 1: both Albanian & Chinese stories published
+    r1 = build_edition(config, as_of=day1)
+    assert r1["story_count"] == 2
+    assert set(r1["languages"]) == {"sq", "zh"}
+
+    # Day 2: unchanged stories are suppressed by SQLite continuity
+    r2 = build_edition(config, as_of=day2)
+    assert r2["story_count"] == 0
+
+    # Day 3: genuine new numbers & facts arrive in both Albanian and Chinese -> material_update!
+    state_payload["sq"] = _rss_payload(
+        "Gazeta Prishtina",
+        [(
+            "Kuvendi miratoi buxhetin prej 45 milionë eurosh për arsim dhe shkencë",
+            "https://gazeta.example/buxheti-arsim",
+            "Fri, 04 Dec 2026 04:00:00 GMT",
+            "<p>Kuvendi i Kosovës ka miratuar sot buxhetin përfundimtar prej 45 milionë eurosh për laboratorët "
+            "universitarë. Përveç Prishtinës, 12 milionë euro shtesë ndahen për bursa doktorature në inxhinieri.</p>",
+        )],
+    )
+    state_payload["zh"] = _rss_payload(
+        "机器人前沿",
+        [(
+            "开源肌电假肢手控制框架完成二期临床试验",
+            "https://robotics-cn.example/emg-hand",
+            "Fri, 04 Dec 2026 03:00:00 GMT",
+            "<p>上海研究团队发布了开源肌电假肢手控制框架，在24名受试者测试中响应延迟为30毫秒。"
+            "最新二期48名患者临床试验将控制延迟进一步降至18毫秒，并新增触觉压力反馈模块。</p>",
+        )],
+    )
+
+    r3 = build_edition(config, as_of=day3)
+    assert r3["story_count"] == 2
+    assert all(s["continuity"] == "material_update" for s in r3["selected_stories"])
+    with ZipFile(r3["epub_path"]) as zf:
+        local_xhtml = zf.read("EPUB/section-001-local.xhtml").decode("utf-8")
+        assert '<p class="editorial-label">Update</p>' in local_xhtml
+        assert "break-after: avoid" in zf.read("EPUB/style.css").decode("utf-8")
+
+
+def test_opml_import_feed_add_doctor_and_setup_pi_offline(tmp_path: Path, capsys) -> None:
+    cfg_path = tmp_path / "agu.toml"
+    assert agu_main(["init", "--output", str(cfg_path)]) == 0
+    capsys.readouterr()
+
+    opml_path = tmp_path / "feeds.opml"
+    opml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>Reader Feeds</title></head>
+  <body>
+    <outline text="Local">
+      <outline type="rss" text="KOHA" xmlUrl="https://www.koha.net/rss" />
+      <outline type="rss" text="Duplicate Prishtina" xmlUrl="https://prishtinainsight.com/feed/?utm_source=opml" />
+      <outline type="rss" text="Unsafe Local" xmlUrl="http://127.0.0.1/secret.xml" />
+      <outline type="rss" text="Unsafe File" xmlUrl="file:///etc/passwd" />
+    </outline>
+    <outline text="Chinese Tech">
+      <outline type="rss" title="机器之心" xmlUrl="https://www.jiqizhixin.com/rss" />
+    </outline>
+  </body>
+</opml>
+""",
+        encoding="utf-8",
+    )
+
+    assert agu_main(["feeds", "import", str(opml_path), "--config", str(cfg_path), "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["added_count"] == 2
+    assert dry["skipped_count"] == 1
+    assert dry["dry_run"] is True
+
+    assert agu_main(["feeds", "import", str(opml_path), "--config", str(cfg_path)]) == 0
+    imported = json.loads(capsys.readouterr().out)
+    assert imported["added_count"] == 2
+    assert {f["section"] for f in imported["added"]} == {"Local", "Chinese Tech"}
+
+    assert agu_main([
+        "feeds", "add", "https://example.org/robotics.xml",
+        "--name", "Open Robotics Blog",
+        "--language", "en",
+        "--section", "Robotics",
+        "--extract",
+        "--config", str(cfg_path),
+    ]) == 0
+    added = json.loads(capsys.readouterr().out)
+    assert added["added_count"] == 1
+
+    assert agu_main(["feeds", "list", "--config", str(cfg_path)]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert len(listed) == 5
+    assert any(f["url"] == "https://www.koha.net/rss" and f["section"] == "Local" for f in listed)
+    assert any(f["url"] == "https://example.org/robotics.xml" and f["extract_linked_pages"] is True for f in listed)
+
+    # `agu doctor` works completely offline
+    assert agu_main(["doctor", "--config", str(cfg_path)]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["ok"] is True
+    assert any(c["name"] == "config" and c["status"] == "ok" for c in doc["checks"])
+
+    # `agu setup-pi` generates LF-only systemd + Caddy + INSTALL files
+    deploy_dir = tmp_path / "deploy"
+    assert agu_main([
+        "setup-pi",
+        "--out", str(deploy_dir),
+        "--config", "/home/pi/agu/agu.toml",
+        "--kobo-store", "/home/pi/.local/share/agu/kobo",
+        "--public-url", "https://pi-personal-site.tailnet.ts.net",
+        "--morning-time", "06:30",
+        "--port", "8787",
+    ]) == 0
+    deployed = json.loads(capsys.readouterr().out)
+    assert len(deployed["files"]) == 5
+    for name in ("agu-kobo.service", "agu-morning.service", "agu-morning.timer", "Caddyfile.snippet", "INSTALL.md"):
+        raw = (deploy_dir / name).read_bytes()
+        assert b"\r\n" not in raw
+    assert "OnCalendar=*-*-* 06:30:00" in (deploy_dir / "agu-morning.timer").read_text(encoding="utf-8")
+    assert "reverse_proxy 127.0.0.1:8787" in (deploy_dir / "Caddyfile.snippet").read_text(encoding="utf-8")
+
+    # Reject insecure non-HTTPS public URL in setup-pi
+    assert agu_main([
+        "setup-pi",
+        "--out", str(tmp_path / "bad-deploy"),
+        "--config", "/home/pi/agu/agu.toml",
+        "--kobo-store", "/home/pi/.local/share/agu/kobo",
+        "--public-url", "http://192.168.1.50:8787",
+    ]) == 1
+    capsys.readouterr()
