@@ -110,14 +110,18 @@ def test_full_feed_content_retains_publication_structure(tmp_path: Path, monkeyp
         "https://example.test/cardputer.jpeg",
     ]
     with ZipFile(result.output_path) as archive:
-        body = archive.read("EPUB/section-001-fixtures.xhtml").decode()
-        root = ET.fromstring(body)
+        fixture_files = sorted(n for n in archive.namelist() if n.startswith("EPUB/section-001-fixtures"))
+        assert len(fixture_files) == 3
+        pages = [archive.read(name).decode() for name in fixture_files]
+        body = "\n".join(pages)
         ns = {"h": "http://www.w3.org/1999/xhtml"}
-        assert not root.findall(".//h:pre", ns)
-        assert not root.findall(".//h:figure", ns)
+        for page_text in pages:
+            root = ET.fromstring(page_text)
+            assert not root.findall(".//h:pre", ns)
+            assert not root.findall(".//h:figure", ns)
+            assert not root.findall(".//h:ul", ns)
+            assert not root.findall(".//h:ol", ns)
         assert "This article includes a code example in the original source." in body
-        assert not root.findall(".//h:ul", ns)
-        assert not root.findall(".//h:ol", ns)
         assert "A visualization scientist; A test director; An engineer; An accessibility researcher; A consultant." in body
         for residue in ("figcaption", "Last Updated", "-end-", "subscribe", "pre-production"):
             assert residue not in body

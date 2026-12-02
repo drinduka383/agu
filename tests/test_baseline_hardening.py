@@ -78,20 +78,34 @@ def test_epub_article_ids_are_unique_valid_ncnames_without_prefix_collisions(tmp
     out = build_epub(edition, _pub(tmp_path), tmp_path / "issue.epub")
     ns = {"h": "http://www.w3.org/1999/xhtml"}
     with ZipFile(out) as archive:
-        section = ET.fromstring(archive.read("EPUB/section-001-curiosities.xhtml"))
-        anchors = section.findall(".//h:article/h:div[@class='article-anchor']", ns)
-        ids = [node.get("id") for node in anchors]
+        story_files = [
+            "EPUB/section-001-curiosities.xhtml",
+            "EPUB/section-001-curiosities-02.xhtml",
+            "EPUB/section-001-curiosities-03.xhtml",
+            "EPUB/section-001-curiosities-04.xhtml",
+        ]
+        ids = []
+        for path in story_files:
+            page = ET.fromstring(archive.read(path))
+            article = page.find(".//h:article", ns)
+            assert article is not None
+            ids.append(article.get("id"))
         assert len(ids) == 4
         assert len(set(ids)) == 4
         assert all(re.fullmatch(r"article-[0-9a-f]{16}", value or "") for value in ids)
         assert ids == [article_id(key) for key in keys]
-        # Empty anchor prevents Kobo KePub from popping up the entire article as a footnote.
-        assert all("".join(node.itertext()) == "" for node in anchors)
-        assert all(node.get("id") is None for node in section.findall(".//h:article", ns))
+
+        # Contents and nav use pure file-level links (zero #fragment) so Kobo KePub
+        # jumps straight to each story instead of opening a footnote popup modal.
+        expected_hrefs = [p.removeprefix("EPUB/") for p in story_files]
+        contents = ET.fromstring(archive.read("EPUB/contents.xhtml"))
+        contents_hrefs = [a.get("href") for a in contents.findall(".//h:a[@class='toc-link']", ns)]
+        assert contents_hrefs == expected_hrefs
+        assert all("#" not in (href or "") for href in contents_hrefs)
 
         nav = ET.fromstring(archive.read("EPUB/nav.xhtml"))
-        hrefs = [a.get("href") for a in nav.findall(".//h:nav/h:ol/h:li/h:ol/h:li/h:a", ns)]
-        assert [href.split("#", 1)[1] for href in hrefs] == ids
+        nav_hrefs = [a.get("href") for a in nav.findall(".//h:nav/h:ol/h:li/h:ol/h:li/h:a", ns)]
+        assert nav_hrefs == expected_hrefs
 
         css = archive.read("EPUB/style.css").decode("utf-8")
         assert "break-inside: avoid" not in css

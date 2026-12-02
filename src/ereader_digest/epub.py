@@ -40,7 +40,6 @@ h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
 h1 { margin-top: 0; }
 article { margin: 0 0 1.8em; }
 article + article { border-top: 1px solid #888; padding-top: 1.4em; }
-.article-anchor { height: 0; margin: 0; padding: 0; }
 article p { margin: 0 0 0.75em; }
 article h3, article h4 { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.3; margin: 1.1em 0 0.35em; }
 .meta { font-size: 0.85em; font-style: italic; }
@@ -86,6 +85,11 @@ def _stylesheet(font_scale: float = 1.0) -> str:
     )
 
 
+def _story_href(section_index: int, section_name: str, story_index: int) -> str:
+    base = f"section-{section_index:03d}-{_slug(section_name)}"
+    return f"{base}.xhtml" if story_index == 1 else f"{base}-{story_index:02d}.xhtml"
+
+
 def build_epub(
     edition: Edition,
     publication: PublicationConfig,
@@ -102,9 +106,11 @@ def build_epub(
     }
     section_files: list[str] = []
     for index, (source, source_items) in enumerate(sections.items(), start=1):
-        name = f"EPUB/section-{index:03d}-{_slug(source)}.xhtml"
-        section_files.append(name)
-        files[name] = _section_page(publication.language, source, source_items).encode()
+        for story_idx, item in enumerate(source_items, start=1):
+            href = _story_href(index, source, story_idx)
+            name = f"EPUB/{href}"
+            section_files.append(name)
+            files[name] = _section_page(publication.language, source, (item,)).encode()
     images = {item.image.href: item.image for item in edition.items if item.image and item.image.data}
     for href, image in images.items():
         files[f"EPUB/{href}"] = image.data
@@ -195,10 +201,11 @@ def _contents_page(
     ]
     story_number = 0
     for index, (section_name, items) in enumerate(sections.items(), start=1):
-        target = f"section-{index:03d}-{_slug(section_name)}.xhtml"
+        section_href = _story_href(index, section_name, 1)
         rows: list[str] = []
-        for item in items:
+        for story_idx, item in enumerate(items, start=1):
             story_number += 1
+            story_href = _story_href(index, section_name, story_idx)
             lang_label = _language_label(item.language, publication.language)
             minutes = max(1, int(item.estimated_reading_minutes))
             meta_parts = [part for part in (item.source_name, lang_label, f"~{minutes} min") if part]
@@ -213,15 +220,17 @@ def _contents_page(
                 if article_lang
                 else ""
             )
+            # Pure file-level links (zero #fragment) ensure Kobo's KePub engine
+            # always jumps directly to the story instead of opening a footnote popup.
             rows.append(
                 f'<tr>'
                 f'<td class="toc-num">{story_number:02d}</td>'
-                f'<td class="toc-entry"><a class="toc-link" href="{target}#{_article_id(item)}"{lang_attrs}>'
+                f'<td class="toc-entry"><a class="toc-link" href="{story_href}"{lang_attrs}>'
                 f'{html.escape(item.title)}</a>{meta_html}</td>'
                 f'</tr>'
             )
         blocks.append(
-            f'<h2 class="contents-section"><a href="{target}">{html.escape(section_name)}</a></h2>'
+            f'<h2 class="contents-section"><a href="{section_href}">{html.escape(section_name)}</a></h2>'
             f'<table class="contents-list"><tbody>{"".join(rows)}</tbody></table>'
         )
     if story_number == 0:
@@ -236,20 +245,20 @@ def _navigation(
 ) -> str:
     entries: list[str] = []
     for index, (source, items) in enumerate(sections.items(), start=1):
-        target = f"section-{index:03d}-{_slug(source)}.xhtml"
+        section_href = _story_href(index, source, 1)
         articles = "".join(
-            f'<li><a href="{target}#{_article_id(item)}">'
+            f'<li><a href="{_story_href(index, source, story_idx)}">'
             f'{html.escape(item.navigation_title or textwrap.shorten(item.title, width=72, placeholder="…"))}</a></li>'
-            for item in items
+            for story_idx, item in enumerate(items, start=1)
         )
         entries.append(
-            f'<li><a class="section-label" href="{target}">{html.escape(source)}</a><ol>{articles}</ol></li>'
+            f'<li><a class="section-label" href="{section_href}">{html.escape(source)}</a><ol>{articles}</ol></li>'
         )
     if not entries:
         entries.append("<li><span>No articles were published in this issue.</span></li>")
     body = (
         f'<p class="issue-date">{_display_date(edition.publication_date)}</p>'
-        f"<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>"
+        f'<nav epub:type="toc" id="toc" role="doc-toc"><h1>Contents</h1>'
         f"<ol>{''.join(entries)}</ol></nav>"
     )
     return _xhtml(publication.language, "Contents", body)
@@ -292,11 +301,8 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
             if article_lang
             else ""
         )
-        # Target an empty anchor div inside <article> rather than <article id="...">
-        # so Kobo's KePub renderer treats Contents links as normal jumps instead of
-        # opening the entire article inside a footnote preview popup.
         articles.append(
-            f'<article{lang_attrs}><div id="{_article_id(item)}" class="article-anchor"></div>'
+            f'<article id="{_article_id(item)}"{lang_attrs}>'
             f"<h2>{html.escape(item.title)}</h2>"
             f"{meta}{figure}{item.body_xhtml}{source_link}</article>"
         )
