@@ -30,6 +30,7 @@ ereader-digest = "ereader_digest.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"ereader_digest" = ["assets/*.json"]
 "ereader_digest.kaagu" = ["*.toml"]
 
 [tool.pytest.ini_options]

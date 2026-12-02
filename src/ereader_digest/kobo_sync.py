@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -33,8 +33,14 @@ from xml.etree import ElementTree as ET
 import zipfile
 
 import httpx
-from PIL import Image, ImageDraw, ImageFont
 
+from .cover import (
+    COVER_STYLES,
+    extract_cover_info,
+    format_description,
+    format_display_date,
+    render_cover_jpeg as _render_editorial_cover_jpeg,
+)
 from .epub import _validate_epub
 
 MAX_BYTES = 25 * 1024 * 1024
@@ -211,6 +217,31 @@ def _iso_utc(dt: datetime | None = None) -> str:
     return value.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _dedupe_shelf_title(title: str, author: str, issue_date: str) -> str:
+    """Avoid repeating the publication author in the Kobo shelf title.
+
+    For example, when an edition's dc:title is ``"agu — 2 December 2026"`` and
+    its author is ``"agu"``, Kobo displays ``2 December 2026`` under author
+    ``agu`` instead of showing ``agu`` twice.
+    """
+    clean = (title or "").strip()
+    author_clean = (author or "").strip()
+    if not clean:
+        return format_display_date(issue_date)
+    if author_clean:
+        low_title = clean.casefold()
+        low_author = author_clean.casefold()
+        if low_title == low_author:
+            return format_display_date(issue_date)
+        for sep in (" — ", " – ", " - ", ": "):
+            prefix = low_author + sep
+            if low_title.startswith(prefix):
+                remainder = clean[len(prefix):].strip()
+                if remainder:
+                    return remainder
+    return clean
+
+
 def _extract_epub_metadata(path: Path, fallback_title: str) -> tuple[str, str]:
     """Read dc:title and dc:language from an already-validated EPUB."""
     ns = {"opf": "http://www.idpf.org/2007/opf", "dc": "http://purl.org/dc/elements/1.1/"}
@@ -308,8 +339,8 @@ class KoboSyncStore:
                 os.fsync(out.fileno())
             _validate_epub(temporary)
             digest = hasher.hexdigest()
-            extracted_title, language = _extract_epub_metadata(temporary, f"agu — {issue_date}")
-            final_title = (title or "").strip() or extracted_title
+            extracted_title, language = _extract_epub_metadata(temporary, format_display_date(issue_date))
+            final_title = (title or "").strip() or _dedupe_shelf_title(extracted_title, author, issue_date)
             filename = f"{issue_date}-{digest}.epub"
             target = self.books_dir / filename
             if target.exists():
@@ -545,7 +576,19 @@ def _removed_metadata(edition: PublishedEdition) -> dict[str, object]:
     }
 
 
-def _book_metadata(edition: PublishedEdition, kobo_base: str) -> dict[str, object]:
+def _book_metadata(
+    edition: PublishedEdition,
+    kobo_base: str,
+    *,
+    epub_path: Path | None = None,
+) -> dict[str, object]:
+    shelf_title = _dedupe_shelf_title(edition.title, edition.author, edition.issue_date)
+    info = extract_cover_info(
+        epub_path,
+        issue_date=edition.issue_date,
+        title=shelf_title,
+        language=edition.language,
+    )
     return {
         "Categories": [_DUMMY_CATEGORY_ID],
         "ContributorRoles": [{"Name": edition.author}],
@@ -554,11 +597,11 @@ def _book_metadata(edition: PublishedEdition, kobo_base: str) -> dict[str, objec
         "CrossRevisionId": edition.book_id,
         "CurrentDisplayPrice": {"CurrencyCode": "USD", "TotalAmount": 0},
         "CurrentLoveDisplayPrice": {"TotalAmount": 0},
-        "Description": f"agu morning edition for {edition.issue_date}.",
+        "Description": format_description(info),
         "DownloadUrls": [
             {
                 "DrmType": "None",
-                "Format": "EPUB3",
+                "Format": "EPUB",
                 "Platform": "Generic",
                 "Size": edition.size_bytes,
                 "Url": f"{kobo_base}/v1/download/{edition.book_id}.epub",
@@ -576,28 +619,28 @@ def _book_metadata(edition: PublishedEdition, kobo_base: str) -> dict[str, objec
         "PublicationDate": f"{edition.issue_date}T00:00:00Z",
         "Publisher": {"Imprint": "", "Name": "agu"},
         "RevisionId": edition.book_id,
-        "Title": edition.title,
+        "Title": shelf_title,
         "WorkId": edition.book_id,
     }
 
 
-def render_cover_jpeg(edition: PublishedEdition, width: int, height: int) -> bytes:
-    """Render a crisp minimalist e-ink newspaper cover JPEG for My Books."""
-    w = max(80, min(1200, int(width)))
-    h = max(100, min(1600, int(height)))
-    image = Image.new("L", (w, h), 250)
-    draw = ImageDraw.Draw(image)
-    margin = max(8, w // 14)
-    draw.rectangle([margin, margin, w - margin, h - margin], outline=30, width=max(1, w // 120))
-    draw.line([margin * 2, int(h * 0.36), w - margin * 2, int(h * 0.36)], fill=60, width=max(1, w // 160))
-    font = ImageFont.load_default()
-    draw.text((margin * 2, int(h * 0.22)), "agu", fill=15, font=font)
-    draw.text((margin * 2, int(h * 0.44)), edition.issue_date, fill=40, font=font)
-    short_title = edition.title[:36]
-    draw.text((margin * 2, int(h * 0.56)), short_title, fill=60, font=font)
-    buffer = BytesIO()
-    image.convert("RGB").save(buffer, format="JPEG", quality=82)
-    return buffer.getvalue()
+def render_cover_jpeg(
+    edition: PublishedEdition,
+    width: int,
+    height: int,
+    *,
+    epub_path: Path | None = None,
+    style: str = "aperture",
+) -> bytes:
+    """Render a crisp 300 PPI e-ink editorial cover JPEG for Kobo My Books & sleep screen."""
+    shelf_title = _dedupe_shelf_title(edition.title, edition.author, edition.issue_date)
+    info = extract_cover_info(
+        epub_path,
+        issue_date=edition.issue_date,
+        title=shelf_title,
+        language=edition.language,
+    )
+    return _render_editorial_cover_jpeg(info, width, height, style=style)
 
 
 def _normalize_public_url(url: str) -> str:
@@ -627,6 +670,7 @@ def make_kobo_server(
     allow_lan_http: bool = False,
     kobo_store_origin: str = _KOBO_STORE_ORIGIN,
     kobo_cdn_origin: str = _KOBO_CDN_ORIGIN,
+    cover_style: str = "aperture",
     log_stream=None,
 ) -> ThreadingHTTPServer:
     """Create a threaded HTTP server speaking Kobo Nickel's sync protocol."""
@@ -636,6 +680,36 @@ def make_kobo_server(
     upstream_store = kobo_store_origin.rstrip("/")
     upstream_cdn = kobo_cdn_origin.rstrip("/")
     prefix = f"/kobo/{token}"
+    resolved_cover_style = cover_style if cover_style in COVER_STYLES else "aperture"
+    cover_cache: OrderedDict[tuple[str, str, int, int, str], bytes] = OrderedDict()
+    cover_cache_lock = threading.Lock()
+
+    def _safe_epub_path(edition: PublishedEdition) -> Path | None:
+        try:
+            return store.epub_file(edition)
+        except FileNotFoundError:
+            return None
+
+    def _cached_cover_jpeg(edition: PublishedEdition, width: int, height: int) -> bytes:
+        key = (edition.book_id, edition.sha256, width, height, resolved_cover_style)
+        with cover_cache_lock:
+            cached = cover_cache.get(key)
+            if cached is not None:
+                cover_cache.move_to_end(key)
+                return cached
+        jpeg = render_cover_jpeg(
+            edition,
+            width,
+            height,
+            epub_path=_safe_epub_path(edition),
+            style=resolved_cover_style,
+        )
+        with cover_cache_lock:
+            cover_cache[key] = jpeg
+            cover_cache.move_to_end(key)
+            while len(cover_cache) > 48:
+                cover_cache.popitem(last=False)
+        return jpeg
 
     def log_event(event: str, **fields: object) -> None:
         if log_stream is None:
@@ -852,7 +926,11 @@ def make_kobo_server(
                 book_id = meta_match.group(1)
                 edition = store.get_edition(book_id)
                 if edition is not None:
-                    self._send_json(200, [_book_metadata(edition, self._kobo_base())], head_only=head_only)
+                    self._send_json(
+                        200,
+                        [_book_metadata(edition, self._kobo_base(), epub_path=_safe_epub_path(edition))],
+                        head_only=head_only,
+                    )
                     log_event("book_metadata", book_id=book_id)
                     return
                 if proxy_store:
@@ -923,7 +1001,7 @@ def make_kobo_server(
                 book_id, width_s, height_s, tail = thumb_match.groups()
                 edition = store.get_edition(book_id)
                 if edition is not None:
-                    jpeg = render_cover_jpeg(edition, int(width_s), int(height_s))
+                    jpeg = _cached_cover_jpeg(edition, int(width_s), int(height_s))
                     self._send_bytes(200, jpeg, "image/jpeg", head_only=head_only)
                     return
                 if proxy_store:
@@ -1016,7 +1094,9 @@ def make_kobo_server(
                     items.append({
                         "NewEntitlement": {
                             "BookEntitlement": _book_entitlement(edition),
-                            "BookMetadata": _book_metadata(edition, base),
+                            "BookMetadata": _book_metadata(
+                                edition, base, epub_path=_safe_epub_path(edition)
+                            ),
                             "ReadingState": store.get_reading_state(edition),
                         }
                     })
@@ -1151,6 +1231,12 @@ def main(argv: list[str] | None = None) -> int:
     serve_cmd.add_argument("--public-url", help="external HTTPS origin, e.g. https://pi.tailnet.ts.net")
     serve_cmd.add_argument("--no-proxy", action="store_true", help="disable storeapi.kobo.com pass-through")
     serve_cmd.add_argument("--allow-lan-http", action="store_true", help="allow binding a non-loopback address")
+    serve_cmd.add_argument(
+        "--cover-style",
+        choices=COVER_STYLES,
+        default=os.environ.get("AGU_KOBO_COVER_STYLE", "aperture"),
+        help="editorial cover style: aperture (default dark topo + white obi) or broadsheet (serif toner)",
+    )
 
     cfg_cmd = sub.add_parser("kobo-config", help="write private [OneStoreServices] snippet for Kobo eReader.conf")
     cfg_cmd.add_argument("--store", type=Path, required=True)
@@ -1212,6 +1298,7 @@ def main(argv: list[str] | None = None) -> int:
             public_url=args.public_url,
             proxy_store=not args.no_proxy,
             allow_lan_http=args.allow_lan_http,
+            cover_style=args.cover_style,
             log_stream=sys.stderr,
         )
         print(

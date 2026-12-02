@@ -137,7 +137,7 @@ def test_full_native_kobo_sync_lifecycle_without_calibre(tmp_path: Path) -> None
         assert entitlement["BookEntitlement"]["Id"] == published.book_id
         assert entitlement["BookMetadata"]["Title"] == "Morning Agu — 1 December 2026"
         download_info = entitlement["BookMetadata"]["DownloadUrls"][0]
-        assert download_info["Format"] == "EPUB3"
+        assert download_info["Format"] == "EPUB"
         assert download_info["DrmType"] == "None"
         assert download_info["Size"] == len(first_bytes)
 
@@ -374,6 +374,44 @@ def test_kobo_prune_archives_older_editions_over_incremental_sync(tmp_path: Path
             assert removed_ids == {published[0].book_id, published[1].book_id}
             assert all(entry["ChangedEntitlement"]["BookEntitlement"]["IsRemoved"] is True for entry in payload)
             assert all("BookMetadata" in entry["ChangedEntitlement"] for entry in payload)
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_kobo_deduplicates_agu_title_and_serves_standard_epub_with_editorial_cover(tmp_path: Path) -> None:
+    store = KoboSyncStore(tmp_path / "store")
+    token = store.ensure_token()
+    epub = _sample_epub(tmp_path, "agu-day", "2026-12-02", title="agu")
+    published = store.publish(epub, profile="drin", day="2026-12-02")
+
+    # Shelf title strips redundant "agu — " prefix so Kobo shows "2 December 2026" by "agu".
+    assert published.title == "2 December 2026"
+    assert published.author == "agu"
+
+    server = make_kobo_server(store, host="127.0.0.1", port=0, proxy_store=False, cover_style="aperture")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}/kobo/{token}"
+    try:
+        with _request(f"{base}/v1/library/sync") as resp:
+            payload = json.loads(resp.read())
+        meta = payload[0]["NewEntitlement"]["BookMetadata"]
+        assert meta["Title"] == "2 December 2026"
+        assert meta["Contributors"] == ["agu"]
+        assert meta["DownloadUrls"][0]["Format"] == "EPUB"
+        assert "Story agu-day" in meta["Description"]
+
+        with _request(f"{base}/v1/books/{published.book_id}/thumbnail/300/450/false/image.jpg") as resp:
+            assert resp.headers["Content-Type"] == "image/jpeg"
+            with Image.open(BytesIO(resp.read())) as img:
+                assert img.size == (300, 450)
+                # Bottom paper obi band is strictly white, upper sky is deep pre-dawn dark.
+                top_luma = img.convert("L").getpixel((10, 10))
+                obi_luma = img.convert("L").getpixel((10, 440))
+                assert top_luma < 60
+                assert obi_luma > 245
     finally:
         server.shutdown()
         thread.join()
