@@ -213,3 +213,47 @@ def test_invalid_epub_does_not_replace_an_existing_issue(
 
     assert output.read_bytes() == b"previous valid issue"
     assert not output.with_suffix(".epub.tmp").exists()
+
+
+def test_contents_page_renders_upright_numbered_index_with_metadata(tmp_path: Path) -> None:
+    items = (
+        replace(
+            sample_item(),
+            key="1" * 64,
+            source_name="Radio Evropa e Lirë",
+            section="Local",
+            title="Prishtina mes borës dhe akullit",
+            language="sq",
+            estimated_reading_minutes=2,
+        ),
+        replace(
+            sample_item(),
+            key="2" * 64,
+            source_name="Sixth Tone",
+            section="China",
+            title="New Chinese Genetics Study",
+            language="en",
+            estimated_reading_minutes=3,
+        ),
+    )
+    edition = replace(sample_edition(), items=items)
+    issue = build_epub(edition, _publication(tmp_path), tmp_path / "contents.epub")
+    ns = {"h": "http://www.w3.org/1999/xhtml", "opf": "http://www.idpf.org/2007/opf"}
+
+    with ZipFile(issue) as archive:
+        opf = ET.fromstring(archive.read("EPUB/package.opf"))
+        spine_ids = [ref.get("idref") for ref in opf.findall(".//opf:spine/opf:itemref", ns)]
+        assert spine_ids[:2] == ["title-page", "contents-page"]
+        assert "nav" not in spine_ids
+
+        contents = ET.fromstring(archive.read("EPUB/contents.xhtml"))
+        assert contents.find(".//h:h1", ns).text == "Contents"
+        assert [n.text for n in contents.findall(".//h:td[@class='toc-num']", ns)] == ["01", "02"]
+        assert [n.text for n in contents.findall(".//h:td[@class='toc-time']", ns)] == ["2m", "3m"]
+        metas = [n.text for n in contents.findall(".//h:span[@class='toc-meta']", ns)]
+        assert metas == ["Radio Evropa e Lirë · Shqip", "Sixth Tone"]
+        for link in contents.findall(".//h:a", ns):
+            path, _, anchor = link.get("href").partition("#")
+            page = ET.fromstring(archive.read("EPUB/" + path))
+            if anchor:
+                assert page.find(f".//*[@id='{anchor}']") is not None

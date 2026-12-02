@@ -16,6 +16,22 @@ from .models import Edition, Item, PublicationConfig
 from .reading_time import normalize_language_tag
 
 _PUBLICATION_TITLE = "agu"
+_LANGUAGE_LABELS = {
+    "sq": "Shqip",
+    "en": "English",
+    "zh": "中文",
+    "ja": "日本語",
+    "ko": "한국어",
+    "de": "Deutsch",
+    "fr": "Français",
+    "es": "Español",
+    "it": "Italiano",
+    "pt": "Português",
+    "sr": "Srpski",
+    "hr": "Hrvatski",
+    "bs": "Bosanski",
+    "tr": "Türkçe",
+}
 
 _CSS = """
 body { font-family: serif; line-height: 1.5; margin: 5%; }
@@ -42,8 +58,19 @@ blockquote { margin: 0.9em 1em; padding-left: 0.85em; border-left: 2px solid #88
 nav ol { padding-left: 1.2em; margin: 0.25em 0; }
 nav > ol { list-style: none; padding-left: 0; }
 nav > ol > li { margin-bottom: 0.5em; }
-nav a { text-decoration: none; }
+nav a, .contents a { text-decoration: none; }
 a { color: inherit; text-decoration: underline; text-underline-offset: 0.14em; }
+.contents-head { margin: 0 0 1.2em; }
+.contents-head h1 { font-family: serif; font-size: 1.25em; font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase; margin: 0 0 0.2em; }
+.contents-date { font-size: 0.82em; letter-spacing: 0.08em; text-transform: uppercase; color: #555; margin: 0; }
+.contents-section { font-family: serif; font-size: 0.78em; font-weight: 400; letter-spacing: 0.12em; text-transform: uppercase; color: #555; border-bottom: 1px solid #ccc; padding-bottom: 0.25em; margin: 1.25em 0 0.35em; }
+.contents-list { width: 100%; border-collapse: collapse; margin: 0 0 0.4em; }
+.contents-list td { vertical-align: top; padding: 0.38em 0; }
+.toc-num { width: 2em; padding-right: 0.5em; font-size: 0.85em; color: #666; }
+.toc-entry { padding-right: 0.75em; }
+.toc-link { display: block; font-weight: 700; line-height: 1.3; }
+.toc-meta { display: block; font-size: 0.82em; color: #555; margin-top: 0.12em; }
+.toc-time { width: 2.6em; text-align: right; white-space: nowrap; font-size: 0.85em; color: #555; }
 """.strip()
 
 
@@ -58,6 +85,7 @@ def build_epub(
         "META-INF/container.xml": _container().encode(),
         "EPUB/style.css": _CSS.encode(),
         "EPUB/title.xhtml": _title_page(publication, edition).encode(),
+        "EPUB/contents.xhtml": _contents_page(publication, edition, sections).encode(),
         "EPUB/nav.xhtml": _navigation(publication, edition, sections).encode(),
     }
     section_files: list[str] = []
@@ -130,6 +158,64 @@ def _title_page(publication: PublicationConfig, edition: Edition) -> str:
         f"<p class=\"meta\">Issue date: {_display_date(edition.publication_date)}<br/>"
         f"Estimated reading time: {edition.estimated_reading_minutes} min</p></main>",
     )
+
+
+def _language_label(tag: str | None, primary_language: str) -> str | None:
+    normalized = normalize_language_tag(tag)
+    primary = normalize_language_tag(primary_language) or primary_language
+    if not normalized:
+        return None
+    base = normalized.split("-", 1)[0].casefold()
+    primary_base = primary.split("-", 1)[0].casefold()
+    if base == primary_base:
+        return None
+    return _LANGUAGE_LABELS.get(base, normalized.upper())
+
+
+def _contents_page(
+    publication: PublicationConfig,
+    edition: Edition,
+    sections: OrderedDict[str, tuple[Item, ...]],
+) -> str:
+    blocks: list[str] = [
+        f'<header class="contents-head"><h1>Contents</h1>'
+        f'<p class="contents-date">{html.escape(_display_date(edition.publication_date))}</p></header>'
+    ]
+    story_number = 0
+    for index, (section_name, items) in enumerate(sections.items(), start=1):
+        target = f"section-{index:03d}-{_slug(section_name)}.xhtml"
+        rows: list[str] = []
+        for item in items:
+            story_number += 1
+            lang_label = _language_label(item.language, publication.language)
+            meta_parts = [part for part in (item.source_name, lang_label) if part]
+            meta_html = (
+                f'<span class="toc-meta">{html.escape(" · ".join(meta_parts))}</span>'
+                if meta_parts
+                else ""
+            )
+            minutes = max(1, int(item.estimated_reading_minutes))
+            article_lang = normalize_language_tag(item.language)
+            lang_attrs = (
+                f' lang="{html.escape(article_lang, quote=True)}" xml:lang="{html.escape(article_lang, quote=True)}"'
+                if article_lang
+                else ""
+            )
+            rows.append(
+                f'<tr>'
+                f'<td class="toc-num">{story_number:02d}</td>'
+                f'<td class="toc-entry"><a class="toc-link" href="{target}#{_article_id(item)}"{lang_attrs}>'
+                f'{html.escape(item.title)}</a>{meta_html}</td>'
+                f'<td class="toc-time">{minutes}m</td>'
+                f'</tr>'
+            )
+        blocks.append(
+            f'<h2 class="contents-section"><a href="{target}">{html.escape(section_name)}</a></h2>'
+            f'<table class="contents-list"><tbody>{"".join(rows)}</tbody></table>'
+        )
+    if story_number == 0:
+        blocks.append("<p>No articles were published in this issue.</p>")
+    return _xhtml(publication.language, "Contents", f'<main class="contents">{"".join(blocks)}</main>')
 
 
 def _navigation(
@@ -216,8 +302,9 @@ def _package(
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
         '<item id="style" href="style.css" media-type="text/css"/>',
         '<item id="title-page" href="title.xhtml" media-type="application/xhtml+xml"/>',
+        '<item id="contents-page" href="contents.xhtml" media-type="application/xhtml+xml"/>',
     ]
-    spine = ['<itemref idref="title-page"/>', '<itemref idref="nav"/>']
+    spine = ['<itemref idref="title-page"/>', '<itemref idref="contents-page"/>']
     for index, (href, media_type) in enumerate(images.items(), 1):
         manifest.append(f'<item id="image-{index}" href="{href}" media-type="{media_type}"/>')
     for index, filename in enumerate(section_files, start=1):
