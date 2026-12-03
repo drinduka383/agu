@@ -250,18 +250,21 @@ def test_contents_page_renders_text_index_with_full_titles_and_metadata(tmp_path
         assert "nav" not in spine_ids
 
         title = ET.fromstring(archive.read("EPUB/title.xhtml"))
-        assert title.find(".//h:main[@class='title-page']", ns) is not None
+        assert title.find(".//h:main[@class='title-page']/h:div[@class='front-page']", ns) is not None
 
         contents = ET.fromstring(archive.read("EPUB/contents.xhtml"))
-        main = contents.find(".//h:main[@class='contents']", ns)
-        assert main is not None
-        assert [child.tag.rsplit("}", 1)[-1] for child in main] == ["p", "h1", "ol"]
-        assert main.find("h:p[@class='issue-date']", ns).text == "4 September 2026"
-        assert main.find("h:h1", ns).text == "Contents"
+        front = contents.find(".//h:main[@class='contents']/h:div[@class='front-page']", ns)
+        assert front is not None
+        assert [child.tag.rsplit("}", 1)[-1] for child in front] == ["p", "h1", "ol"]
+        assert front.find("h:p[@class='issue-date']", ns).text == "4 September 2026"
+        assert front.find("h:h1", ns).text == "Contents"
         assert contents.find(".//h:table", ns) is None
-        section_labels = [n.text for n in contents.findall(".//h:ol[@class='contents-sections']/h:li/h:a[@class='section-label']", ns)]
+        section_labels = [
+            n.text
+            for n in contents.findall(".//h:ol[@class='contents-sections']/h:li/h:span[@class='section-label']", ns)
+        ]
         assert section_labels == ["Local", "China"]
-        titles = [n.text for n in contents.findall(".//h:a[@class='toc-link']", ns)]
+        titles = [n.text for n in contents.findall(".//h:a[@class='toc-link']/h:span[@class='toc-title']", ns)]
         assert titles == [
             "Prishtina mes borës dhe akullit me titull të plotë pa shkurtime në indeks",
             "New Chinese Genetics Study",
@@ -269,8 +272,9 @@ def test_contents_page_renders_text_index_with_full_titles_and_metadata(tmp_path
         metas = [n.text for n in contents.findall(".//h:span[@class='toc-meta']", ns)]
         assert metas == ["Radio Evropa e Lirë · Shqip · ~2 min", "Sixth Tone · ~3 min"]
         css = archive.read("EPUB/style.css").decode()
-        assert "main { display: block; padding: 4% 6%; box-sizing: border-box; }" in css
-        assert ".toc-link { font-weight: 400; }" in css
+        assert ".front-page { margin: 6% 11% 0 11%; }" in css
+        assert "a span, .toc-title { color: #000000 !important; }" in css
+        assert "#555" not in css and "#666" not in css
         for link in contents.findall(".//h:a", ns):
             path, _, anchor = link.get("href").partition("#")
             page = ET.fromstring(archive.read("EPUB/" + path))
