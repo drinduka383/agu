@@ -34,7 +34,11 @@ _LANGUAGE_LABELS = {
 }
 
 _CSS = """
-body { font-family: serif; line-height: 1.5; margin: 5%; }
+body { font-family: serif; line-height: 1.5; margin: 0; padding: 0; }
+main { display: block; padding: 4% 6%; box-sizing: border-box; }
+.title-page { padding-top: 7%; }
+body > .issue-date { margin: 4% 6% 0.6em; }
+body > nav { margin: 0 6%; }
 h1, h2 { font-family: sans-serif; line-height: 1.2; }
 h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
 h1 { margin-top: 0; }
@@ -44,7 +48,7 @@ article + article { border-top: 1px solid #888; padding-top: 1.4em; }
 article p { margin: 0 0 0.75em; }
 article h3, article h4 { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.3; margin: 1.1em 0 0.35em; }
 .meta { font-size: 0.85em; font-style: italic; }
-.issue-date { font-style: italic; }
+.issue-date { font-style: italic; margin: 0 0 0.55em; }
 .section-label { font-weight: 700; }
 .editorial-label { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.25; margin: 0.45em 0 0.25em; }
 .source-link, .code-note { font-size: 0.9em; }
@@ -59,17 +63,15 @@ blockquote { margin: 0.9em 1em; padding-left: 0.85em; border-left: 2px solid #88
 nav ol { padding-left: 1.2em; margin: 0.25em 0; }
 nav > ol { list-style: none; padding-left: 0; }
 nav > ol > li { margin-bottom: 0.5em; }
-nav a, .contents a { text-decoration: none; }
+nav a, .contents-sections > li > .section-label { text-decoration: none; }
 a { color: inherit; text-decoration: underline; text-underline-offset: 0.14em; }
-.contents-head { margin: 0 0 1.4em; }
-.contents-head h1 { margin: 0 0 0.25em; }
-.contents-date { font-size: 0.85em; color: #555; margin: 0; }
-.contents-section { font-size: 1.05em; font-weight: 700; margin: 1.3em 0 0.45em; }
-.contents-list { width: 100%; border-collapse: collapse; margin: 0 0 0.4em; }
-.contents-list td { vertical-align: top; padding: 0.35em 0; }
-.toc-num { width: 2.1em; padding-right: 0.45em; font-family: sans-serif; font-size: 0.85em; color: #666; }
-.toc-link { display: block; font-family: sans-serif; font-weight: 700; line-height: 1.3; }
-.toc-meta { display: block; font-size: 0.85em; color: #555; margin-top: 0.12em; }
+.contents h1 { margin: 0 0 0.65em; }
+.contents-sections { list-style: none; padding-left: 0; margin: 0; }
+.contents-sections > li { margin-bottom: 0.75em; }
+.contents-items { padding-left: 1.25em; margin: 0.25em 0 0; }
+.contents-items > li { margin-bottom: 0.5em; }
+.toc-link { font-weight: 400; }
+.toc-meta { font-size: 0.85em; font-style: italic; color: #555; }
 """.strip()
 
 
@@ -81,7 +83,7 @@ def _stylesheet(font_scale: float = 1.0) -> str:
         f"{_CSS}\n"
         f"main {{ font-size: {scale}em; }}\n"
         "main p, main li, main td, main blockquote, main table { font-size: inherit; }\n"
-        "main .meta, main .sources, main figcaption, main pre, main .contents-date, main .toc-num, main .toc-meta { font-size: 0.85em; }\n"
+        "main .meta, main .sources, main figcaption, main pre, main .toc-meta { font-size: 0.85em; }\n"
         "main .source-link, main .code-note { font-size: 0.9em; }"
     )
 
@@ -173,8 +175,8 @@ def _title_page(publication: PublicationConfig, edition: Edition) -> str:
     return _xhtml(
         publication.language,
         title,
-        f"<main><h1>{html.escape(title)}</h1>"
-        f"<p class=\"meta\">{_display_date(edition.publication_date)}<br/>"
+        f'<main class="title-page"><h1>{html.escape(title)}</h1>'
+        f'<p class="meta">{_display_date(edition.publication_date)}<br/>'
         f"~{edition.estimated_reading_minutes} min</p></main>",
     )
 
@@ -196,22 +198,17 @@ def _contents_page(
     edition: Edition,
     sections: OrderedDict[str, tuple[Item, ...]],
 ) -> str:
-    blocks: list[str] = [
-        f'<header class="contents-head"><h1>Contents</h1>'
-        f'<p class="contents-date">{html.escape(_display_date(edition.publication_date))}</p></header>'
-    ]
-    story_number = 0
+    entries: list[str] = []
     for index, (section_name, items) in enumerate(sections.items(), start=1):
         section_href = _story_href(index, section_name, 1)
-        rows: list[str] = []
+        story_items: list[str] = []
         for story_idx, item in enumerate(items, start=1):
-            story_number += 1
             story_href = _story_href(index, section_name, story_idx)
             lang_label = _language_label(item.language, publication.language)
             minutes = max(1, int(item.estimated_reading_minutes))
             meta_parts = [part for part in (item.source_name, lang_label, f"~{minutes} min") if part]
             meta_html = (
-                f'<span class="toc-meta">{html.escape(" · ".join(meta_parts))}</span>'
+                f'<br/><span class="toc-meta">{html.escape(" · ".join(meta_parts))}</span>'
                 if meta_parts
                 else ""
             )
@@ -225,20 +222,26 @@ def _contents_page(
             # anchors nested inside text blocks (kobolabs/epub-spec#32). Linking to an
             # empty #story-top div directly under <body> (outside <main>/<article>)
             # fails Kobo's >=9-char rule so tapping Contents jumps straight to the story.
-            rows.append(
-                f'<tr>'
-                f'<td class="toc-num">{story_number:02d}</td>'
-                f'<td class="toc-entry"><a class="toc-link" href="{story_href}#story-top"{lang_attrs}>'
-                f'{html.escape(item.title)}</a>{meta_html}</td>'
-                f'</tr>'
+            story_items.append(
+                f'<li><a class="toc-link" href="{story_href}#story-top"{lang_attrs}>'
+                f"{html.escape(item.title)}</a>{meta_html}</li>"
             )
-        blocks.append(
-            f'<h2 class="contents-section"><a href="{section_href}#story-top">{html.escape(section_name)}</a></h2>'
-            f'<table class="contents-list"><tbody>{"".join(rows)}</tbody></table>'
+        entries.append(
+            f'<li><a class="section-label" href="{section_href}#story-top">{html.escape(section_name)}</a>'
+            f'<ol class="contents-items">{"".join(story_items)}</ol></li>'
         )
-    if story_number == 0:
-        blocks.append("<p>No articles were published in this issue.</p>")
-    return _xhtml(publication.language, "Contents", f'<main class="contents">{"".join(blocks)}</main>')
+    list_html = (
+        f'<ol class="contents-sections">{"".join(entries)}</ol>'
+        if entries
+        else "<p>No articles were published in this issue.</p>"
+    )
+    body = (
+        f'<main class="contents">'
+        f'<p class="issue-date">{html.escape(_display_date(edition.publication_date))}</p>'
+        f"<h1>Contents</h1>"
+        f"{list_html}</main>"
+    )
+    return _xhtml(publication.language, "Contents", body)
 
 
 def _navigation(

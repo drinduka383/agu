@@ -210,7 +210,7 @@ def extract_cover_info(
                 for elem in croot.iter():
                     tag = elem.tag.rsplit("}", 1)[-1]
                     cls = elem.attrib.get("class", "")
-                    if tag == "h2" and "contents-section" in cls:
+                    if (tag == "h2" and "contents-section" in cls) or (tag == "a" and "section-label" in cls):
                         current_section = _clean_text("".join(elem.itertext()))
                         if current_section and current_section not in section_mins:
                             section_mins[current_section] = 0
