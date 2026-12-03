@@ -36,7 +36,8 @@ _LANGUAGE_LABELS = {
 _CSS = """
 body { font-family: serif; color: #000000; line-height: 1.5; margin: 0; padding: 0; }
 main { display: block; margin: 0; padding: 0; }
-.title-box, .contents-page { margin: 3% 2% 0 2%; }
+.title-box { margin: 5.2% 9.5% 0 9.5%; }
+.contents-page { margin: 3% 2% 0 2%; }
 .story-page { margin: 2% 2% 0 2%; }
 body > .issue-date { margin: 3% 2% 0.6em; }
 body > nav { margin: 0 2%; }
