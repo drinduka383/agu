@@ -281,3 +281,29 @@ def test_contents_page_renders_text_index_with_full_titles_and_metadata(tmp_path
             page = ET.fromstring(archive.read("EPUB/" + path))
             if anchor:
                 assert page.find(f".//*[@id='{anchor}']") is not None
+
+
+def test_embedded_cover_places_cover_at_spine_zero_and_matches_front_margins(tmp_path: Path) -> None:
+    pub = replace(_publication(tmp_path), cover_style="aperture", font_scale=1.9)
+    edition = sample_edition()
+    first = build_epub(edition, pub, tmp_path / "cover-1.epub")
+    second = build_epub(edition, pub, tmp_path / "cover-2.epub")
+    assert first.read_bytes() == second.read_bytes()
+
+    ns = {"opf": "http://www.idpf.org/2007/opf"}
+    with ZipFile(first) as archive:
+        names = set(archive.namelist())
+        assert {"EPUB/cover.xhtml", "EPUB/images/cover.jpg"}.issubset(names)
+        with Image.open(BytesIO(archive.read("EPUB/images/cover.jpg"))) as img:
+            assert img.size == (1072, 1448)
+
+        opf = ET.fromstring(archive.read("EPUB/package.opf"))
+        spine_ids = [ref.get("idref") for ref in opf.findall(".//opf:spine/opf:itemref", ns)]
+        assert spine_ids[:3] == ["cover-page", "title-page", "contents-page"]
+        items = {el.get("id"): el for el in opf.findall(".//opf:manifest/opf:item", ns)}
+        assert items["cover-page"].get("properties") == "svg"
+        assert items["cover-image"].get("properties") == "cover-image"
+
+        css = archive.read("EPUB/style.css").decode()
+        assert ".title-box { margin: 3% 2% 0 2%; }" in css
+        assert ".contents-page { margin: 3% 2% 0 2%; }" in css

@@ -12,10 +12,13 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
+from .cover import COVER_STYLES, CoverInfo, render_cover_jpeg
 from .models import Edition, Item, PublicationConfig
 from .reading_time import normalize_language_tag
 
 _PUBLICATION_TITLE = "agu"
+_COVER_WIDTH = 1072
+_COVER_HEIGHT = 1448
 _LANGUAGE_LABELS = {
     "sq": "Shqip",
     "en": "English",
@@ -78,12 +81,21 @@ article a { text-decoration: underline !important; text-underline-offset: 0.14em
 """.strip()
 
 
-def _stylesheet(font_scale: float = 1.0) -> str:
+def _stylesheet(font_scale: float = 1.0, *, has_cover: bool = False) -> str:
+    css = _CSS
+    if has_cover:
+        # With cover.xhtml at spine[0], title.xhtml moves to spine[1] and receives
+        # Kobo's native reading margins identically to contents.xhtml.
+        css = css.replace(
+            ".title-box { margin: 5.2% 9.5% 0 9.5%; }",
+            ".title-box { margin: 3% 2% 0 2%; }",
+            1,
+        )
     if abs(font_scale - 1.0) < 1e-6:
-        return _CSS
+        return css
     scale = f"{font_scale:.3g}"
     return (
-        f"{_CSS}\n"
+        f"{css}\n"
         f"main {{ font-size: {scale}em; }}\n"
         "main div, main p, main li, main td, main blockquote, main table { font-size: inherit; }\n"
         "main .meta, main .sources, main figcaption, main pre, main .toc-meta { font-size: 0.85em; }\n"
@@ -103,13 +115,27 @@ def build_epub(
 ) -> Path:
     generated_at = edition.generated_at.astimezone(UTC)
     sections = _sections(edition.items)
+    extra_languages = tuple(dict.fromkeys(
+        lang
+        for item in edition.items
+        if (lang := normalize_language_tag(item.language))
+        and lang.casefold() != (normalize_language_tag(publication.language) or publication.language).casefold()
+    ))
+    cover_style = (publication.cover_style or "").strip().lower()
+    has_cover = cover_style in COVER_STYLES
     files: dict[str, bytes] = {
         "META-INF/container.xml": _container().encode(),
-        "EPUB/style.css": _stylesheet(publication.font_scale).encode(),
+        "EPUB/style.css": _stylesheet(publication.font_scale, has_cover=has_cover).encode(),
         "EPUB/title.xhtml": _title_page(publication, edition).encode(),
         "EPUB/contents.xhtml": _contents_page(publication, edition, sections).encode(),
         "EPUB/nav.xhtml": _navigation(publication, edition, sections).encode(),
     }
+    if has_cover:
+        cover_info = _edition_cover_info(publication, edition, sections, extra_languages)
+        files["EPUB/images/cover.jpg"] = render_cover_jpeg(
+            cover_info, _COVER_WIDTH, _COVER_HEIGHT, style=cover_style
+        )
+        files["EPUB/cover.xhtml"] = _cover_page(publication.language).encode()
     section_files: list[str] = []
     for index, (source, source_items) in enumerate(sections.items(), start=1):
         for story_idx, item in enumerate(source_items, start=1):
@@ -120,16 +146,11 @@ def build_epub(
     images = {item.image.href: item.image for item in edition.items if item.image and item.image.data}
     for href, image in images.items():
         files[f"EPUB/{href}"] = image.data
-    extra_languages = tuple(dict.fromkeys(
-        lang
-        for item in edition.items
-        if (lang := normalize_language_tag(item.language))
-        and lang.casefold() != (normalize_language_tag(publication.language) or publication.language).casefold()
-    ))
     files["EPUB/package.opf"] = _package(
         publication, edition.id, generated_at, edition.publication_date, section_files,
         {href: image.media_type for href, image in images.items()},
         extra_languages=extra_languages,
+        has_cover=has_cover,
     ).encode()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -323,6 +344,46 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
     )
 
 
+def _edition_cover_info(
+    publication: PublicationConfig,
+    edition: Edition,
+    sections: OrderedDict[str, tuple[Item, ...]],
+    extra_languages: tuple[str, ...],
+) -> CoverInfo:
+    primary = (normalize_language_tag(publication.language) or publication.language).split("-", 1)[0].lower()
+    langs: list[str] = [primary]
+    for lang in extra_languages:
+        base = lang.split("-", 1)[0].lower()
+        if base and base not in langs:
+            langs.append(base)
+    headlines = [item.title.strip() for item in edition.items if item.title and item.title.strip()]
+    sec_totals = tuple(
+        (name, sum(max(1, int(item.estimated_reading_minutes)) for item in items))
+        for name, items in sections.items()
+    )
+    return CoverInfo(
+        issue_date=edition.publication_date.isoformat(),
+        title=_display_date(edition.publication_date),
+        reading_minutes=max(1, int(edition.estimated_reading_minutes)),
+        story_count=len(edition.items),
+        languages=tuple(langs),
+        lead_headline=headlines[0] if headlines else "",
+        secondary_headlines=tuple(headlines[1:]) if len(headlines) > 1 else (),
+        sections=sec_totals,
+    )
+
+
+def _cover_page(language: str) -> str:
+    language = html.escape(language, quote=True)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{language}" xml:lang="{language}">
+<head><meta charset="UTF-8"/><title>Cover</title><style type="text/css">html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #ffffff; }} svg {{ display: block; width: 100%; height: 100%; }}</style></head>
+<body epub:type="cover"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="100%" height="100%" viewBox="0 0 {_COVER_WIDTH} {_COVER_HEIGHT}" preserveAspectRatio="xMidYMid meet"><image width="{_COVER_WIDTH}" height="{_COVER_HEIGHT}" xlink:href="images/cover.jpg"/></svg></body>
+</html>
+"""
+
+
 def _package(
     publication: PublicationConfig,
     issue_id: str,
@@ -332,14 +393,22 @@ def _package(
     images: dict[str, str],
     *,
     extra_languages: tuple[str, ...] = (),
+    has_cover: bool = False,
 ) -> str:
     manifest = [
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
         '<item id="style" href="style.css" media-type="text/css"/>',
+    ]
+    spine: list[str] = []
+    if has_cover:
+        manifest.append('<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml" properties="svg"/>')
+        manifest.append('<item id="cover-image" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>')
+        spine.append('<itemref idref="cover-page"/>')
+    manifest.extend([
         '<item id="title-page" href="title.xhtml" media-type="application/xhtml+xml"/>',
         '<item id="contents-page" href="contents.xhtml" media-type="application/xhtml+xml"/>',
-    ]
-    spine = ['<itemref idref="title-page"/>', '<itemref idref="contents-page"/>']
+    ])
+    spine.extend(['<itemref idref="title-page"/>', '<itemref idref="contents-page"/>'])
     for index, (href, media_type) in enumerate(images.items(), 1):
         manifest.append(f'<item id="image-{index}" href="{href}" media-type="{media_type}"/>')
     for index, filename in enumerate(section_files, start=1):
@@ -358,6 +427,7 @@ def _package(
     extra_lang_tags = "".join(
         f"\n    <dc:language>{html.escape(lang)}</dc:language>" for lang in extra_languages
     )
+    cover_meta = '\n    <meta name="cover" content="cover-image"/>' if has_cover else ""
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="{html.escape(publication.language, quote=True)}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -365,7 +435,7 @@ def _package(
     <dc:title>{html.escape(package_title)}</dc:title>
     <dc:language>{html.escape(publication.language)}</dc:language>{extra_lang_tags}
     <dc:date>{issue_date}</dc:date>
-    <meta property="dcterms:modified">{modified}</meta>
+    <meta property="dcterms:modified">{modified}</meta>{cover_meta}
   </metadata>
   <manifest>{''.join(manifest)}</manifest>
   <spine>{''.join(spine)}</spine>

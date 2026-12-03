@@ -35,6 +35,7 @@ class PublicationConfig:
     max_response_bytes: int
     title_page_title: str | None = None
     font_scale: float = 1.0
+    cover_style: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

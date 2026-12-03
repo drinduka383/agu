@@ -97,6 +97,7 @@ class EditionSettings:
     max_per_section: int = 6
     max_article_seconds: int | None = None
     font_scale: float = 1.0
+    cover_style: str | None = None
     concurrency: int = 3
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 20.0
@@ -295,6 +296,14 @@ def load_agu_config(path: str | Path) -> AguConfig:
     if font_scale > 3.0:
         raise ValueError("font_scale must be at most 3.0")
 
+    raw_cover_style = str(edition_raw.get("cover_style", "") or "").strip().lower()
+    if raw_cover_style in {"", "none"}:
+        cover_style: str | None = None
+    elif raw_cover_style in {"aperture", "broadsheet"}:
+        cover_style = raw_cover_style
+    else:
+        raise ValueError("edition.cover_style must be 'none', 'aperture', or 'broadsheet'")
+
     edition = EditionSettings(
         title=title,
         timezone=timezone,
@@ -316,6 +325,7 @@ def load_agu_config(path: str | Path) -> AguConfig:
             else None
         ),
         font_scale=font_scale,
+        cover_style=cover_style,
         concurrency=_int_opt(edition_raw, "concurrency", 3, minimum=1, maximum=10),
         connect_timeout_seconds=_float_opt(edition_raw, "connect_timeout_seconds", 5.0, minimum=0.1),
         read_timeout_seconds=_float_opt(edition_raw, "read_timeout_seconds", 20.0, minimum=0.1),
@@ -459,6 +469,7 @@ def _publication_config(edition: EditionSettings) -> PublicationConfig:
         max_response_bytes=edition.max_response_bytes,
         title_page_title=edition.title,
         font_scale=edition.font_scale,
+        cover_style=edition.cover_style,
     )
 
 

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from ereader_digest.epub import build_epub
 from ereader_digest.models import Edition, Item
@@ -43,11 +44,17 @@ def multilingual_edition() -> Edition:
 
 
 @pytest.mark.parametrize(
-    "edition",
-    [sample_edition(), quality_edition(), image_edition(), multilingual_edition()],
-    ids=["basic", "publication-quality", "embedded-images", "multilingual"],
+    ("edition", "cover_style"),
+    [
+        (sample_edition(), None),
+        (quality_edition(), None),
+        (image_edition(), None),
+        (multilingual_edition(), None),
+        (multilingual_edition(), "aperture"),
+    ],
+    ids=["basic", "publication-quality", "embedded-images", "multilingual", "embedded-cover"],
 )
-def test_generated_issue_passes_epubcheck(tmp_path: Path, edition) -> None:
+def test_generated_issue_passes_epubcheck(tmp_path: Path, edition, cover_style) -> None:
     jar = os.environ.get("EPUBCHECK_JAR")
     executable = shutil.which("epubcheck")
     if jar:
@@ -58,7 +65,7 @@ def test_generated_issue_passes_epubcheck(tmp_path: Path, edition) -> None:
         pytest.skip("set EPUBCHECK_JAR or install epubcheck")
     issue = build_epub(
         edition,
-        _publication(tmp_path),
+        replace(_publication(tmp_path), cover_style=cover_style),
         tmp_path / "checked.epub",
     )
     result = subprocess.run([*command, str(issue)], capture_output=True, text=True)
