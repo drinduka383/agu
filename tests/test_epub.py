@@ -250,10 +250,10 @@ def test_contents_page_renders_text_index_with_full_titles_and_metadata(tmp_path
         assert "nav" not in spine_ids
 
         title = ET.fromstring(archive.read("EPUB/title.xhtml"))
-        assert title.find(".//h:main[@class='title-page']/h:div[@class='front-page']", ns) is not None
+        assert title.find(".//h:main[@class='title-page']/h:div[@class='title-box']", ns) is not None
 
         contents = ET.fromstring(archive.read("EPUB/contents.xhtml"))
-        front = contents.find(".//h:main[@class='contents']/h:div[@class='front-page']", ns)
+        front = contents.find(".//h:main[@class='contents']/h:div[@class='contents-page']", ns)
         assert front is not None
         assert [child.tag.rsplit("}", 1)[-1] for child in front] == ["p", "h1", "ol"]
         assert front.find("h:p[@class='issue-date']", ns).text == "4 September 2026"
@@ -272,7 +272,8 @@ def test_contents_page_renders_text_index_with_full_titles_and_metadata(tmp_path
         metas = [n.text for n in contents.findall(".//h:span[@class='toc-meta']", ns)]
         assert metas == ["Radio Evropa e Lirë · Shqip · ~2 min", "Sixth Tone · ~3 min"]
         css = archive.read("EPUB/style.css").decode()
-        assert ".front-page { margin: 6% 11% 0 11%; }" in css
+        assert ".title-box { margin: 8% 8% 0 11%; }" in css
+        assert ".contents-page { margin: 3% 2% 0 2%; }" in css
         assert "a span, .toc-title { color: #000000 !important; }" in css
         assert "#555" not in css and "#666" not in css
         for link in contents.findall(".//h:a", ns):

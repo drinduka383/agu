@@ -36,10 +36,11 @@ _LANGUAGE_LABELS = {
 _CSS = """
 body { font-family: serif; color: #000000; line-height: 1.5; margin: 0; padding: 0; }
 main { display: block; margin: 0; padding: 0; }
-.front-page { margin: 6% 11% 0 11%; }
-.story-page { margin: 3% 5% 0 5%; }
-body > .issue-date { margin: 6% 11% 0.6em; }
-body > nav { margin: 0 11%; }
+.title-box { margin: 8% 8% 0 11%; }
+.contents-page { margin: 3% 2% 0 2%; }
+.story-page { margin: 2% 2% 0 2%; }
+body > .issue-date { margin: 3% 2% 0.6em; }
+body > nav { margin: 0 2%; }
 h1, h2 { font-family: sans-serif; line-height: 1.2; color: #000000; }
 h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
 h1 { margin-top: 0; }
@@ -177,7 +178,7 @@ def _title_page(publication: PublicationConfig, edition: Edition) -> str:
     return _xhtml(
         publication.language,
         title,
-        f'<main class="title-page"><div class="front-page"><h1>{html.escape(title)}</h1>'
+        f'<main class="title-page"><div class="title-box"><h1>{html.escape(title)}</h1>'
         f'<p class="meta">{_display_date(edition.publication_date)}<br/>'
         f"~{edition.estimated_reading_minutes} min</p></div></main>",
     )
@@ -239,7 +240,7 @@ def _contents_page(
         else "<p>No articles were published in this issue.</p>"
     )
     body = (
-        f'<main class="contents"><div class="front-page">'
+        f'<main class="contents"><div class="contents-page">'
         f'<p class="issue-date">{html.escape(_display_date(edition.publication_date))}</p>'
         f"<h1>Contents</h1>"
         f"{list_html}</div></main>"
