@@ -416,3 +416,18 @@ def test_kobo_deduplicates_agu_title_and_serves_standard_epub_with_editorial_cov
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_kobo_republish_after_delete_mints_fresh_book_id(tmp_path: Path) -> None:
+    store = KoboSyncStore(tmp_path / "store")
+    epub = _sample_epub(tmp_path, "repub", "2026-12-03", title="agu")
+    first = store.publish(epub, profile="default", day="2026-12-03")
+    store.save_reading_state(first.book_id, {"ProgressPercent": 12})
+    assert store.mark_removed(first.book_id) is True
+
+    republished = store.publish(epub, profile="default", day="2026-12-03")
+    assert republished.removed is False
+    assert republished.book_id != first.book_id
+    assert republished.seq > first.seq
+    assert store.publish(epub, profile="default", day="2026-12-03").book_id == republished.book_id
+    assert store.get_reading_state(republished)["StatusInfo"]["Status"] == "ReadyToRead"

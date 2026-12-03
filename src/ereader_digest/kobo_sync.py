@@ -357,12 +357,23 @@ class KoboSyncStore:
         now_iso = _iso_utc()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT * FROM editions WHERE book_id = ?", (book_id,)
+                "SELECT * FROM editions WHERE profile = ? AND issue_date = ? AND sha256 = ?",
+                (profile, issue_date, digest),
             ).fetchone()
             if existing is not None:
                 if existing["removed"]:
-                    # Re-publishing a previously removed exact issue bumps its sync sequence.
-                    conn.execute("DELETE FROM editions WHERE book_id = ?", (book_id,))
+                    # Re-publishing a previously removed exact issue deletes the tombstoned
+                    # row and mints a fresh book_id so Kobo Nickel does not ignore a recycled
+                    # EntitlementId that was already deleted on the device.
+                    old_book_id = str(existing["book_id"])
+                    conn.execute("DELETE FROM reading_states WHERE book_id = ?", (old_book_id,))
+                    conn.execute("DELETE FROM editions WHERE book_id = ?", (old_book_id,))
+                    book_id = str(
+                        uuid.uuid5(
+                            _AGU_UUID_NAMESPACE,
+                            f"{profile}:{issue_date}:{digest}:republish:{secrets.token_hex(8)}",
+                        )
+                    )
                 else:
                     return self._row_to_edition(existing)
             conn.execute(
@@ -389,6 +400,7 @@ class KoboSyncStore:
             if existing is None:
                 return False
             # Re-insert at a new seq so incremental sync delivers IsRemoved=True.
+            conn.execute("DELETE FROM reading_states WHERE book_id = ?", (book_id,))
             conn.execute("DELETE FROM editions WHERE book_id = ?", (book_id,))
             conn.execute(
                 """
