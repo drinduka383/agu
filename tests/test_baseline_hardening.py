@@ -95,13 +95,19 @@ def test_epub_article_ids_are_unique_valid_ncnames_without_prefix_collisions(tmp
         assert all(re.fullmatch(r"article-[0-9a-f]{16}", value or "") for value in ids)
         assert ids == [article_id(key) for key in keys]
 
-        # Contents and nav use pure file-level links (zero #fragment) so Kobo KePub
-        # jumps straight to each story instead of opening a footnote popup modal.
+        # Contents links target the standalone empty <div id="story-top"> directly
+        # under <body> (outside <main>/<article>) per kobolabs/epub-spec#32 so Kobo
+        # KePub jumps directly instead of opening a footnote popup.
         expected_hrefs = [p.removeprefix("EPUB/") for p in story_files]
         contents = ET.fromstring(archive.read("EPUB/contents.xhtml"))
         contents_hrefs = [a.get("href") for a in contents.findall(".//h:a[@class='toc-link']", ns)]
-        assert contents_hrefs == expected_hrefs
-        assert all("#" not in (href or "") for href in contents_hrefs)
+        assert contents_hrefs == [f"{href}#story-top" for href in expected_hrefs]
+        for path in story_files:
+            page = ET.fromstring(archive.read(path))
+            body_children = list(page.find("h:body", ns))
+            assert body_children[0].tag.rsplit("}", 1)[-1] == "div"
+            assert body_children[0].get("id") == "story-top"
+            assert "".join(body_children[0].itertext()) == ""
 
         nav = ET.fromstring(archive.read("EPUB/nav.xhtml"))
         nav_hrefs = [a.get("href") for a in nav.findall(".//h:nav/h:ol/h:li/h:ol/h:li/h:a", ns)]

@@ -40,6 +40,7 @@ h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
 h1 { margin-top: 0; }
 article { margin: 0 0 1.8em; }
 article + article { border-top: 1px solid #888; padding-top: 1.4em; }
+#story-top { height: 0; margin: 0; padding: 0; }
 article p { margin: 0 0 0.75em; }
 article h3, article h4 { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.3; margin: 1.1em 0 0.35em; }
 .meta { font-size: 0.85em; font-style: italic; }
@@ -220,17 +221,19 @@ def _contents_page(
                 if article_lang
                 else ""
             )
-            # Pure file-level links (zero #fragment) ensure Kobo's KePub engine
-            # always jumps directly to the story instead of opening a footnote popup.
+            # Kobo KePub's footnote-popup heuristic fires on both bare file links and
+            # anchors nested inside text blocks (kobolabs/epub-spec#32). Linking to an
+            # empty #story-top div directly under <body> (outside <main>/<article>)
+            # fails Kobo's >=9-char rule so tapping Contents jumps straight to the story.
             rows.append(
                 f'<tr>'
                 f'<td class="toc-num">{story_number:02d}</td>'
-                f'<td class="toc-entry"><a class="toc-link" href="{story_href}"{lang_attrs}>'
+                f'<td class="toc-entry"><a class="toc-link" href="{story_href}#story-top"{lang_attrs}>'
                 f'{html.escape(item.title)}</a>{meta_html}</td>'
                 f'</tr>'
             )
         blocks.append(
-            f'<h2 class="contents-section"><a href="{section_href}">{html.escape(section_name)}</a></h2>'
+            f'<h2 class="contents-section"><a href="{section_href}#story-top">{html.escape(section_name)}</a></h2>'
             f'<table class="contents-list"><tbody>{"".join(rows)}</tbody></table>'
         )
     if story_number == 0:
@@ -306,7 +309,11 @@ def _section_page(language: str, source: str, items: tuple[Item, ...]) -> str:
             f"<h2>{html.escape(item.title)}</h2>"
             f"{meta}{figure}{item.body_xhtml}{source_link}</article>"
         )
-    return _xhtml(language, source, f'<main><h1 class="section-label">{html.escape(source)}</h1>{"".join(articles)}</main>')
+    return _xhtml(
+        language,
+        source,
+        f'<div id="story-top"></div><main><h1 class="section-label">{html.escape(source)}</h1>{"".join(articles)}</main>',
+    )
 
 
 def _package(
