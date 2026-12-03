@@ -272,8 +272,7 @@ def test_contents_page_renders_text_index_with_full_titles_and_metadata(tmp_path
         metas = [n.text for n in contents.findall(".//h:span[@class='toc-meta']", ns)]
         assert metas == ["Radio Evropa e Lirë · Shqip · ~2 min", "Sixth Tone · ~3 min"]
         css = archive.read("EPUB/style.css").decode()
-        assert ".title-box { margin: 8% 8% 0 11%; }" in css
-        assert ".contents-page { margin: 3% 2% 0 2%; }" in css
+        assert ".title-box, .contents-page { margin: 3% 2% 0 2%; }" in css
         assert "a span, .toc-title { color: #000000 !important; }" in css
         assert "#555" not in css and "#666" not in css
         for link in contents.findall(".//h:a", ns):
