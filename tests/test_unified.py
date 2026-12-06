@@ -996,3 +996,264 @@ def test_contextual_interests_and_ai_mechanism_gate_apply_to_direct_feeds() -> N
         profile,
     )
     assert {"religious_philosophy", "craftsmanship", "emg"} <= set(matched_rich)
+
+
+def test_provider_fair_curation_lure_guards_research_recency_and_local_priority() -> None:
+    from ereader_digest.models import Story, StoryContentBlock, StoryProvenance
+    from ereader_digest.unified import (
+        AguConfig,
+        EditionSettings,
+        KagiProviderConfig,
+        ResearchProviderConfig,
+        UnifiedCandidate,
+        _profile_boost,
+        _score_candidate,
+        _story_to_candidate,
+        compose_unified,
+    )
+
+    now = datetime(2026, 12, 6, 7, 0, tzinfo=UTC)
+    profile = compile_reader_profile(
+        city="Prishtina",
+        country_region="Kosovo",
+        languages=("en", "sq"),
+        minimum_reading_minutes=8,
+        target_reading_minutes=11,
+        maximum_reading_minutes=13,
+        broad_interests={"science": 3, "education": 3, "politics_government": 0},
+        specific_interests={
+            "biorobotics": 3,
+            "prosthetics": 3,
+            "biomechanics": 3,
+            "bioinformatics": 3,
+            "fpga": 2,
+            "design": 3,
+            "open_source": 3,
+            "unusual_science": 3,
+            "cognitive_science": 3,
+            "pedagogy": 3,
+            "student_agency": 3,
+        },
+        exclusions=(),
+        world_news_appetite=1,
+        local_information=LocalInformationPreferences(
+            appetite=3,
+            policy="ordinary",
+            useful_categories=("public_services", "local_economy", "education"),
+        ),
+    )
+
+    def _feed_cand(
+        key: str,
+        title: str,
+        text: str,
+        *,
+        section: str = "General",
+        priority: float = 2.0,
+        published_at: datetime | None = now - timedelta(hours=3),
+        words: int = 240,
+        seconds: int = 75,
+        is_local: bool = False,
+        fresh: bool = True,
+    ) -> UnifiedCandidate:
+        return UnifiedCandidate(
+            story_key=f"feed:{key}", provider=f"feed:{key}", provider_kind="feed", source_id=key,
+            source_name=key, section=section, title=title, language="en",
+            canonical_url=f"https://example.test/{key}", source_urls=(), doi=None,
+            published_at=published_at, publication_date_display="6 December 2026",
+            body_xhtml=f"<p>{text}</p>", plain_text=text, image=None,
+            reading_seconds=seconds, effective_words=words, update_claims=(),
+            content_hash=f"h-{key}", base_priority=priority, is_local=is_local,
+            fresh_since_kagi_batch=fresh,
+        )
+
+    # False-positive vocabulary traps must not fire unrelated topics.
+    _, m_hotel = _profile_boost(
+        _feed_cand("hotel", 'Boutique brand opens "anti-design" luxury hotel', "The hotel design brings warm hospitality interiors and cocktails."),
+        profile,
+    )
+    assert "design" not in m_hotel
+
+    _, m_synth = _profile_boost(
+        _feed_cand("synth", "Budget Synth Build Simplifies Sound Theory", "This audio synthesis project makes retro square waves with two oscillators."),
+        profile,
+    )
+    assert "fpga" not in m_synth
+
+    _, m_aging = _profile_boost(
+        _feed_cand("space", "Aging spacecraft completes final orbit", "Engineers retired the aging satellite after twenty years in orbit."),
+        profile,
+    )
+    assert "bioinformatics" not in m_aging
+
+    _, m_fidget = _profile_boost(
+        _feed_cand("fidget", "Pocket fidget slider with crisp tactile feedback", "Magnets provide pleasant tactile feedback and sensory feedback on a desk."),
+        profile,
+    )
+    assert "prosthetics" not in m_fidget
+
+    _, m_game = _profile_boost(
+        _feed_cand("game", "Publisher brings battle royale to Linux beta, excluding Steam Deck", "The game uses a Linux kernel anti-cheat driver."),
+        profile,
+    )
+    assert "open_source" not in m_game
+
+    _, m_math_ed = _profile_boost(
+        _feed_cand("mathed", "Anxiety and Intrinsic Motivation in Learning Mathematics", "Students reported math anxiety during self-directed learning in high school."),
+        profile,
+    )
+    assert "unusual_science" not in m_math_ed
+
+    def _story(
+        story_id: str,
+        title: str,
+        summary: str,
+        *,
+        source_name: str,
+        url: str,
+        published_at: datetime,
+        provenance: StoryProvenance,
+    ) -> Story:
+        return Story(
+            id=story_id,
+            title=title,
+            language="en",
+            scope="world",
+            topics=(),
+            locations=(),
+            public_importance=1,
+            confidence="high",
+            options=(),
+            content_blocks=(StoryContentBlock("summary", summary),),
+            source_items=(
+                Item(
+                    key=story_id, source_id=provenance.source_system, source_name=source_name, source_priority=1,
+                    source_item_id=story_id, canonical_url=url,
+                    title=title, author=None, published_at=published_at,
+                    first_seen_at=now, body_xhtml=f"<p>{summary}</p>",
+                ),
+            ),
+            provenance=(provenance,),
+        )
+
+    # Kagi country_region category normalizes into Local and useful civic alerts outrank partisan rows.
+    kagi_frost = _story(
+        "kagi:frost",
+        "Hydrometeorological Institute warns of frost down to -11°C in Kosovo",
+        "Kosovo's hydrometeorological institute issued a frost warning for Prishtina and surrounding municipalities with temperatures dropping to -11°C.",
+        source_name="Koha",
+        url="https://koha.example/frost",
+        published_at=now - timedelta(hours=6),
+        provenance=StoryProvenance("kagi-news", "kagi", group_label="Kosovo", provider_rank=2),
+    )
+    kagi_diplomatic = _story(
+        "kagi:diplomatic",
+        "EU Commissioner visits Kosovo for bilateral diplomatic consultations",
+        "Diplomatic officials met the prime minister and opposition leaders in Kosovo to discuss bilateral cooperation and trade.",
+        source_name="Gazeta",
+        url="https://gazeta.example/diplomacy",
+        published_at=now - timedelta(hours=5),
+        provenance=StoryProvenance("kagi-news", "kagi", group_label="Kosovo", provider_rank=1),
+    )
+    c_frost = _story_to_candidate(
+        kagi_frost,
+        provider_kind="kagi",
+        default_language="en",
+        kagi_batch_created_at=now - timedelta(hours=10),
+        strict_licensed_text=False,
+        local_places=("Prishtina", "Kosovo"),
+    )
+    c_diplo = _story_to_candidate(
+        kagi_diplomatic,
+        provider_kind="kagi",
+        default_language="en",
+        kagi_batch_created_at=now - timedelta(hours=10),
+        strict_licensed_text=False,
+        local_places=("Prishtina", "Kosovo"),
+    )
+    assert c_frost.section == "Local" and c_frost.is_local is True
+    _, frost_score, _, _ = _score_candidate(c_frost, profile, now)
+    _, diplo_score, _, _ = _score_candidate(c_diplo, profile, now)
+    assert frost_score > diplo_score
+
+    # Fresh biorobotics preprint outranks 2-year-old back-catalog ERIC paper, and both beat unmatched hotel PR + paywall stub.
+    fresh_paper = _story_to_candidate(
+        _story(
+            "openalex:exo",
+            "Biomimetic Exoskeleton and Prosthetic Leg Gait Mechanism",
+            "We designed a bio-inspired robot exoskeleton and lower-limb prosthesis for amputee gait biomechanics, validated with 14% lower metabolic cost across 12 participants.",
+            source_name="OpenAlex",
+            url="https://doi.org/10.1000/exo1",
+            published_at=now - timedelta(days=3),
+            provenance=StoryProvenance("openalex", "openalex"),
+        ),
+        provider_kind="research",
+        default_language="en",
+        kagi_batch_created_at=None,
+        strict_licensed_text=False,
+    )
+    old_eric = _story_to_candidate(
+        _story(
+            "eric:old",
+            "Self-Directed Learning and Pedagogy in Student Agency",
+            "A 2024 survey of 200 university students examining student agency, pedagogy, and project-based learning in classroom education.",
+            source_name="ERIC",
+            url="https://eric.example/old",
+            published_at=now - timedelta(days=400),
+            provenance=StoryProvenance("eric", "eric"),
+        ),
+        provider_kind="research",
+        default_language="en",
+        kagi_batch_created_at=None,
+        strict_licensed_text=False,
+    )
+    hotel_pr = _feed_cand(
+        "dezeen",
+        'Boutique brand opens "anti-design" luxury hotel',
+        "The hotel opens next month with moody lighting and velvet lounges.",
+        section="Design & Craft",
+        words=300,
+    )
+    paywall_stub = _feed_cand(
+        "stub",
+        "Quantum photonic semiconductor platform",
+        "Published online: doi 10.1000/stub. A silicon photonic chip.",
+        section="Science",
+        words=42,
+    )
+
+    _, exo_score, _, _ = _score_candidate(fresh_paper, profile, now)
+    _, eric_score, _, _ = _score_candidate(old_eric, profile, now)
+    _, hotel_score, _, _ = _score_candidate(hotel_pr, profile, now)
+    _, stub_score, _, _ = _score_candidate(paywall_stub, profile, now)
+    assert exo_score > eric_score
+    assert exo_score > stub_score
+    assert frost_score > hotel_score
+
+    # Compose edition: unmatched hotel PR must NOT be added as filler even when budget has room!
+    cfg = AguConfig(
+        edition=EditionSettings(
+            title="agu", timezone="Europe/Belgrade", language="en", languages=("en", "sq"),
+            minimum_minutes=8, target_minutes=11, maximum_minutes=13, lookback_hours=36,
+            output_dir=Path("."), state_db=Path("unused.sqlite3"),
+        ),
+        profile=profile,
+        feeds=(),
+        kagi=KagiProviderConfig(enabled=True),
+        research=ResearchProviderConfig(enabled=True),
+        kobo_state_dir=None,
+        kobo_keep_latest=None,
+    )
+    edition, _, decisions, _, _ = compose_unified(
+        [c_frost, c_diplo, fresh_paper, old_eric, hotel_pr],
+        cfg,
+        {},
+        now=now,
+        issue_date=now.date(),
+    )
+    selected_titles = [item.title for item in edition.items]
+    assert fresh_paper.title in selected_titles
+    assert c_frost.title in selected_titles
+    assert hotel_pr.title not in selected_titles
+    hotel_decision = next(d for d in decisions if d["story_key"] == hotel_pr.story_key)
+    assert hotel_decision["status"] == "filtered_low_score"

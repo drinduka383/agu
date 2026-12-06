@@ -8,7 +8,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from .discovery import Signal, has_term, terms as profile_terms
+from .discovery import Signal, has_term, profile_topic_matches, terms as profile_terms
 from .models import (
     Item,
     PresentationOption,
@@ -44,11 +44,20 @@ _DANGLING_CITATION_RE = re.compile(r"\s*\[[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2
 _WEIRD_SPACE_RE = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+")
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060]+")
 _AI_MECHANISM = re.compile(
-    r"\b(?:agent|agentic|algorithm|architecture|benchmark|code|dataset|distillation|embodied|GPU|"
-    r"inference|interpretability|machine learning|neural|open-weight|open weight|parameter|"
-    r"quantization|reasoning|robot learning|safety|token|training|transformer|weight)\b",
+    r"\b(?:agentic|algorithm|architecture|benchmark|compiler|dataset|diffusion|distillation|embodied|"
+    r"fine[- ]tun(?:e|ed|ing)|gpu|inference|interpretability|latency|lora|machine learning|model training|"
+    r"model weights|multimodal|neural network|npu|open[- ]weight|parameter|pretrain(?:ed|ing)?|"
+    r"quantiz(?:ation|ed)|reasoning model|rlhf|robot learning|tokenizer|tpu|transformer|vram)\b",
     re.I,
 )
+
+
+def has_ai_mechanism(text: str, title: str = "") -> bool:
+    """Require technical AI mechanism in the headline or >=2 distinct mechanisms in the body."""
+    if title and _AI_MECHANISM.search(title):
+        return True
+    matches = {match.group(0).casefold() for match in _AI_MECHANISM.finditer(text)}
+    return len(matches) >= 2
 _QUANTITATIVE = re.compile(r"\b\d[\d,.]*(?:%|°[CF]?|\s*(?:ms|s|hz|khz|mhz|ghz|mm|cm|m|kg|nm|gb|tb))?\b", re.I)
 _SOURCE_LABELS = {
     "prishtinainsight.com": "Prishtina Insight",
@@ -414,15 +423,17 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, Any]:
             if weight <= 0:
                 continue
             vocab = profile_terms(topic)
-            hit = topic in story.topics or has_term(text, vocab) or has_term(text, (topic.replace("_", " "),))
+            hit = profile_topic_matches(text, topic, title=story.title) or (
+                topic in story.topics and (not story.content_blocks or has_term(text, vocab))
+            )
             context = profile.contextual_interests.get(topic, ())
             if hit and context and not has_term(text, tuple(context)):
                 hit = False
             if not hit:
                 continue
-            if topic == "artificial_intelligence" and not _AI_MECHANISM.search(text):
+            if topic == "artificial_intelligence" and not has_ai_mechanism(text, story.title):
                 continue
-            title_hit = has_term(story.title, vocab) or has_term(story.title, (topic.replace("_", " "),))
+            title_hit = has_term(story.title, vocab)
             contribution = round(weight * mult * (1.35 if title_hit else 0.9), 3)
             matched_interests.append({
                 "interest": topic,

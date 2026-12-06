@@ -80,21 +80,21 @@ class Signal:
 
 # Topic vocabulary is explicit and inspectable, not inferred demographic data.
 TERMS = {
-    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy", "chip design", "hardware architecture", "eda", "asic", "verification"),
-    "risc_v": ("risc-v", "risc v"), "fpga": ("fpga", "field programmable", "synthesis", "verilog", "vhdl", "place and route"),
+    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy", "chip design", "hardware architecture", "eda", "asic", "formal verification", "hardware verification"),
+    "risc_v": ("risc-v", "risc v"), "fpga": ("fpga", "field programmable", "logic synthesis", "rtl synthesis", "verilog", "vhdl", "place and route"),
     "memory_systems": ("memory system", "dram", "hbm", "cache", "memory hierarchy"),
-    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "embedded", "accelerator", "system-on-chip", "chip design", "hardware design", "asic", "eda", "verification", "silicon"),
+    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "embedded", "accelerator", "system-on-chip", "chip design", "hardware design", "asic", "eda", "formal verification", "hardware verification", "silicon"),
     "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "foundry", "chip design", "asic", "eda", "lithography", "wafer", "euv", "photomask", "tsmc"),
     "nvidia": ("nvidia", "nvlink", "cuda"),
     "arm": ("arm architecture", "arm cpu", "cortex", "neoverse"),
-    "intel": ("intel", "x86", "foundry", "xeon", "high-na euv", "euv", "lithography", "wafer", "photomask", "semiconductor manufacturing"),
+    "intel": ("intel", "x86", "xeon", "intel foundry", "high-na euv"),
     "apple_silicon": ("apple silicon", "m-series", "neural engine"),
     "3d_technology": ("3d technology", "3d printing", "additive manufacturing"),
-    "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "biomimetic robot", "soft robotics", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "biohybrid robot"),
-    "robotics": ("robotics", "robotic", "humanoid robot", "soft robotics", "robot locomotion", "robot manipulation", "bio-inspired robot", "robot prototype", "autonomous robot", "assistive robotics"),
-    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "amputee", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "assistive device", "sensory feedback", "tactile feedback", "osseointegration"),
+    "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "bio-inspired robotic", "biomimetic robot", "biomimetic", "soft robotics", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "biohybrid robot"),
+    "robotics": ("robotics", "robotic", "humanoid robot", "soft robotics", "robot locomotion", "robot manipulation", "bio-inspired robot", "robot prototype", "autonomous robot", "assistive robotics", "quadruped", "robot dog", "robot dogs", "legged robot", "mobile robot", "field robot"),
+    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "amputee", "transfemoral", "transtibial", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "osseointegration"),
     "rehabilitation_engineering": ("rehabilitation engineering", "motor rehabilitation", "neurorehabilitation", "assistive robotics", "assistive technology", "wearable robotics", "rehabilitation robotics", "gait training"),
-    "human_machine_interfaces": ("human-machine interface", "brain-computer interface", "neural interface", "myoelectric", "electromyography", "haptic", "tactile feedback", "wearable interface"),
+    "human_machine_interfaces": ("human-machine interface", "brain-computer interface", "neural interface", "myoelectric", "electromyography", "haptic", "wearable interface"),
     "wearable_assistive_systems": ("exoskeleton", "finger exoskeleton", "wearable robotics", "wearable robot", "assistive device", "assistive robotics", "soft exosuit"),
     "tendon_driven_mechanisms": ("tendon-driven", "tendon driven", "cable-driven", "series-elastic actuator", "compliant mechanism", "soft actuator"),
     "mechatronics": ("mechatronics", "mechatronic", "mechanical design", "robot mechanism", "electric drive", "embedded control", "linkage", "kinematics", "dynamics", "experimental hardware"),
@@ -111,26 +111,26 @@ TERMS = {
     "tactile_computing": ("tangible computing", "tactile interface", "physical computing", "haptic interface", "tactile feedback"),
     "physical_computing": ("physical computing", "interactive installation", "creative electronics", "microcontroller", "tangible computing", "experimental hardware"),
     "technical_art": ("technical art", "creative technology", "generative art", "interactive installation", "digital art", "creative coding", "artistic engineering"),
-    "craftsmanship": ("craftsmanship", "handmade", "artisan", "experimental fabrication", "maker project", "creative electronics", "weaving", "textile", "beadwork", "restoration", "repair", "handcrafted", "mechanical invention"),
+    "craftsmanship": ("craftsmanship", "handmade", "artisan", "experimental fabrication", "maker project", "creative electronics", "weaving", "loom", "knitting", "textile", "beadwork", "restoration", "right to repair", "watchmaking", "woodworking", "metalworking", "machining", "ceramics", "bookbinding", "handcrafted", "mechanical invention"),
     "culture_arts": ("culture", "cultural", "arts", "visual art", "fine art", "literature", "book", "books", "poetry", "poem", "music", "film", "theater", "theatre", "exhibition", "museum", "cultural heritage"),
     "education": ("education", "educational", "teaching", "learning", "school", "university", "curriculum", "pedagogy", "learning science"),
     "pedagogy": ("pedagogy", "learning science", "evidence-based education", "experiential education", "inquiry-based learning", "project-based learning", "hands-on learning", "educational intervention", "teaching method", "university teaching"),
-    "engineering_education": ("engineering education", "stem education", "academic culture", "university teaching", "hands-on learning", "project-based learning", "engineering laboratory"),
+    "engineering_education": ("engineering education", "stem education", "engineering curriculum", "engineering laboratory", "robotics education", "medical education"),
     "student_agency": ("student autonomy", "learner agency", "student agency", "self-directed learning", "independent learning", "curiosity-driven learning", "intrinsic motivation", "critical thinking"),
     "child_development": ("child development", "children and technology", "screen exposure", "screen time", "physical-world learning", "early learning"),
     "biomedical": ("biomedical", "biomedicine", "medical device", "health technology", "medical engineering", "clinical research", "rehabilitation engineering", "assistive technology", "medical robotics", "biomaterials", "physiology", "human anatomy"),
-    "neuroscience": ("neuroscience", "neural engineering", "neurorehabilitation", "motor control", "brain-computer interface", "neural interface", "cognition"),
-    "bioinformatics": ("bioinformatics", "computational biology", "genomics", "genome", "proteomics", "sequence analysis", "computational medicine", "longevity", "aging"),
-    "unusual_science": ("materials science", "complex systems", "unexpected finding", "scientific instrument", "natural phenomenon", "astronomy", "space science", "evolution", "physics", "mathematics", "laboratory experiment"),
-    "open_source": ("open source", "opensource", "linux", "free software", "public repository", "github", "self-hosted", "open-source implementation"),
+    "neuroscience": ("neuroscience", "neural engineering", "neurorehabilitation", "motor control", "brain-computer interface", "neural interface"),
+    "bioinformatics": ("bioinformatics", "computational biology", "genomics", "genome", "proteomics", "sequence analysis", "computational medicine", "transcriptomics", "single-cell", "aging biology"),
+    "unusual_science": ("materials science", "complex systems", "unexpected finding", "scientific instrument", "natural phenomenon", "astronomy", "astrophysics", "exoplanet", "black hole", "solar system", "space science", "quantum", "entanglement", "entangle", "superconductor", "condensed matter", "evolutionary biology", "archaeology", "paleontology", "fossil", "pure mathematics", "mathematical proof", "physics", "laboratory experiment"),
+    "open_source": ("open source", "open-source", "opensource", "linux", "kernel", "free software", "public repository", "github", "self-hosted", "freebsd", "nixos", "alpine linux", "package manager", "gnu/linux", "open-source implementation"),
     "software_projects": ("systems programming", "programming language", "reverse engineering", "developer tools", "cli tool", "creative coding", "software architecture", "compiler", "independent developer", "self-hosted"),
     "philosophy": ("philosophy", "philosophical", "ontology", "epistemology", "metaphysics", "phenomenology", "ethics", "philosophy of mind", "philosophy of science", "intellectual history"),
     "psychology": ("psychology", "psychological", "cognitive", "perception", "behavior", "mental model", "human motivation", "decision-making", "imagination"),
-    "cognitive_science": ("cognitive science", "consciousness", "human cognition", "philosophy of mind", "perception", "reasoning", "decision-making", "mental model"),
+    "cognitive_science": ("cognitive science", "consciousness", "human cognition", "philosophy of mind", "mental model", "working memory", "cognitive load", "metacognition", "cognitive psychology", "embodied cognition", "cognitive neuroscience"),
     "religious_philosophy": ("philosophy of religion", "islamic philosophy", "islamic intellectual history", "sufi", "sufism", "metaphysics", "religious thought", "religious scholarship", "islamic art", "cultural history"),
     "mysticism": ("mysticism", "mystical", "spirituality", "spiritual", "contemplative", "meditation", "esoteric", "gnostic", "transcendence", "sufi"),
     "mindfulness": ("mindfulness", "meditation", "contemplative"),
-    "science": ("research", "experiment", "scientific", "physics", "mathematics", "biology", "materials science"),
+    "science": ("research", "researchers", "experiment", "scientific", "physics", "quantum", "astronomy", "mathematics", "biology", "chemistry", "materials science", "geology", "archaeology"),
     "artificial_intelligence": ("artificial intelligence", "machine learning", "neural network", "deep learning", "open-weight", "open weight", "reasoning model", "ai agent", "agentic", "embodied ai", "robot learning", "interpretability", "inference"),
 }
 
@@ -143,13 +143,13 @@ BRAND_CONTEXT = {
     "intel": ("x86", "processor", "cpu", "gpu", "chip", "silicon", "semiconductor", "foundry", "accelerator", "high-na euv", "euv", "lithography", "wafer", "photomask", "semiconductor manufacturing"),
     "apple_silicon": ("apple silicon", "m-series", "neural engine", "processor", "gpu", "chip", "architecture"),
 }
-CONSUMER_LURE_TERMS = ("gaming", "video game", "gamescom", "geforce now", "game launch", "gamers", "play games")
+CONSUMER_LURE_TERMS = ("gaming", "video game", "video games", "gamescom", "geforce now", "game launch", "gamers", "play games", "battle royale", "esports", "steam deck", "anti-cheat")
 HARDWARE_EVIDENCE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "chip", "silicon", "microarchitecture", "instruction set", "processor", "cpu")
 SPECIALIST_HARDWARE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "microarchitecture", "instruction set")
 BIOMECHANICS_CONTEXT = ("biomechanic", "gait", "locomotion", "kinematic", "kinetic", "force", "motion", "movement", "walking", "running", "swimming", "joint angle", "plantar pressure")
 BIOMECHANICS_CORE_CONTEXT = ("biomechanic", "gait", "gait training", "locomotion", "kinematic", "kinetic", "motion capture", "force plate", "neuromechanics", "motor control", "joint angle", "joint kinematics", "plantar pressure", "movement analysis", "walking function", "walking speed", "stride length", "cadence", "neuromuscular control", "range of motion", "balance", "musculoskeletal", "exoskeleton")
 BIOROBOTICS_CONTEXT = ("soft robotics", "bio-inspired", "biohybrid", "biomimetic", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "prosthetic", "exoskeleton", "human-robot interaction")
-PROSTHETICS_CONTEXT = ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "sensory feedback", "tactile feedback", "osseointegration", "amputee")
+PROSTHETICS_CONTEXT = ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "osseointegration", "amputee", "transfemoral", "transtibial")
 ENGINEERING_CONTEXT = ("mechanical engineering", "engineering design", "mechanism", "actuator", "automation", "control system", "controller", "motion control", "manipulator", "end effector", "robot arm", "sensor", "navigation", "localization", "motor", "torque", "force", "prototype", "fabrication", "manufacturing", "construction", "assembly", "industrial robot", "robot deployment", "robot setup", "software-defined", "hardware-enabled", "system integration", "embedded system", "engine", "simulation", "performance test", "rehabilitation engineering", "assistive technology")
 BIOMEDICAL_ENGINEERING_CONTEXT = ("biomedical engineering", "medical engineering", "medical device", "clinical engineering", "diagnostic device", "biosensor", "implant", "prosthetic", "rehabilitation engineering", "assistive technology", "medical robotics", "patient-specific device")
 PSYCHOLOGY_CLINICAL_LURES = ("clinical", "forensic", "sleep apnea", "prevalence", "patient", "disease", "driving", "assessment")
@@ -329,6 +329,23 @@ def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bo
     if topic == "design":
         context_hits = sum(has_term(text, (term,)) for term in DESIGN_CONTEXT)
         if not has_term(title_text, DESIGN_CONTEXT) and context_hits < 2:
+            return False
+    if topic == "architecture":
+        arch_context = (
+            "building", "architect", "architects", "architectural", "pavilion",
+            "museum", "urban", "facade", "timber", "concrete", "masonry",
+            "housing", "courtyard", "mosque", "civic", "bridge", "bathhouse",
+            "campus", "built environment", "urban design",
+        )
+        if not has_term(text, arch_context):
+            return False
+    if topic == "open_source":
+        if has_term(title_text, CONSUMER_LURE_TERMS):
+            return False
+        if has_term(text, CONSUMER_LURE_TERMS) and not has_term(
+            text,
+            ("kernel", "compiler", "open source", "open-source", "source code", "free software", "gnu", "bsd", "nixos", "package manager"),
+        ):
             return False
     if has_term(text, AUTOMOTIVE_LURES) and not has_term(text, HARDWARE_DESIGN_CONTEXT):
         return False

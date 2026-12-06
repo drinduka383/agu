@@ -19,7 +19,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import _feed, load_reader_profile
 from .continuity import multilingual_update_claims, new_update_claims, title_tokens, token_jaccard
-from .discovery import Budgets, capture as capture_discovery, compile_plan, has_term, normalize_snapshot, terms as profile_terms
+from .discovery import (
+    Budgets,
+    capture as capture_discovery,
+    compile_plan,
+    has_term,
+    normalize_snapshot,
+    profile_topic_matches,
+    terms as profile_terms,
+)
 from .epub import build_epub, default_output_path
 from .extract import extract_linked_pages
 from .feeds import FeedResult, fetch_feeds
@@ -39,6 +47,7 @@ from .kaagu.supplemental import (
 from .story_render import (
     _AI_MECHANISM,
     editorial_information_value,
+    has_ai_mechanism,
     matches_exclusion_term as _matches_exclusion_term,
     navigation_title,
     profile_relevance,
@@ -77,6 +86,32 @@ _DISCOVERY_RESEARCH_SOURCES = frozenset({"openalex", "github"})
 _SUPPLEMENTAL_RESEARCH_SOURCES = frozenset(SUPPLEMENTAL_PROVIDERS)
 _ALL_RESEARCH_SOURCES = _DISCOVERY_RESEARCH_SOURCES | _SUPPLEMENTAL_RESEARCH_SOURCES
 _DOI_RE = re.compile(r"10\.\d{4,9}/[^\s<>\"']+", re.I)
+_MAX_UNDATED_PER_FEED = 8
+_PASS1_MIN_SCORE = 6.0
+_LOCAL_USEFUL_CATEGORY_TERMS: dict[str, tuple[str, ...]] = {
+    "education": ("education", "school", "schools", "curriculum", "students", "teachers", "arsim", "shkoll", "nxënës", "student"),
+    "university": ("university", "faculty", "campus", "academic", "universiteti", "universitet", "fakultet"),
+    "science_research": ("research", "laboratory", "science", "scientific", "study", "kërkim", "shkenc", "laborator"),
+    "technology_engineering": ("technology", "engineering", "robotics", "software", "hardware", "tekno", "inxhinier", "robotik"),
+    "startups": ("startup", "startups", "incubator", "founder", "venture", "innovation hub", "inovacion"),
+    "maker_spaces": ("makerspace", "maker space", "fablab", "hackerspace", "workshop", "prototyping", "prototipim"),
+    "student_opportunities": ("fellowship", "internship", "hackathon", "student competition", "exchange program", "bursa", "konkurs"),
+    "scholarships_grants": ("scholarship", "scholarships", "grant", "grants", "funding", "bursë", "bursa", "grant"),
+    "conferences_workshops": ("conference", "symposium", "workshop", "summit", "lecture", "konferencë", "punëtori"),
+    "public_events": ("festival", "exhibition", "concert", "biennale", "public event", "ekspozitë", "festival"),
+    "design_art_culture": ("museum", "gallery", "architecture", "theater", "cinema", "heritage", "art", "kultur", "muze", "arkitektur"),
+    "civic_infrastructure": ("bridge", "road", "transit", "railway", "power grid", "electricity", "water supply", "heating", "ura", "infrastruktur", "energji", "rrymë", "ujësjellës", "ngrohje"),
+    "public_services": ("weather", "frost", "storm", "flood", "hydrometeorological", "hospital", "clinic", "public health", "warning", "mot", "ngrica", "paralajmërim", "spital", "shëndetësi", "komun"),
+    "local_economy": ("economy", "economic", "gdp", "inflation", "exports", "investment", "wages", "jobs", "trade", "ekonomi", "paga", "investim", "tregti", "mesataren"),
+}
+_PARTISAN_POLITICS_TERMS: tuple[str, ...] = (
+    "prime minister", "parliament", "election", "coalition", "opposition", "diplomatic",
+    "persona non grata", "ambassador", "embassy", "bilateral cooperation", "pretrial detention",
+    "indictment", "sanctions", "cabinet reshuffle", "party leader", "political party",
+    "constitutional court", "legislative session", "court hearing", "eu commissioner",
+    "kuvendi", "kryeministër", "kryeministri", "zgjedhjet", "zgjedhje", "partia", "opozita",
+    "koalicioni", "ambasada", "të padëshiruar", "diplomatik", "deputet", "gjykata",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -583,12 +618,17 @@ def _capture_feeds_sync(
             "entry_count": len(result.items),
             "error": result.error,
         })
+        undated_kept = 0
         for item in result.items:
             stamp = item.published_at or item.first_seen_at
             if stamp > now + timedelta(minutes=15):
                 continue
             if item.published_at is not None and item.published_at < cutoff:
                 continue
+            if item.published_at is None:
+                undated_kept += 1
+                if undated_kept > _MAX_UNDATED_PER_FEED:
+                    continue
             fresh_items.append(item)
 
     extracted_items, article_failures = asyncio.run(
@@ -801,6 +841,7 @@ def _story_to_candidate(
     default_language: str,
     kagi_batch_created_at: datetime | None,
     strict_licensed_text: bool,
+    local_places: tuple[str, ...] = (),
 ) -> UnifiedCandidate:
     provider = story.provenance[0].source_system if story.provenance else provider_kind
     metadata = dict(story.provenance[0].record_metadata) if story.provenance else {}
@@ -826,6 +867,12 @@ def _story_to_candidate(
         if provider_kind == "kagi"
         else "Research & Releases"
     ) or "News"
+    place_set = {place.casefold() for place in local_places if place}
+    is_local = working_story.scope == "local" or (
+        provider_kind == "kagi" and section.casefold() in place_set
+    )
+    if provider_kind == "kagi" and is_local:
+        section = "Local"
     published = working_story.published_at if working_story.source_items else None
     display_date = metadata.get("publication_date_display") or _display_date(published)
     image = next((img for img in working_story.image_candidates if img.data), None)
@@ -862,7 +909,7 @@ def _story_to_candidate(
         content_hash=_sha256(f"{working_story.title}\n{body_xhtml}".encode("utf-8")),
         base_priority=base_priority,
         topics=working_story.topics,
-        is_local=working_story.scope == "local",
+        is_local=is_local,
         fresh_since_kagi_batch=fresh_since_kagi,
         merged_providers=(provider,),
         raw_story=working_story,
@@ -987,6 +1034,11 @@ def load_unified_snapshot(
             )
         )
 
+    local_places = tuple(
+        place
+        for place in (config.profile.city, config.profile.country_region, *config.profile.nearby_regions)
+        if place
+    )
     for story in kagi_stories:
         candidates.append(
             _story_to_candidate(
@@ -995,6 +1047,7 @@ def load_unified_snapshot(
                 default_language=config.edition.language,
                 kagi_batch_created_at=kagi_batch_created_at,
                 strict_licensed_text=config.edition.strict_licensed_text,
+                local_places=local_places,
             )
         )
 
@@ -1181,50 +1234,136 @@ def deduplicate_candidates(
     return merged, merge_notes
 
 
+def _local_civic_adjustment(
+    text: str,
+    *,
+    title: str,
+    is_local: bool,
+    local_hit: bool,
+    profile: ReaderProfile,
+    has_specific_match: bool,
+) -> tuple[float, bool]:
+    """Reward configured useful local categories and demote partisan rows when politics_government == 0."""
+    useful_hit = False
+    title_useful_hit = False
+    if (is_local or local_hit) and profile.local_information.useful_categories:
+        for category in profile.local_information.useful_categories:
+            vocab = _LOCAL_USEFUL_CATEGORY_TERMS.get(category, (category.replace("_", " "),))
+            if has_term(title, vocab):
+                useful_hit = True
+                title_useful_hit = True
+                break
+            if has_term(text, vocab):
+                useful_hit = True
+    partisan_title = has_term(title, _PARTISAN_POLITICS_TERMS)
+    partisan_text = partisan_title or has_term(text, _PARTISAN_POLITICS_TERMS)
+    if (
+        profile.broad_interests.get("politics_government", 1) == 0
+        and not has_specific_match
+        and partisan_title
+        and not title_useful_hit
+    ):
+        return -1.6, False
+    adjustment = 1.1 if useful_hit else 0.0
+    if (
+        profile.broad_interests.get("politics_government", 1) == 0
+        and not has_specific_match
+        and not useful_hit
+        and partisan_text
+    ):
+        adjustment -= 1.6
+    return round(adjustment, 3), useful_hit
+
+
 def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple[float, list[str]]:
     text = f"{candidate.title} {candidate.plain_text}"
-    matched: list[str] = []
-    score = 0.0
-    feed_tag_bonus = 0.0
+    contributions: list[tuple[float, str, bool]] = []
+    seen_topics: set[str] = set()
+    specific_table = profile.specific_interests or profile.interests
 
-    for topic, weight in profile.specific_interests.items():
-        if weight <= 0:
-            continue
-        vocab = profile_terms(topic)
-        label = topic.replace("_", " ")
-        if has_term(text, vocab) or has_term(text, (label,)):
+    for is_specific, table, mult in (
+        (True, specific_table, 1.0),
+        (False, profile.broad_interests, 0.45),
+    ):
+        for topic, weight in table.items():
+            if weight <= 0 or topic in seen_topics:
+                continue
+            vocab = profile_terms(topic)
+            if not profile_topic_matches(text, topic, title=candidate.title):
+                continue
             context = profile.contextual_interests.get(topic, ())
             if context and not has_term(text, tuple(context)):
                 continue
-            if topic == "artificial_intelligence" and not _AI_MECHANISM.search(text):
+            if topic == "artificial_intelligence" and not has_ai_mechanism(text, candidate.title):
                 continue
-            matched.append(topic)
-            title_hit = has_term(candidate.title, vocab) or has_term(candidate.title, (label,))
-            score += (0.85 if title_hit else 0.55) * weight
-        elif topic in candidate.topics:
-            feed_tag_bonus += 0.25
+            seen_topics.add(topic)
+            title_hit = has_term(candidate.title, vocab)
+            contribution = round(weight * mult * (1.35 if title_hit else 0.9), 3)
+            contributions.append((contribution, topic, is_specific))
 
-    for topic, weight in profile.broad_interests.items():
-        if weight <= 0:
-            continue
-        vocab = profile_terms(topic)
-        label = topic.replace("_", " ")
-        if has_term(text, vocab) or has_term(text, (label,)):
-            if topic not in matched:
-                matched.append(topic)
-                score += 0.25 * weight
-        elif topic in candidate.topics:
-            feed_tag_bonus += 0.15
+    contributions.sort(key=lambda row: (-row[0], row[1]))
+    matched = [topic for _, topic, _ in contributions]
+    has_specific = any(is_spec for _, _, is_spec in contributions)
+    top_score = sum(
+        contrib * (1.0 if idx == 0 else 0.5 if idx == 1 else 0.25)
+        for idx, (contrib, _, _) in enumerate(contributions[:3])
+    )
+
+    is_non_english = _base_lang(candidate.language) != "en"
+    feed_tag_bonus = 0.0
+    if candidate.topics:
+        if is_non_english and not contributions:
+            # Non-English specialist feeds cannot rely on English keyword tables alone.
+            best_tag = 0.0
+            for topic in candidate.topics:
+                if (w := specific_table.get(topic, 0)) > 0:
+                    best_tag = max(best_tag, min(2.4, w * 0.8))
+                    if topic not in matched:
+                        matched.append(topic)
+                        has_specific = True
+                elif (w := profile.broad_interests.get(topic, 0)) > 0:
+                    best_tag = max(best_tag, min(1.2, w * 0.4))
+                    if topic not in matched:
+                        matched.append(topic)
+            feed_tag_bonus = best_tag
+        elif contributions:
+            # For English feeds with real content hits, configured feed topics are a small tiebreaker.
+            for topic in candidate.topics:
+                if specific_table.get(topic, 0) > 0:
+                    feed_tag_bonus += 0.15
+                elif profile.broad_interests.get(topic, 0) > 0:
+                    feed_tag_bonus += 0.08
+            feed_tag_bonus = min(feed_tag_bonus, 0.30)
 
     places = tuple(
         place for place in (profile.city, profile.country_region, *profile.nearby_regions)
         if place
     )
-    if places and profile.local_information.appetite > 0 and has_term(text, places):
+    local_allowed = profile.local_information.policy != "none" and profile.local_information.appetite > 0
+    local_hit = bool(
+        local_allowed
+        and (
+            (places and has_term(text, places))
+            or (candidate.is_local and is_non_english)
+        )
+    )
+    local_score = 0.0
+    if local_hit:
         matched.append("local_place")
-        score += 0.7 * profile.local_information.appetite
+        local_score = 0.8 * profile.local_information.appetite
 
-    total = min(score, 6.0) + min(feed_tag_bonus, 0.7)
+    civic_adj, useful_hit = _local_civic_adjustment(
+        text,
+        title=candidate.title,
+        is_local=candidate.is_local,
+        local_hit=local_hit,
+        profile=profile,
+        has_specific_match=has_specific,
+    )
+    if useful_hit and "local_useful" not in matched:
+        matched.append("local_useful")
+
+    total = max(0.0, top_score + feed_tag_bonus + local_score + civic_adj)
     return round(total, 3), matched
 
 
@@ -1233,48 +1372,90 @@ def _score_candidate(
     profile: ReaderProfile,
     now: datetime,
 ) -> tuple[bool, float, str, list[str]]:
-    """Language-fair, provider-aware scoring without English-only drops on direct feeds."""
-    if candidate.effective_words < 8 and candidate.provider_kind == "feed":
+    """Provider-fair, multilingual scoring across direct feeds, Kagi briefings, and research."""
+    if candidate.effective_words < 12 and candidate.provider_kind == "feed":
         return False, 0.0, "headline_only_thin_entry", []
 
-    age_hours = (
-        max(0.0, (now - candidate.published_at).total_seconds() / 3600.0)
-        if candidate.published_at
-        else 24.0
-    )
-    recency = 1.8 if age_hours <= 12 else 1.1 if age_hours <= 24 else 0.5 if age_hours <= 48 else 0.1
+    if candidate.provider_kind == "research":
+        if candidate.published_at is not None:
+            age_days = max(0.0, (now - candidate.published_at).total_seconds() / 86400.0)
+            recency = 1.4 if age_days <= 7 else 0.9 if age_days <= 21 else 0.3 if age_days <= 60 else -0.8
+        else:
+            recency = 0.0
+    elif candidate.published_at is not None:
+        age_hours = max(0.0, (now - candidate.published_at).total_seconds() / 3600.0)
+        recency = 1.2 if age_hours <= 12 else 0.8 if age_hours <= 24 else 0.4 if age_hours <= 48 else 0.1
+    else:
+        # Undated feed entries must not masquerade as fresh 24-hour items.
+        recency = 0.15
 
     if candidate.provider_kind == "feed":
         boost, matched = _profile_boost(candidate, profile)
-        score = 4.0 + candidate.base_priority * 1.2 + recency + boost
-        if candidate.fresh_since_kagi_batch:
-            score += 2.5
-        if candidate.effective_words >= 60:
-            score += 0.9
-        elif candidate.effective_words < 20:
-            score -= 1.0
-        reason = "fresh_since_kagi_batch" if candidate.fresh_since_kagi_batch else "direct_feed"
+        priority_bonus = min(max(candidate.base_priority, 0.0), 3.0) * 0.45
+        if candidate.effective_words >= 180:
+            length_adj = 0.7
+        elif candidate.effective_words >= 100:
+            length_adj = 0.2
+        elif candidate.is_local:
+            length_adj = -0.6 if candidate.effective_words < 40 else 0.0
+        elif _base_lang(candidate.language) == "en":
+            length_adj = -3.5 if candidate.effective_words < 65 else -2.2
+        else:
+            length_adj = -1.0 if candidate.effective_words < 40 else 0.0
+
+        if matched:
+            fresh_bonus = 0.45 if candidate.fresh_since_kagi_batch else 0.0
+            score = 2.6 + boost + priority_bonus + recency + length_adj + fresh_bonus
+            reason = "fresh_since_kagi_batch" if candidate.fresh_since_kagi_batch else "direct_feed_matched"
+        else:
+            # Admitted at low fallback score for bare feed-only configs; never outranks real matches.
+            score = max(0.5, 1.5 + priority_bonus + recency * 0.5 + length_adj)
+            reason = "direct_feed_unmatched"
         return True, round(score, 3), reason, matched
 
     if candidate.provider_kind == "kagi" and candidate.raw_story is not None:
         rel = profile_relevance(candidate.raw_story, profile)
         info = editorial_information_value(candidate.raw_story)
         matched = [m["interest"] for m in rel.get("matched_interests", ()) if m.get("gate_qualified")]
-        if rel.get("passed"):
-            info_bonus = 1.5 if info["level"] == "substantial" else 0.7 if info["level"] == "supported" else 0.0
-            score = 3.2 + float(rel["score"]) + info_bonus + candidate.base_priority + recency * 0.5
-            return True, round(score, 3), str(rel["reason"]), matched
+        has_specific = any(m.get("level") == "specific" for m in rel.get("matched_interests", ()))
+        local_hit = bool(rel.get("local_relevance", {}).get("qualifies")) or (
+            candidate.is_local
+            and profile.local_information.policy != "none"
+            and profile.local_information.appetite > 0
+        )
+        civic_adj, useful_hit = _local_civic_adjustment(
+            f"{candidate.title} {candidate.plain_text}",
+            title=candidate.title,
+            is_local=candidate.is_local,
+            local_hit=local_hit,
+            profile=profile,
+            has_specific_match=has_specific,
+        )
+        if useful_hit and "local_useful" not in matched:
+            matched.append("local_useful")
+        if rel.get("passed") or local_hit:
+            info_bonus = 1.4 if info["level"] == "substantial" else 0.7 if info["level"] == "supported" else 0.0
+            base_rel = float(rel["score"]) if rel.get("passed") else round(0.8 * profile.local_information.appetite, 3)
+            score = max(1.0, 2.8 + base_rel + civic_adj + info_bonus + candidate.base_priority * 0.5 + recency * 0.6)
+            reason = str(rel["reason"]) if rel.get("passed") else "matches configured local area"
+            return True, round(score, 3), reason, matched
         if profile.world_news_appetite > 0 and info["level"] in {"substantial", "supported"}:
-            score = 2.0 + profile.world_news_appetite * 0.8 + candidate.base_priority + recency * 0.4
+            info_bonus = 0.6 if info["level"] == "substantial" else 0.2
+            score = max(
+                1.0,
+                2.4 + profile.world_news_appetite * 1.1 + info_bonus + candidate.base_priority * 0.5 + recency * 0.4 + min(0.0, civic_adj),
+            )
             return True, round(score, 3), "world_news_digest", ["world"]
         return False, 0.0, str(rel.get("reason", "below_profile_threshold")), matched
 
     # Research / releases must match reader interests so unrelated papers never slip in.
     if candidate.raw_story is not None:
         rel = profile_relevance(candidate.raw_story, profile)
+        info = editorial_information_value(candidate.raw_story)
         matched = [m["interest"] for m in rel.get("matched_interests", ()) if m.get("gate_qualified")]
         if rel.get("passed"):
-            score = 2.8 + float(rel["score"]) + recency * 0.5 + (0.6 if candidate.effective_words >= 80 else 0.0)
+            info_bonus = 1.2 if info["level"] == "substantial" else 0.5 if info["level"] == "supported" else 0.0
+            score = 2.8 + float(rel["score"]) + info_bonus + recency * 0.6 + (0.5 if candidate.effective_words >= 80 else 0.0)
             return True, round(score, 3), str(rel["reason"]), matched
     boost, matched = _profile_boost(candidate, profile)
     if boost > 0:
@@ -1405,9 +1586,17 @@ def compose_unified(
     )
     used_seconds = 0
     feed_counts: Counter[str] = Counter()
+    research_provider_counts: Counter[str] = Counter()
     section_counts: Counter[str] = Counter()
     selected_rows: list[tuple[UnifiedCandidate, dict[str, Any]]] = []
     selected_keys: set[str] = set()
+    research_providers_in_pool = {
+        candidate.source_id
+        for _, candidate, _ in evaluated
+        if candidate.provider_kind == "research"
+    }
+    research_provider_cap = 1 if len(research_providers_in_pool) >= 2 else config.edition.max_per_feed
+    has_substantive_pool = any(score >= _PASS1_MIN_SCORE for score, _, _ in evaluated)
 
     def _try_admit(candidate: UnifiedCandidate, decision: dict[str, Any]) -> bool:
         nonlocal used_seconds
@@ -1420,6 +1609,13 @@ def compose_unified(
         if candidate.provider_kind == "feed" and feed_counts[candidate.source_id] >= config.edition.max_per_feed:
             decision["status"] = "capped_feed"
             decision["reason"] = f"reached max_per_feed ({config.edition.max_per_feed})"
+            return False
+        if (
+            candidate.provider_kind == "research"
+            and research_provider_counts[candidate.source_id] >= research_provider_cap
+        ):
+            decision["status"] = "capped_provider"
+            decision["reason"] = f"reached research provider diversity cap ({research_provider_cap})"
             return False
         if section_counts[candidate.section] >= config.edition.max_per_section:
             decision["status"] = "capped_section"
@@ -1439,23 +1635,51 @@ def compose_unified(
         selected_keys.add(candidate.story_key)
         if candidate.provider_kind == "feed":
             feed_counts[candidate.source_id] += 1
+        elif candidate.provider_kind == "research":
+            research_provider_counts[candidate.source_id] += 1
         section_counts[candidate.section] += 1
         decision["selected"] = True
         decision["status"] = "selected"
         selected_rows.append((candidate, decision))
         return True
 
-    # Pass 1: give each represented section a fair first slot (in score order).
+    # Pass 1: give each section with a genuinely relevant lead story a fair first slot.
+    # Readers with high local appetite (>= 2) get their best qualifying local story reserved first.
     seen_sections: set[str] = set()
-    for _score, candidate, decision in evaluated:
+    if (
+        config.profile.local_information.policy != "none"
+        and config.profile.local_information.appetite >= 2
+    ):
+        for score, candidate, decision in evaluated:
+            if has_substantive_pool and score < _PASS1_MIN_SCORE:
+                continue
+            if not (candidate.is_local or candidate.section.casefold() == "local"):
+                continue
+            if _try_admit(candidate, decision):
+                seen_sections.add(candidate.section.casefold())
+                break
+
+    for score, candidate, decision in evaluated:
+        if has_substantive_pool and score < _PASS1_MIN_SCORE:
+            continue
         sec_key = candidate.section.casefold()
         if sec_key in seen_sections:
             continue
         if _try_admit(candidate, decision):
             seen_sections.add(sec_key)
 
-    # Pass 2: fill remaining finite reading budget by strongest overall score.
-    for _score, candidate, decision in evaluated:
+    # Pass 2: fill remaining finite reading budget by strongest overall score without low-value filler.
+    for score, candidate, decision in evaluated:
+        if candidate.reading_seconds > article_cap_seconds:
+            if decision["status"] == "eligible":
+                decision["status"] = "too_long"
+                decision["reason"] = f"exceeds single-article morning cap ({article_cap_seconds}s)"
+            continue
+        if has_substantive_pool and score < 4.5:
+            if decision["status"] == "eligible":
+                decision["status"] = "filtered_low_score"
+                decision["reason"] = "below edition quality floor (underfill preferred over filler)"
+            continue
         _try_admit(candidate, decision)
 
     # Calm section ordering: Local -> World/News -> Custom feed sections -> Research & Releases
