@@ -217,11 +217,11 @@ def test_supplemental_packaged_default_config_and_normalizers() -> None:
     assert "92% success" in render_story_xhtml(stories[0])
 
 
-def test_structured_story_renders_as_calm_newspaper_prose_without_lists() -> None:
+def test_structured_story_renders_scannable_points_deduped_against_summary() -> None:
     from ereader_digest.models import PresentationOption, Story, StoryContentBlock
 
     story = Story(
-        id="story:newspaper",
+        id="story:structured",
         title="RISC-V verification reaches 2.0",
         source_items=(_item("s1", "RISC-V 2.0"),),
         topics=("risc_v",),
@@ -232,19 +232,21 @@ def test_structured_story_renders_as_calm_newspaper_prose_without_lists() -> Non
         options=(PresentationOption("standard", 60),),
         content_blocks=(
             StoryContentBlock("summary", "The open-source verification suite reached version 2.0."),
+            StoryContentBlock("talking_point", "The open-source verification suite reached version 2.0."),
             StoryContentBlock("technical_detail", "Pipeline checks: Automated equivalence checks cover RV64GC stages."),
-            StoryContentBlock("talking_point", "Nineteen universities adopted the open toolchain."),
+            StoryContentBlock("talking_point", "Adoption: Nineteen universities adopted the open toolchain."),
             StoryContentBlock("timeline", "Initial specification published.", display_date="March 2024", iso_date="2024-03"),
             StoryContentBlock("background", "The effort began as an academic verification kit."),
         ),
     )
     xhtml = render_story_xhtml(story)
-    assert "<ul>" not in xhtml and "<ol>" not in xhtml and "<li>" not in xhtml
-    assert "<h3>" not in xhtml
-    assert "Pipeline checks:" not in xhtml
-    assert "Background:" not in xhtml
-    assert "Automated equivalence checks cover RV64GC stages. Nineteen universities adopted the open toolchain." in xhtml
-    assert 'In <time datetime="2024-03">March 2024</time>, initial specification published.' in xhtml
+    assert '<h3 class="editorial-label">Technical details</h3>' in xhtml
+    assert "<li><strong>Pipeline checks:</strong> Automated equivalence checks cover RV64GC stages.</li>" in xhtml
+    assert '<ul class="key-facts"><li><strong>Adoption:</strong> Nineteen universities adopted the open toolchain.</li></ul>' in xhtml
+    # Exact duplicate of summary must not be repeated in key-facts
+    assert xhtml.count("reached version 2.0") == 1
+    assert '<section class="timeline"><h3 class="editorial-label">Timeline</h3><ol><li><time datetime="2024-03">March 2024</time> — Initial specification published.</li></ol></section>' in xhtml
+    assert '<h3 class="editorial-label">Background</h3>' in xhtml
     assert '<p class="sources">Sources: <a href="https://example.org/paper">OpenAlex</a></p>' in xhtml
 
 

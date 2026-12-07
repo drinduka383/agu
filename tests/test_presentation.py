@@ -66,11 +66,11 @@ def test_trailing_website_invitation_is_removed_without_deleting_article_prose()
     assert body.text_content().strip() == 'The programme will explore the Moon.'
 
 
-def test_lists_flatten_into_newspaper_prose_while_preserving_bold():
+def test_lists_are_preserved_with_clean_typography_and_bold():
     raw = (
         '<p>Key developments:</p>'
         '<ul>'
-        '<li><strong>Open labs:</strong> Hardware for robotics and EMG sensors.</li>'
+        '<li><strong>Open labs:</strong> Hardware for robotics and EMG sensors . </li>'
         '<li><strong>Grants:</strong> Additional funding for applied engineering.</li>'
         '</ul>'
         '<ol>'
@@ -78,11 +78,10 @@ def test_lists_flatten_into_newspaper_prose_while_preserving_bold():
         '</ol>'
     )
     _, body = present(raw)
-    assert not body.findall('.//ul')
-    assert not body.findall('.//ol')
+    assert len(body.findall('.//ul/li')) == 2
+    assert len(body.findall('.//ol/li')) == 3
     assert [el.text for el in body.findall('.//strong')] == ['Open labs:', 'Grants:']
-    paragraphs = [p.text_content().strip() for p in body.findall('p')]
-    assert 'First panelist; Second panelist; Third panelist.' in paragraphs
+    assert body.findall('.//ul/li')[0].text_content().strip() == 'Open labs: Hardware for robotics and EMG sensors.'
 
 
 def test_leading_and_trailing_br_tags_are_stripped():

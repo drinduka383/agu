@@ -57,7 +57,12 @@ article h3, article h4 { font-family: inherit; font-size: 1em; font-weight: 700;
 .meta { font-size: 0.85em; font-style: italic; color: #000000; }
 .issue-date { font-style: italic; color: #000000; margin: 0 0 0.55em; }
 .section-label { font-weight: 700; color: #000000; }
-.editorial-label { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.25; margin: 0.45em 0 0.25em; }
+.editorial-label { font-family: inherit; font-size: 1em; font-weight: 700; line-height: 1.25; margin: 0.7em 0 0.2em; }
+.editorial-label + ul, .editorial-label + ol { margin-top: 0.15em; }
+article ul, article ol { margin: 0.35em 0 0.8em; padding-left: 1.25em; }
+article li { margin-bottom: 0.35em; }
+.key-facts { margin: 0.35em 0 0.8em; }
+.timeline ol { padding-left: 1.35em; }
 .source-link, .code-note { font-size: 0.9em; }
 .sources { font-size: 0.85em; margin-top: 0.6em; }
 figure { margin: 1em 0; }

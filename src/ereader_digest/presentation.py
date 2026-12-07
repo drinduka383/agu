@@ -12,7 +12,6 @@ _EMPHASIS = {"strong", "b", "em", "i"}
 _STRONG_GROUP = {"strong", "b"}
 _ITALIC_GROUP = {"em", "i"}
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
-_BLOCK_CHILDREN = _HEADINGS | {"p", "div", "blockquote", "pre", "figure"}
 _PROSE_BLOCKS = _HEADINGS | {"p", "li", "blockquote"}
 _CODE_NOTE = "This article includes a code example in the original source."
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060]+")
@@ -117,101 +116,6 @@ def _normalize_prose_typography(tree: lxml_html.HtmlElement) -> None:
                 block.text = block.text.rstrip()
 
 
-def _append_inline_contents(target: lxml_html.HtmlElement, source: lxml_html.HtmlElement) -> None:
-    if source.text:
-        if len(target):
-            target[-1].tail = (target[-1].tail or "") + source.text
-        else:
-            target.text = (target.text or "") + source.text
-    for child in list(source):
-        target.append(child)
-
-
-def _flatten_lists_to_prose(tree: lxml_html.HtmlElement) -> None:
-    """Convert bulleted and numbered lists into calm newspaper paragraphs."""
-    for lst in reversed(list(tree.iter("ul", "ol"))):
-        parent = lst.getparent()
-        if parent is None:
-            continue
-        items = [
-            child
-            for child in lst
-            if child.tag == "li" and (child.text_content().strip() or len(child))
-        ]
-        if not items:
-            lst.drop_tree()
-            continue
-
-        short_phrases = (
-            len(items) >= 2
-            and all(
-                not any(desc.tag in _BLOCK_CHILDREN for desc in li.iterdescendants())
-                and len(li.text_content().split()) <= 8
-                and not re.search(r"[.!?。！？][\"'”’\)\]]*$", li.text_content().strip())
-                for li in items
-            )
-        )
-
-        replacements: list[lxml_html.HtmlElement] = []
-        if short_phrases:
-            paragraph = lxml_html.Element("p")
-            for index, li in enumerate(items):
-                if index > 0:
-                    if len(paragraph):
-                        paragraph[-1].tail = (paragraph[-1].tail or "").rstrip() + "; "
-                    else:
-                        paragraph.text = (paragraph.text or "").rstrip() + "; "
-                _append_inline_contents(paragraph, li)
-            if len(paragraph):
-                paragraph[-1].tail = (paragraph[-1].tail or "").rstrip() + "."
-            else:
-                paragraph.text = (paragraph.text or "").rstrip() + "."
-            replacements.append(paragraph)
-        else:
-            current_p: lxml_html.HtmlElement | None = None
-            current_words = 0
-            for li in items:
-                if any(child.tag == "p" for child in li):
-                    if current_p is not None:
-                        replacements.append(current_p)
-                        current_p = None
-                        current_words = 0
-                    if (li.text or "").strip():
-                        lead = lxml_html.Element("p")
-                        lead.text = li.text
-                        replacements.append(lead)
-                    for child in list(li):
-                        if child.tag == "p":
-                            replacements.append(child)
-                        else:
-                            wrap = lxml_html.Element("p")
-                            wrap.append(child)
-                            replacements.append(wrap)
-                else:
-                    words = len(li.text_content().split())
-                    if current_p is not None and current_words + words > 75 and current_words >= 30:
-                        replacements.append(current_p)
-                        current_p = None
-                        current_words = 0
-                    if current_p is None:
-                        current_p = lxml_html.Element("p")
-                    else:
-                        if len(current_p):
-                            current_p[-1].tail = (current_p[-1].tail or "").rstrip() + " "
-                        else:
-                            current_p.text = (current_p.text or "").rstrip() + " "
-                    _append_inline_contents(current_p, li)
-                    current_words += words
-            if current_p is not None:
-                replacements.append(current_p)
-
-        if replacements:
-            replacements[-1].tail = lst.tail
-            for node in replacements:
-                lst.addprevious(node)
-        parent.remove(lst)
-
-
 def morning_item(item: Item) -> Item:
     tree = lxml_html.fragment_fromstring(item.body_xhtml, create_parent="div")
     # Normalize whole-paragraph styling while retaining short, deliberate emphasis.
@@ -277,7 +181,6 @@ def morning_item(item: Item) -> Item:
                 link.clear(keep_tail=True)
                 link.text = "in the original source"
             link.drop_tag()
-    _flatten_lists_to_prose(tree)
     _normalize_prose_typography(tree)
     for node in reversed(list(tree.iterdescendants())):
         if node.tag not in {"br", "hr"} and not node.text_content().strip() and not len(node):

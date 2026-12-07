@@ -197,21 +197,92 @@ ORTHOPEDIC_IMPLANT_LURES = ("prosthetic joint", "joint replacement", "knee arthr
 ACADEMIC_METHOD_TERMS = ("study", "research", "method", "methodology", "sample", "participant", "data", "analysis", "result", "finding", "survey", "interview", "experiment", "trial", "review", "meta-analysis", "validation", "model")
 ACADEMIC_FRINGE_MARKERS = ("multiverse", "universal invariant", "meaning-first", "primordial", "dna-preinstalled", "resistance-anchored realism", "archetypal entropy", "energetic neglect", "permanent integration", "cosmological framework")
 
+_WORD_TOKEN_RE = re.compile(r"\w+")
+_PURE_WORD_RE = re.compile(r"\w+")
+_ARCH_CONTEXT = (
+    "building", "architect", "architects", "architectural", "pavilion",
+    "museum", "urban", "facade", "timber", "concrete", "masonry",
+    "housing", "courtyard", "mosque", "civic", "bridge", "bathhouse",
+    "campus", "built environment", "urban design",
+)
+_OSS_CONTEXT = (
+    "kernel", "compiler", "open source", "open-source", "source code",
+    "free software", "gnu", "bsd", "nixos", "package manager",
+)
+_HARDWARE_TOPICS = BRANDED_TOPICS | {"computer_engineering", "computer_architecture", "semiconductors"}
+_SEMI_HW_CONTEXT = SEMICONDUCTOR_CONTEXT + HARDWARE_DESIGN_CONTEXT
+
+
+@dataclass(frozen=True, slots=True)
+class TextIndex:
+    """Pre-folded text + maximal \\w+ token set for O(1) exact word-boundary matching."""
+
+    folded: str
+    words: frozenset[str]
+
+    @classmethod
+    def from_text(cls, text: str) -> TextIndex:
+        if not text:
+            return cls("", frozenset())
+        folded = text.lower() if text.isascii() else text.casefold()
+        return cls(folded, frozenset(_WORD_TOKEN_RE.findall(folded)))
+
+
+@lru_cache(maxsize=2048)
+def _single_term_pattern(term: str) -> re.Pattern[str]:
+    return re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)")
+
+
 @lru_cache(maxsize=1024)
-def _vocab_pattern(vocabulary: tuple[str, ...]) -> re.Pattern[str] | None:
-    terms = sorted({term.casefold() for term in vocabulary if term}, key=len, reverse=True)
-    if not terms:
-        return None
-    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(term) for term in terms) + r")(?!\w)")
+def _compiled_vocab(vocabulary: tuple[str, ...]) -> tuple[frozenset[str], tuple[str, ...]]:
+    single: set[str] = set()
+    multi: list[str] = []
+    seen_multi: set[str] = set()
+    for raw in vocabulary:
+        if not raw:
+            continue
+        folded = raw.lower() if raw.isascii() else raw.casefold()
+        if _PURE_WORD_RE.fullmatch(folded):
+            single.add(folded)
+        elif folded not in seen_multi:
+            seen_multi.add(folded)
+            multi.append(folded)
+    return frozenset(single), tuple(multi)
+
+
+def has_term_indexed(index: TextIndex, vocabulary: tuple[str, ...]) -> bool:
+    if not index.folded or not vocabulary:
+        return False
+    single, multi = _compiled_vocab(vocabulary)
+    if single and not index.words.isdisjoint(single):
+        return True
+    folded = index.folded
+    for term in multi:
+        if term in folded and _single_term_pattern(term).search(folded):
+            return True
+    return False
+
+
+def count_terms_indexed(index: TextIndex, vocabulary: tuple[str, ...], *, limit: int = 2) -> int:
+    if not index.folded or not vocabulary or limit <= 0:
+        return 0
+    single, multi = _compiled_vocab(vocabulary)
+    hits = len(index.words & single) if single else 0
+    if hits >= limit:
+        return limit
+    folded = index.folded
+    for term in multi:
+        if term in folded and _single_term_pattern(term).search(folded):
+            hits += 1
+            if hits >= limit:
+                return limit
+    return hits
 
 
 def has_term(text: str, vocabulary: tuple[str, ...]) -> bool:
     if not text or not vocabulary:
         return False
-    pattern = _vocab_pattern(tuple(vocabulary))
-    if pattern is None:
-        return False
-    return bool(pattern.search(text.casefold()))
+    return has_term_indexed(TextIndex.from_text(text), tuple(vocabulary))
 
 ACADEMIC = {
     "biorobotics": 'all:"soft robotics" OR all:biorobotics OR all:"bio-inspired robot" OR all:"robot-assisted rehabilitation"',
@@ -261,125 +332,107 @@ def terms(topic: str) -> tuple[str, ...]:
     return TERMS.get(topic, (topic.replace("_", " "),))
 
 
-def topic_matches(text: str, topic: str) -> bool:
-    """Match complete topic terms with narrow assistive-prosthetics semantics."""
-    folded = text.casefold()
-    if not has_term(folded, terms(topic)):
+def _topic_matches_indexed(index: TextIndex, topic: str) -> bool:
+    if not has_term_indexed(index, terms(topic)):
         return False
-    if topic == "prosthetics" and has_term(folded, ORTHOPEDIC_IMPLANT_LURES):
+    if topic == "prosthetics" and has_term_indexed(index, ORTHOPEDIC_IMPLANT_LURES):
         return False
     if topic in BRANDED_TOPICS:
-        return has_term(folded, BRAND_CONTEXT[topic])
+        return has_term_indexed(index, BRAND_CONTEXT[topic])
     return True
 
 
-def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bool:
+def topic_matches(text: str, topic: str) -> bool:
+    """Match complete topic terms with narrow assistive-prosthetics semantics."""
+    return _topic_matches_indexed(TextIndex.from_text(text), topic)
+
+
+def profile_topic_matches(
+    text: str,
+    topic: str,
+    title: str | None = None,
+    *,
+    text_index: TextIndex | None = None,
+    title_index: TextIndex | None = None,
+) -> bool:
     """Require profile-topic meaning, not merely a discovery-query keyword."""
-    if title is not None and has_term(title, PHILOSOPHY_HOUSEKEEPING):
+    t_idx = text_index if text_index is not None else TextIndex.from_text(text)
+    if title_index is not None:
+        h_idx = title_index
+    elif title is not None:
+        h_idx = TextIndex.from_text(title)
+    else:
+        h_idx = t_idx
+
+    if not _topic_matches_indexed(t_idx, topic):
         return False
-    if not topic_matches(text, topic):
+    if (title is not None or title_index is not None) and has_term_indexed(h_idx, PHILOSOPHY_HOUSEKEEPING):
         return False
-    title_text = title or text
-    title_matches = topic_matches(title_text, topic)
-    body_hits = sum(has_term(text, (term,)) for term in terms(topic))
-    if title is not None and not title_matches and body_hits < 2:
-        return False
+    title_matches = _topic_matches_indexed(h_idx, topic)
+    if (title is not None or title_index is not None) and not title_matches:
+        if count_terms_indexed(t_idx, terms(topic), limit=2) < 2:
+            return False
     if topic == "education":
-        return has_term(text, EDUCATION_CONTEXT)
+        return has_term_indexed(t_idx, EDUCATION_CONTEXT)
     if topic == "biomedical":
-        if not has_term(text, BIOMEDICAL_ENGINEERING_CONTEXT):
+        if not has_term_indexed(t_idx, BIOMEDICAL_ENGINEERING_CONTEXT):
             return False
     if topic == "biorobotics":
-        if not has_term(text, BIOROBOTICS_CONTEXT):
+        if not has_term_indexed(t_idx, BIOROBOTICS_CONTEXT):
             return False
     if topic == "prosthetics":
-        if not has_term(text, PROSTHETICS_CONTEXT):
+        if not has_term_indexed(t_idx, PROSTHETICS_CONTEXT):
             return False
     if topic == "engineering":
-        if not has_term(text, ENGINEERING_CONTEXT):
+        if not has_term_indexed(t_idx, ENGINEERING_CONTEXT):
             return False
     if topic == "psychology":
-        if not has_term(text, PSYCHOLOGY_CONCEPT_TERMS):
+        if not has_term_indexed(t_idx, PSYCHOLOGY_CONCEPT_TERMS):
             return False
-        if has_term(text, PSYCHOLOGY_CLINICAL_LURES):
-            if not has_term(title_text, ("psychology", "psychological")):
+        if has_term_indexed(t_idx, PSYCHOLOGY_CLINICAL_LURES):
+            if not has_term_indexed(h_idx, ("psychology", "psychological")):
                 return False
     if topic in {"semiconductors", "computer_architecture", "computer_engineering", "fpga"}:
-        context_vocabulary = SEMICONDUCTOR_CONTEXT + HARDWARE_DESIGN_CONTEXT
-        title_context = has_term(title_text, context_vocabulary)
-        context_hits = sum(has_term(text, (term,)) for term in context_vocabulary)
-        if not title_context and context_hits < 2:
+        if not has_term_indexed(h_idx, _SEMI_HW_CONTEXT) and count_terms_indexed(t_idx, _SEMI_HW_CONTEXT, limit=2) < 2:
             return False
     if topic == "mindfulness":
-        if has_term(title_text, PHILOSOPHY_HOUSEKEEPING):
+        if has_term_indexed(h_idx, PHILOSOPHY_HOUSEKEEPING):
             return False
-        if has_term(text, MINDFULNESS_LURES) and not has_term(text, MINDFULNESS_CONTEXT):
+        if has_term_indexed(t_idx, MINDFULNESS_LURES) and not has_term_indexed(t_idx, MINDFULNESS_CONTEXT):
             return False
-        if not has_term(text, MINDFULNESS_CONTEXT):
+        if not has_term_indexed(t_idx, MINDFULNESS_CONTEXT):
             return False
     if topic == "philosophy":
-        if has_term(title_text, PHILOSOPHY_HOUSEKEEPING):
+        if has_term_indexed(h_idx, PHILOSOPHY_HOUSEKEEPING):
             return False
-        if has_term(text, TECHNICAL_ONTOLOGY_LURES) and not has_term(text, PHILOSOPHY_CONCEPTS):
+        if has_term_indexed(t_idx, TECHNICAL_ONTOLOGY_LURES) and not has_term_indexed(t_idx, PHILOSOPHY_CONCEPTS):
             return False
     if topic == "biomechanics":
-        context_hits = sum(has_term(text, (term,)) for term in BIOMECHANICS_CORE_CONTEXT)
-        if not has_term(title_text, BIOMECHANICS_CORE_CONTEXT) and context_hits < 2:
+        if not has_term_indexed(h_idx, BIOMECHANICS_CORE_CONTEXT) and count_terms_indexed(t_idx, BIOMECHANICS_CORE_CONTEXT, limit=2) < 2:
             return False
     if topic == "design":
-        context_hits = sum(has_term(text, (term,)) for term in DESIGN_CONTEXT)
-        if not has_term(title_text, DESIGN_CONTEXT) and context_hits < 2:
+        if not has_term_indexed(h_idx, DESIGN_CONTEXT) and count_terms_indexed(t_idx, DESIGN_CONTEXT, limit=2) < 2:
             return False
     if topic == "architecture":
-        arch_context = (
-            "building", "architect", "architects", "architectural", "pavilion",
-            "museum", "urban", "facade", "timber", "concrete", "masonry",
-            "housing", "courtyard", "mosque", "civic", "bridge", "bathhouse",
-            "campus", "built environment", "urban design",
-        )
-        if not has_term(text, arch_context):
+        if not has_term_indexed(t_idx, _ARCH_CONTEXT):
             return False
     if topic == "open_source":
-        if has_term(title_text, CONSUMER_LURE_TERMS):
+        if has_term_indexed(h_idx, CONSUMER_LURE_TERMS):
             return False
-        if has_term(text, CONSUMER_LURE_TERMS) and not has_term(
-            text,
-            ("kernel", "compiler", "open source", "open-source", "source code", "free software", "gnu", "bsd", "nixos", "package manager"),
+        if has_term_indexed(t_idx, CONSUMER_LURE_TERMS) and not has_term_indexed(t_idx, _OSS_CONTEXT):
+            return False
+    if has_term_indexed(t_idx, AUTOMOTIVE_LURES) and not has_term_indexed(t_idx, HARDWARE_DESIGN_CONTEXT):
+        return False
+    if topic in _HARDWARE_TOPICS:
+        if has_term_indexed(t_idx, COMPANY_EXPLAINER_LURES) and not (
+            has_term_indexed(t_idx, SPECIALIST_HARDWARE) or has_term_indexed(t_idx, HARDWARE_DESIGN_CONTEXT)
         ):
             return False
-    if has_term(text, AUTOMOTIVE_LURES) and not has_term(text, HARDWARE_DESIGN_CONTEXT):
-        return False
-    hardware_topics = BRANDED_TOPICS | {"computer_engineering", "computer_architecture", "semiconductors"}
-    if topic in hardware_topics:
-        if has_term(text, COMPANY_EXPLAINER_LURES) and not (has_term(text, SPECIALIST_HARDWARE) or has_term(text, HARDWARE_DESIGN_CONTEXT)):
-            return False
-        if has_term(text, CONSUMER_LURE_TERMS) and not (has_term(text, SPECIALIST_HARDWARE) or has_term(text, HARDWARE_DESIGN_CONTEXT)):
+        if has_term_indexed(t_idx, CONSUMER_LURE_TERMS) and not (
+            has_term_indexed(t_idx, SPECIALIST_HARDWARE) or has_term_indexed(t_idx, HARDWARE_DESIGN_CONTEXT)
+        ):
             return False
     return True
-
-
-def release_has_substance(text: str, topic: str) -> bool:
-    return has_term(text, RELEASE_SUBSTANCE.get(topic, terms(topic)))
-
-
-
-def academic_quality(signal: Signal) -> int:
-    """Score research records for concrete method substance over speculative framing."""
-    if signal.kind not in ("research preprint", "research result"):
-        return 0
-    text = signal.title + " " + signal.text
-    if not signal.text.strip():
-        return -8
-    method_hits = sum(has_term(text, (term,)) for term in ACADEMIC_METHOD_TERMS)
-    fringe_hits = sum(has_term(text, (term,)) for term in ACADEMIC_FRINGE_MARKERS)
-    quality = 2 if method_hits >= 3 else 0
-    if len(signal.text.split()) < 40:
-        quality -= 4
-    if fringe_hits >= 2 and method_hits < 4:
-        quality -= 10
-    elif fringe_hits and method_hits < 2:
-        quality -= 6
-    return quality
 
 
 def plain(value: str) -> str:

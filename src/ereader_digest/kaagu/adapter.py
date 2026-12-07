@@ -273,9 +273,6 @@ def load_snapshot(path: Path) -> KagiCorpus:
                 stories.append(story)
     merged = merge_category_duplicates(tuple(stories))
     merged = _load_cached_images(root, merged)
-    from ..story_render import rendered_story_cost
-    merged = tuple(replace(story, options=(PresentationOption("standard", rendered_story_cost(story)[0]),))
-                    for story in merged)
     return KagiCorpus(str(manifest["batch_id"]), created_at, tuple(categories), merged, root)
 
 
@@ -485,63 +482,6 @@ def _prepare_kagi_image(
     raise last_error
 
 
-def _image_candidate_report(story: Story, candidate: ArticleImage, entries: dict[str, dict]) -> dict:
-    relevance = _image_relevance(
-        story.title,
-        " ".join(block.text for block in story.content_blocks if block.kind == "summary"),
-        candidate,
-    )
-    cached = entries.get(candidate.source_url, {})
-    return {
-        "url": candidate.source_url,
-        "provenance_type": candidate.provenance_type,
-        "caption": candidate.caption,
-        "credit": candidate.credit,
-        "source_page_url": candidate.source_page_url,
-        "relevance_score": relevance["score"],
-        "relevance_evidence": relevance["evidence"],
-        "cache_status": cached.get("status", "pending"),
-        "cache_reason": cached.get("reason"),
-        "sha256": cached.get("sha256"),
-        "cache_path": cached.get("path"),
-        "optimization_attempts": cached.get("optimization_attempts"),
-    }
-
-
-def _image_selection_reason(candidate: ArticleImage, report: dict, preferred: dict) -> str:
-    evidence = report["relevance_evidence"]
-    terms = list(dict.fromkeys(
-        evidence["caption_title_terms"] + evidence["caption_summary_terms"]
-        + evidence["link_title_terms"] + evidence["link_summary_terms"]
-        + evidence["credit_title_terms"] + evidence["credit_summary_terms"]
-    ))
-    if terms:
-        fields = []
-        if evidence["caption_title_terms"] or evidence["caption_summary_terms"]:
-            fields.append("caption")
-        if evidence["link_title_terms"] or evidence["link_summary_terms"]:
-            fields.append("source link")
-        if evidence["credit_title_terms"] or evidence["credit_summary_terms"]:
-            fields.append("credit")
-        if candidate.provenance_type == "source_article":
-            prefix = ("no Kagi story-level image was supplied; using source-article fallback"
-                      if preferred["provenance_type"] == "source_article" else
-                      "preferred Kagi story-level image was unavailable; using source-article fallback")
-            return prefix + " via " + ", ".join(fields) + ": " + ", ".join(terms)
-        if candidate.source_url != preferred["url"]:
-            return ("preferred image was unavailable; fallback matches story metadata via "
-                    + ", ".join(fields) + ": " + ", ".join(terms))
-        return ("best-matching Kagi story-level image via " + ", ".join(fields) + ": "
-                + ", ".join(terms))
-    if candidate.source_url != preferred["url"]:
-        return "preferred image was unavailable; using the next cached candidate"
-    if candidate.provenance_type == "story_primary":
-        return "no story-specific metadata match; primary image wins the stable tie"
-    if candidate.provenance_type == "story_secondary":
-        return "no story-specific metadata match; secondary image is the available story image"
-    return "no usable Kagi story-level image; using the strongest source-article fallback"
-
-
 def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -> tuple[dict, ...]:
     """Download only selected Kagi-supplied images; persist successes and failures for replay."""
     root = Path(snapshot)
@@ -623,59 +563,6 @@ def capture_selected_images(snapshot: Path, selected_stories: Iterable[Story]) -
                 "selected_url": chosen_url, "attempts": attempts,
             })
     return tuple(diagnostics)
-
-
-def image_cache_diagnostic(snapshot: Path, story: Story) -> dict:
-    entries = _read_image_cache(Path(snapshot))
-    evaluations = [_image_candidate_report(story, candidate, entries)
-                   for candidate in story.image_candidates]
-    preferred = evaluations[0] if evaluations else None
-    for candidate in story.image_candidates:
-        entry = entries.get(candidate.source_url)
-        if entry and entry.get("status") == "embedded":
-            evaluation = next(row for row in evaluations if row["url"] == candidate.source_url)
-            failed_before = []
-            for previous in story.image_candidates:
-                if previous.source_url == candidate.source_url:
-                    break
-                failed = entries.get(previous.source_url)
-                if failed and failed.get("status") == "failed":
-                    failed_before.append({"url": previous.source_url,
-                                         "reason": failed.get("reason", "download failed")})
-            return {
-                "status": "embedded", "url": candidate.source_url,
-                "provenance_type": candidate.provenance_type,
-                "source_page_url": candidate.source_page_url,
-                "caption": candidate.caption, "credit": candidate.credit,
-                "sha256": entry.get("sha256"), "cache_path": entry.get("path"),
-                "optimization_attempts": entry.get("optimization_attempts", 1),
-                "candidate_evaluations": evaluations,
-                "preferred_candidate": preferred,
-                "selected_candidate": evaluation,
-                "selection_reason": _image_selection_reason(candidate, evaluation, preferred),
-                "prior_failures": failed_before,
-            }
-    failures = [
-        {"url": candidate.source_url, "reason": entries[candidate.source_url].get("reason", "download failed")}
-        for candidate in story.image_candidates
-        if candidate.source_url in entries and entries[candidate.source_url].get("status") == "failed"
-    ]
-    pending = [row for row in evaluations if row["cache_status"] == "pending"]
-    return {
-        "status": ("not_supplied" if not story.image_candidates else
-                   "pending" if pending else "failed"),
-        "attempted": failures,
-        "candidate_evaluations": evaluations,
-        "preferred_candidate": preferred,
-        "selected_candidate": None,
-        "selection_reason": (
-            "no Kagi image candidate was supplied" if not story.image_candidates else
-            f"{len(failures)} candidate(s) failed; remaining candidates are pending capture"
-            if pending and failures else
-            "preferred candidate is pending capture" if pending else
-            "all supplied image candidates failed; story remains publishable"
-        ),
-    }
 
 
 def stories_needing_images(snapshot: Path, stories: Iterable[Story]) -> tuple[Story, ...]:
@@ -934,9 +821,7 @@ def normalize_story(
             _image_candidates(raw),
         ),
     )
-    from ..story_render import rendered_story_cost
-    seconds, _ = rendered_story_cost(story)
-    return replace(story, options=(PresentationOption("standard", seconds),))
+    return story
 
 
 def _strong_overlap(left: set[str], right: set[str]) -> bool:
@@ -1008,7 +893,5 @@ def merge_category_duplicates(stories: tuple[Story, ...]) -> tuple[Story, ...]:
             content_blocks=tuple(blocks), provenance=provenance,
             image_candidates=image_candidates,
         )
-        from ..story_render import rendered_story_cost
-        seconds, _ = rendered_story_cost(merged)
-        result.append(replace(merged, options=(PresentationOption("standard", seconds),)))
+        result.append(merged)
     return tuple(result)

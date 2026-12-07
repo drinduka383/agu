@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -18,6 +19,7 @@ _TRACKING_PARAMS = frozenset({
 })
 
 
+@lru_cache(maxsize=4096)
 def dedupe_url_key(url: str | None) -> str | None:
     """Normalize a URL for cross-provider dedupe by stripping tracking query params and www."""
     if not isinstance(url, str) or not url.strip():

@@ -9,15 +9,41 @@ import httpx
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 5
+_NAT64_NET = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _parse_ip_literal(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    cleaned = raw.strip("[]")
+    if "%" in cleaned:
+        cleaned = cleaned.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(cleaned)
+    except ValueError:
+        pass
+    # Catch non-standard IPv4 numeric literals accepted by OS resolvers (e.g. 127.1, 0x7f000001, 2130706433, 0177.0.0.1).
+    try:
+        packed = socket.inet_aton(cleaned)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
 
 
 def _is_non_public_ip(raw: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(raw.strip("[]"))
-    except ValueError:
+    ip = _parse_ip_literal(raw)
+    if ip is None:
         return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        for inner in (ip.ipv4_mapped, ip.sixtofour, ip.teredo[1] if ip.teredo else None):
+            if inner is not None and not inner.is_global:
+                return True
+        # RFC 6052 well-known NAT64 prefix 64:ff9b::/96 embeds an IPv4 address in the low 32 bits.
+        if ip in _NAT64_NET:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if not embedded.is_global:
+                return True
     return bool(
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast

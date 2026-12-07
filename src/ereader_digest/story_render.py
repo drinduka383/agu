@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import lru_cache
 import hashlib
 import html
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from .discovery import Signal, has_term, profile_topic_matches, terms as profile_terms
+from .discovery import Signal, TextIndex, has_term_indexed, profile_topic_matches, terms as profile_terms
 from .models import (
     Item,
     PresentationOption,
@@ -63,18 +64,38 @@ _SOURCE_LABELS = {
     "prishtinainsight.com": "Prishtina Insight",
     "telegrafi.com": "Telegrafi",
     "rferl.org": "RFE/RL",
+    "evropaelire.org": "Radio Evropa e Lirë",
+    "kallxo.com": "KALLXO.com",
     "science.nasa.gov": "NASA",
     "phys.org": "Phys.org",
     "theverge.com": "The Verge",
 }
+_LATEX_SPECIAL_RE = re.compile(r"[\\$]")
+_POINT_LABEL_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9 .%/-]{1,36}):\s+(.+)$", re.S)
+_ABSTRACT_PROVIDERS = frozenset({"arxiv", "pubmed", "openalex", "eric", "plos"})
+_WS_RE = re.compile(r"[ \t]+")
+_PUNCT_BEFORE_RE = re.compile(r" +([,;:!?%])")
+_DOT_BEFORE_RE = re.compile(r" +(\.)(?!\d|\.\.)")
+_OPEN_BRACKET_RE = re.compile(r"([(\[{«]) +")
+_CLOSE_BRACKET_RE = re.compile(r" +([)\]}»])")
+_CURLY_QUOTE_RE = re.compile(r"“ +([^”]+?) *”")
+_TRAILING_MATH_OP = frozenset("+-*/,;:")
+
+
+@lru_cache(maxsize=512)
+def _exclusion_pattern(folded: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\w){re.escape(folded)}s?(?!\w)")
 
 
 def matches_exclusion_term(term: str, content: str) -> bool:
-    """Word-boundary exclusion matching for Latin scripts and substring matching for CJK."""
-    folded = term.casefold()
+    """Case-insensitive word-boundary exclusion for Latin scripts and substring matching for CJK."""
+    folded = (term or "").strip().casefold()
+    if not folded or not content:
+        return False
+    haystack = content.lower() if content.isascii() else content.casefold()
     if any("\u3400" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af" for ch in folded):
-        return folded in content
-    return bool(re.search(rf"(?<!\w){re.escape(folded)}s?(?!\w)", content))
+        return folded in haystack
+    return bool(_exclusion_pattern(folded).search(haystack))
 
 
 def navigation_title(title: str) -> str | None:
@@ -179,10 +200,31 @@ def _simple_math_xhtml(value: str) -> str | None:
     return "".join(output)
 
 
+def _looks_like_latex_math(expression: str) -> bool:
+    stripped = expression.strip()
+    if not stripped or stripped[-1] in _TRAILING_MATH_OP:
+        return False
+    if any(ch in stripped for ch in "\\_^="):
+        return True
+    # Pure numeric/currency spans like "$5-$10" or "$100$" are not LaTeX formulas.
+    return any(ch.isalpha() for ch in stripped)
+
+
 def _latex_inline_xhtml(value: str) -> str:
+    if "\\" not in value and "$" not in value:
+        return html.escape(value)
     output: list[str] = []
     index = 0
-    while index < len(value):
+    length = len(value)
+    while index < length:
+        hit = _LATEX_SPECIAL_RE.search(value, index)
+        if hit is None:
+            output.append(html.escape(value[index:]))
+            break
+        pos = hit.start()
+        if pos > index:
+            output.append(html.escape(value[index:pos]))
+        index = pos
         if value.startswith(r"\%", index):
             output.append("%")
             index += 2
@@ -202,15 +244,16 @@ def _latex_inline_xhtml(value: str) -> str:
             end = value.find("$", index + 1)
             if end >= 0:
                 expression = value[index + 1 : end]
-                rendered = _simple_math_xhtml(expression)
-                if rendered is not None:
-                    output.append(rendered)
-                    index = end + 1
-                    continue
-                if "\\" in expression or re.search(r"[_^]", expression):
-                    output.append(f'<code class="math-fallback">{html.escape(value[index : end + 1])}</code>')
-                    index = end + 1
-                    continue
+                if _looks_like_latex_math(expression):
+                    rendered = _simple_math_xhtml(expression)
+                    if rendered is not None:
+                        output.append(rendered)
+                        index = end + 1
+                        continue
+                    if "\\" in expression or re.search(r"[_^]", expression):
+                        output.append(f'<code class="math-fallback">{html.escape(value[index : end + 1])}</code>')
+                        index = end + 1
+                        continue
         output.append(html.escape(value[index]))
         index += 1
     return "".join(output)
@@ -221,6 +264,37 @@ def _source_label(item: Item) -> str:
     if host in _SOURCE_LABELS:
         return _SOURCE_LABELS[host]
     return item.source_name or host or "Source"
+
+
+def _unique_story_sources(story: Story) -> list[Item]:
+    unique: list[Item] = []
+    seen_hosts: set[str] = set()
+    for item in story.source_items:
+        if not item.canonical_url:
+            continue
+        host = (urlsplit(item.canonical_url).hostname or "").lower().removeprefix("www.")
+        if host in seen_hosts:
+            continue
+        seen_hosts.add(host)
+        unique.append(item)
+    return unique
+
+
+def story_source_label(story: Story, provider_kind: str) -> str:
+    """Direct, transparent reader-facing provenance label (brief vs abstract vs direct source)."""
+    provider = story.provenance[0].source_system if story.provenance else provider_kind
+    unique = _unique_story_sources(story)
+    lead_item = unique[0] if unique else (story.source_items[0] if story.source_items else None)
+    lead = _source_label(lead_item) if lead_item is not None else provider
+    if provider_kind == "kagi":
+        extra = max(0, len(unique) - 1)
+        if lead and lead.casefold() != "kagi":
+            return f"Kagi brief · {lead} (+{extra})" if extra > 0 else f"Kagi brief · {lead}"
+        return "Kagi brief"
+    if provider_kind == "research" and provider.casefold() in _ABSTRACT_PROVIDERS:
+        if "abstract" not in lead.casefold():
+            return f"{lead} abstract"
+    return lead
 
 
 def _plos_attribution(story: Story) -> str:
@@ -240,126 +314,135 @@ def _plos_attribution(story: Story) -> str:
     return ""
 
 
+def _clean_block_string(raw: str) -> str:
+    cleaned = _ZERO_WIDTH_RE.sub("", raw)
+    cleaned = _WEIRD_SPACE_RE.sub(" ", cleaned)
+    cleaned = _DANGLING_CITATION_RE.sub("", cleaned)
+    cleaned = _WS_RE.sub(" ", cleaned)
+    cleaned = _PUNCT_BEFORE_RE.sub(r"\1", cleaned)
+    cleaned = _DOT_BEFORE_RE.sub(r"\1", cleaned)
+    cleaned = _OPEN_BRACKET_RE.sub(r"\1", cleaned)
+    cleaned = _CLOSE_BRACKET_RE.sub(r"\1", cleaned)
+    cleaned = _CURLY_QUOTE_RE.sub(lambda m: f"“{m.group(1).strip()}”", cleaned)
+    return cleaned.strip()
+
+
 def _render_block_text(block: StoryContentBlock, sources: dict[str, Item]) -> str:
     for citation in block.citations:
         item = sources.get(citation.source_item_key)
         if item is None or not item.canonical_url:
             raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
-    cleaned = _ZERO_WIDTH_RE.sub("", block.text)
-    cleaned = _WEIRD_SPACE_RE.sub(" ", cleaned)
-    cleaned = _DANGLING_CITATION_RE.sub("", cleaned)
-    cleaned = re.sub(r"[ \t]+", " ", cleaned)
-    cleaned = re.sub(r" +([,;:!?%])", r"\1", cleaned)
-    cleaned = re.sub(r" +(\.)(?!\d|\.\.)", r"\1", cleaned)
-    cleaned = re.sub(r"([(\[{«]) +", r"\1", cleaned)
-    cleaned = re.sub(r" +([)\]}»])", r"\1", cleaned)
-    cleaned = re.sub(r"“ +([^”]+?) *”", lambda m: f"“{m.group(1).strip()}”", cleaned)
-    cleaned = cleaned.strip()
+    return _latex_inline_xhtml(_clean_block_string(block.text))
+
+
+def _render_point_xhtml(block: StoryContentBlock, sources: dict[str, Item]) -> str:
+    for citation in block.citations:
+        item = sources.get(citation.source_item_key)
+        if item is None or not item.canonical_url:
+            raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
+    cleaned = _clean_block_string(block.text)
+    match = _POINT_LABEL_RE.match(cleaned)
+    if match:
+        label, rest = match.group(1).strip(), match.group(2).strip()
+        if label.casefold() not in {"http", "https"} and len(label.split()) <= 4:
+            return f"<strong>{_latex_inline_xhtml(label)}:</strong> {_latex_inline_xhtml(rest)}"
     return _latex_inline_xhtml(cleaned)
 
 
-def _ensure_sentence_end(fragment: str) -> str:
-    trimmed = fragment.rstrip()
-    if not trimmed:
-        return ""
-    if re.search(r"[.!?。！？][\"'’”»)\]}]*$", trimmed):
-        return trimmed
-    return trimmed + "."
+_QUICK_WORD_RE = re.compile(r"\w{3,}")
 
 
-def _strip_digest_prefix(text: str) -> str:
-    """Remove synthetic 'Short Label: ' digest prefixes so sentences flow as natural prose."""
-    match = re.match(r"^([A-Za-z][A-Za-z0-9 /-]{1,36}):\s+([A-Z0-9].+)$", text.strip(), re.S)
-    if not match:
-        return text
-    label, rest = match.group(1).strip(), match.group(2)
-    if label.casefold() in {"http", "https", "note", "update"} or len(label.split()) > 4:
-        return text
-    return rest
+def _quick_tokens(text: str) -> frozenset[str]:
+    lowered = text.lower() if text.isascii() else text.casefold()
+    return frozenset(_QUICK_WORD_RE.findall(lowered))
 
 
-def _flow_paragraphs(fragments: list[str], *, target_words: int = 75) -> list[str]:
-    """Pack short sentences into natural 2-3 sentence newspaper paragraphs."""
-    paragraphs: list[str] = []
-    current: list[str] = []
-    current_words = 0
-    for raw in fragments:
-        sentence = _ensure_sentence_end(raw)
-        if not sentence:
+def _overlaps_existing(tokens: frozenset[str], seen_sets: list[frozenset[str]]) -> bool:
+    if len(tokens) < 4:
+        return False
+    for prior in seen_sets:
+        if len(prior) < 4:
             continue
-        words = effective_word_count(sentence)
-        if current and (current_words + words > target_words and current_words >= 35 or len(current) >= 3):
-            paragraphs.append(" ".join(current))
-            current = [sentence]
-            current_words = words
-        else:
-            current.append(sentence)
-            current_words += words
-    if current:
-        paragraphs.append(" ".join(current))
-    return paragraphs
+        if len(tokens & prior) / len(tokens) >= 0.85:
+            return True
+    return False
 
 
 def render_story_xhtml(story: Story) -> str:
-    """Render a structured Story in continuous newspaper prose (no bullets, numbers, or digest labels)."""
+    """Render a structured Story with lead summary, deduplicated scannable points, and provenance."""
     sources = {item.key: item for item in story.source_items}
     blocks = [block for block in story.content_blocks if block.kind != "sources" and block.text.strip()]
     output: list[str] = []
+    seen_token_sets: list[frozenset[str]] = []
 
     for block in blocks:
         if block.kind == "summary":
-            output.append(f'<p class="summary">{_render_block_text(block, sources)}</p>')
+            rendered = _render_block_text(block, sources)
+            label = f"<strong>{html.escape(block.heading)}:</strong> " if block.heading else ""
+            output.append(f'<p class="summary">{label}{rendered}</p>')
+            seen_token_sets.append(_quick_tokens(block.text))
 
-    body_fragments = [
-        _render_block_text(
-            StoryContentBlock(block.kind, _strip_digest_prefix(block.text), citations=block.citations),
-            sources,
-        )
-        for block in blocks
-        if block.kind in {"technical_detail", "scientific_detail", "talking_point"}
-    ]
-    for paragraph in _flow_paragraphs(body_fragments):
-        output.append(f"<p>{paragraph}</p>")
+    def _novel_blocks(kind: str) -> list[StoryContentBlock]:
+        kept: list[StoryContentBlock] = []
+        for block in blocks:
+            if block.kind != kind:
+                continue
+            toks = _quick_tokens(block.text)
+            if _overlaps_existing(toks, seen_token_sets):
+                continue
+            seen_token_sets.append(toks)
+            kept.append(block)
+        return kept
+
+    technical = _novel_blocks("technical_detail")
+    if technical:
+        items_html = "".join(f"<li>{_render_point_xhtml(b, sources)}</li>" for b in technical)
+        output.append(f'<section><h3 class="editorial-label">Technical details</h3><ul>{items_html}</ul></section>')
+
+    scientific = _novel_blocks("scientific_detail")
+    if scientific:
+        items_html = "".join(f"<li>{_render_point_xhtml(b, sources)}</li>" for b in scientific)
+        output.append(f'<section><h3 class="editorial-label">Scientific significance</h3><ul>{items_html}</ul></section>')
+
+    talking = _novel_blocks("talking_point")
+    if talking:
+        items_html = "".join(f"<li>{_render_point_xhtml(b, sources)}</li>" for b in talking)
+        output.append(f'<ul class="key-facts">{items_html}</ul>')
 
     for block in blocks:
         if block.kind == "quote":
             output.append(f"<blockquote><p>{_render_block_text(block, sources)}</p></blockquote>")
 
-    context_fragments: list[str] = []
-    for block in blocks:
-        if block.kind in {"perspective", "background", "context"}:
-            context_fragments.append(
-                _render_block_text(
-                    StoryContentBlock(block.kind, _strip_digest_prefix(block.text), citations=block.citations),
-                    sources,
-                )
-            )
-        elif block.kind == "timeline":
+    timeline = [block for block in blocks if block.kind == "timeline"]
+    if timeline:
+        tl_items: list[str] = []
+        for block in timeline:
             date_label = html.escape(block.display_date or "")
             date_attr = f' datetime="{html.escape(block.iso_date, quote=True)}"' if block.iso_date else ""
-            prefix = f"In <time{date_attr}>{date_label}</time>, " if date_label else ""
-            rendered = _render_block_text(block, sources)
-            if prefix and rendered and rendered[0].isupper() and not rendered[:2].isupper():
-                rendered = rendered[0].lower() + rendered[1:]
-            context_fragments.append(f"{prefix}{rendered}")
+            when = f"<time{date_attr}>{date_label}</time> — " if date_label else ""
+            tl_items.append(f"<li>{when}{_render_block_text(block, sources)}</li>")
+        output.append(f'<section class="timeline"><h3 class="editorial-label">Timeline</h3><ol>{"".join(tl_items)}</ol></section>')
 
-    for paragraph in _flow_paragraphs(context_fragments):
-        output.append(f"<p>{paragraph}</p>")
+    perspectives = [block for block in blocks if block.kind == "perspective"]
+    if perspectives:
+        p_html = "".join(f"<p>{_render_point_xhtml(b, sources)}</p>" for b in perspectives)
+        output.append(f'<section><h3 class="editorial-label">Perspectives</h3>{p_html}</section>')
+
+    for block in blocks:
+        if block.kind in {"background", "context"}:
+            heading = block.heading or ("Background" if block.kind == "background" else "Context")
+            head_html = (
+                f'<h3 class="editorial-label">{html.escape(heading)}</h3>'
+                if heading and heading.casefold() != "correction"
+                else ""
+            )
+            output.append(f"<section>{head_html}<p>{_render_block_text(block, sources)}</p></section>")
 
     attribution = _plos_attribution(story)
     if attribution:
         output.append(attribution)
 
-    unique_sources: list[Item] = []
-    seen_hosts: set[str] = set()
-    for item in story.source_items:
-        if not item.canonical_url:
-            continue
-        host = (urlsplit(item.canonical_url).hostname or "").lower().removeprefix("www.")
-        if host in seen_hosts:
-            continue
-        seen_hosts.add(host)
-        unique_sources.append(item)
+    unique_sources = _unique_story_sources(story)
     if unique_sources:
         shown = unique_sources[:3]
         links = [
@@ -372,19 +455,15 @@ def render_story_xhtml(story: Story) -> str:
     return "".join(output)
 
 
-def rendered_story_cost(story: Story) -> tuple[int, str]:
+def rendered_story_cost(story: Story, *, source_name: str | None = None) -> tuple[int, str]:
     """Compute exact CJK-aware reading seconds and XHTML for a Story."""
     body = render_story_xhtml(story)
-    source_name = story.source_items[0].source_name if story.source_items else ""
+    byline = source_name if source_name is not None else (story.source_items[0].source_name if story.source_items else "")
     image = next((img for img in story.image_candidates if img.data), None)
     credit = f"Credit {image.credit}" if image and image.credit else ""
-    full_text = f"{story.title} {source_name} {plain_text(body)} {image.caption if image else ''} {credit} Read original"
+    tail = "" if '<p class="sources">' in body else " Read original"
+    full_text = f"{story.title} {byline} {plain_text(body)} {image.caption if image else ''} {credit}{tail}"
     return estimate_reading_seconds(full_text, words_per_minute=200), body
-
-
-def rendered_story_word_count(story: Story) -> int:
-    _, body = rendered_story_cost(story)
-    return effective_word_count(f"{story.title} {plain_text(body)}")
 
 
 def editorial_information_value(story: Story) -> dict[str, Any]:
@@ -413,6 +492,8 @@ def editorial_information_value(story: Story) -> dict[str, Any]:
 def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, Any]:
     """Clean, general profile relevance scoring for Kagi and research stories."""
     text = " ".join((story.title, *(b.text for b in story.content_blocks if b.kind != "sources")))
+    text_idx = TextIndex.from_text(text)
+    title_idx = TextIndex.from_text(story.title)
     matched_interests: list[dict[str, Any]] = []
 
     for level_name, table, mult in (
@@ -423,17 +504,19 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, Any]:
             if weight <= 0:
                 continue
             vocab = profile_terms(topic)
-            hit = profile_topic_matches(text, topic, title=story.title) or (
-                topic in story.topics and (not story.content_blocks or has_term(text, vocab))
+            hit = profile_topic_matches(
+                text, topic, title=story.title, text_index=text_idx, title_index=title_idx
+            ) or (
+                topic in story.topics and (not story.content_blocks or has_term_indexed(text_idx, vocab))
             )
             context = profile.contextual_interests.get(topic, ())
-            if hit and context and not has_term(text, tuple(context)):
+            if hit and context and not has_term_indexed(text_idx, tuple(context)):
                 hit = False
             if not hit:
                 continue
             if topic == "artificial_intelligence" and not has_ai_mechanism(text, story.title):
                 continue
-            title_hit = has_term(story.title, vocab)
+            title_hit = has_term_indexed(title_idx, vocab)
             contribution = round(weight * mult * (1.35 if title_hit else 0.9), 3)
             matched_interests.append({
                 "interest": topic,
@@ -450,7 +533,7 @@ def profile_relevance(story: Story, profile: ReaderProfile) -> dict[str, Any]:
         places
         and profile.local_information.policy != "none"
         and profile.local_information.appetite > 0
-        and has_term(text, places)
+        and has_term_indexed(text_idx, places)
     )
     local_score = round(0.8 * profile.local_information.appetite, 3) if local_hit else 0.0
 

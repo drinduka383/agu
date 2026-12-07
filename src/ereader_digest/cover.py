@@ -594,34 +594,16 @@ def _vrule(draw: ImageDraw.ImageDraw, x: float, y0: float, y1: float, width: int
     draw.rectangle([left, round(y0), left + max(1, width) - 1, round(y1)], fill=fill)
 
 
-def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
-    """Swiss poster front-page + matte Prishtina topography + balanced white obi band.
-
-    Zero gradients, single unified grotesque family, no rotated date, crisp on 16-level e-ink.
-    """
-    ink = 0
-    paper = 255
-    # True E-Ink Level 0 matte black: immune to 4-bit truncation cliffs (0..15 -> L0),
-    # cannot undershoot below zero, and renders with zero dither speckles.
-    field = 0
-    u = min(float(w), float(h) * 0.75)
-    small = u < 520.0
-    # Align the dark->white obi seam to an 8 px JPEG MCU block boundary so lossy sync
-    # thumbnails never ring across the horizon.
-    hy = max(8, min(h - 24, round(h * 0.705 / 8.0) * 8))
-    pad = max(8, round(w * 0.07))
-
-    canvas = Image.new("L", (w, h), paper)
-
-    # 1. Flat matte upper field + full 15 m Prishtina relief with pronounced 75 m index ridges.
-    # Use 4x supersampling + exact BOX area averaging (strictly non-negative kernel, zero
-    # Lanczos ringing halos) and exact Carta 16-level gray targets (0 / 51 / 119 / 255).
+@lru_cache(maxsize=8)
+def _render_prishtina_field(w: int, hy: int, u_int: int, small: bool) -> Image.Image:
+    """Render and cache the static 4x-supersampled BOX-averaged Prishtina relief layer."""
     ss = 4
-    fl = Image.new("L", (w * ss, hy * ss), field)
+    fl = Image.new("L", (w * ss, hy * ss), 0)
     fd = ImageDraw.Draw(fl)
     side = max(float(w), float(hy)) * 1.10 * ss
     ox = (w * ss - side) / 2.0
     oy = (hy * ss - side) / 2.0 + hy * ss * 0.04
+    u = float(u_int)
     if small:
         maj_w = max(4, round(u * 0.0022 * 2.0 * ss))
         min_w = max(2, round(u * 0.0011 * 1.6 * ss))
@@ -651,7 +633,25 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
             width=maj_w,
             joint="curve",
         )
-    canvas.paste(fl.resize((w, hy), Image.Resampling.BOX), (0, 0))
+    return fl.resize((w, hy), Image.Resampling.BOX)
+
+
+def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
+    """Swiss poster front-page + matte Prishtina topography + balanced white obi band.
+
+    Zero gradients, single unified grotesque family, no rotated date, crisp on 16-level e-ink.
+    """
+    ink = 0
+    paper = 255
+    u = min(float(w), float(h) * 0.75)
+    small = u < 520.0
+    # Align the dark->white obi seam to an 8 px JPEG MCU block boundary so lossy sync
+    # thumbnails never ring across the horizon.
+    hy = max(8, min(h - 24, round(h * 0.705 / 8.0) * 8))
+    pad = max(8, round(w * 0.07))
+
+    canvas = Image.new("L", (w, h), paper)
+    canvas.paste(_render_prishtina_field(w, hy, round(u), small), (0, 0))
     draw = ImageDraw.Draw(canvas)
 
     # 2. Full-width oversized 'agu' poster wordmark at top of matte field
@@ -992,7 +992,7 @@ def render_cover_png(
     """Render a lossless 300 PPI monochrome e-ink edition cover as PNG bytes (for EPUB)."""
     image = _render_cover_image(info, width, height, style=style)
     buffer = BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
+    image.save(buffer, format="PNG", compress_level=6)
     return buffer.getvalue()
 
 

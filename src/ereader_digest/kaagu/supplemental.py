@@ -20,10 +20,9 @@ import httpx
 
 from ..http_client import fetch_bytes, safe_error
 from ..models import Item, PresentationOption, Story, StoryContentBlock, StoryProvenance
-from .adapter import KagiCorpus, canonical_source_url, load_snapshot, merge_category_duplicates
+from .adapter import canonical_source_url
 
 SNAPSHOT_SCHEMA = 1
-COMBINED_SCHEMA = 1
 _REPO_CONFIG = Path(__file__).resolve().parents[3] / "config" / "kaagu-supplemental.toml"
 _PACKAGED_CONFIG = Path(__file__).resolve().with_name("default_supplemental.toml")
 DEFAULT_CONFIG = _REPO_CONFIG if _REPO_CONFIG.is_file() else _PACKAGED_CONFIG
@@ -112,14 +111,11 @@ def _story(
         provider, record_id, group_id, group_label, canonical, None, captured_at,
         record_type, metadata,
     )
-    story = Story(
+    return Story(
         _stable_story_id(provider, record_id), title, (source,), topics, (), "global", 1,
         2 if blocks else 1, (PresentationOption("standard", 1),),
         content_blocks=blocks, provenance=(provenance,),
     )
-    from ..story_render import rendered_story_cost
-    seconds, _ = rendered_story_cost(story)
-    return replace(story, options=(PresentationOption("standard", seconds),))
 
 
 def normalize_arxiv_records(raw: bytes, query_id: str, captured_at: datetime) -> tuple[Story, ...]:
@@ -696,43 +692,6 @@ async def _capture(
     staging.rename(destination)
 
 
-def capture_supplemental_snapshot(
-    kagi_snapshot: Path, *, config_path: Path = DEFAULT_CONFIG,
-    captured_at: datetime | None = None, request_delay: float = 3.0,
-) -> Path:
-    """Capture configured direct sources beside one Kagi snapshot."""
-    root = Path(kagi_snapshot)
-    destination = root / "supplemental"
-    combined_manifest = root / "combined_manifest.json"
-    if not (root / "manifest.json").is_file():
-        raise ValueError("capture Kagi before adding supplemental source responses")
-    if destination.exists() or combined_manifest.exists():
-        raise FileExistsError(f"combined snapshot already exists: {root}")
-    captured = captured_at or datetime.now(UTC)
-    if captured.tzinfo is None:
-        captured = captured.replace(tzinfo=UTC)
-    config = _load_config(Path(config_path))
-    root.mkdir(parents=True, exist_ok=True)
-    staging = destination.with_name(destination.name + ".tmp")
-    try:
-        asyncio.run(_capture(destination, config, captured.astimezone(UTC), request_delay))
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    direct_manifest = destination / "manifest.json"
-    combined = {
-        "schema": COMBINED_SCHEMA, "kind": "kaagu-combined-corpus",
-        "kagi_manifest_sha256": _sha256((root / "manifest.json").read_bytes()),
-        "supplemental_path": "supplemental",
-        "supplemental_manifest_sha256": _sha256(direct_manifest.read_bytes()),
-        "providers": list(PROVIDERS),
-    }
-    manifest_tmp = combined_manifest.with_suffix(".json.tmp")
-    manifest_tmp.write_bytes(_json_bytes(combined))
-    manifest_tmp.replace(combined_manifest)
-    return root
-
-
 def capture_standalone_supplemental_snapshot(
     destination: Path, *, config_path: Path = DEFAULT_CONFIG,
     captured_at: datetime | None = None, request_delay: float = 3.0,
@@ -816,146 +775,3 @@ def load_supplemental_snapshot(path: Path) -> SupplementalSnapshot:
         "requests": manifest.get("responses", []),
     }
     return SupplementalSnapshot(unique, diagnostics)
-
-
-def _provider_and_urls(story: Story) -> tuple[set[str], set[str]]:
-    providers = {entry.source_system for entry in story.provenance}
-    urls = {url for item in story.source_items if (url := canonical_source_url(item.canonical_url))}
-    return providers, urls
-
-
-def _story_doi(story: Story) -> str | None:
-    for provenance in story.provenance:
-        doi = _normalize_doi(dict(provenance.record_metadata).get("doi"))
-        if doi:
-            return doi
-    return None
-
-
-def _merge_exact_doi_duplicates(stories: tuple[Story, ...]) -> tuple[tuple[Story, ...], list[dict[str, object]]]:
-    groups: dict[str, list[Story]] = {}
-    for story in stories:
-        doi = _story_doi(story)
-        if doi:
-            groups.setdefault(doi, []).append(story)
-
-    replaced_ids: set[str] = set()
-    replacements: dict[str, Story] = {}
-    decisions = []
-    for doi, group in groups.items():
-        providers = {entry.source_system for story in group for entry in story.provenance}
-        if len(group) < 2 or not {"plos", "pubmed"}.issubset(providers):
-            continue
-        plos = next((story for story in group if any(
-            entry.source_system == "plos" for entry in story.provenance)), None)
-        pubmed = next((story for story in group if any(
-            entry.source_system == "pubmed" for entry in story.provenance)), None)
-        if plos is None or pubmed is None:
-            continue
-        # Keep one source's complete abstract; never concatenate alternate copies.
-        primary = plos if plos.content_blocks else pubmed
-        ordered = sorted(group, key=lambda story: (story.id != primary.id, story.id))
-        source_items = tuple({item.key: item for story in ordered for item in story.source_items}.values())
-        provenance = tuple({
-            (entry.source_system, entry.record_id): entry
-            for story in ordered for entry in story.provenance
-        }.values())
-        merged = replace(
-            primary, source_items=source_items,
-            provenance=provenance,
-            topics=tuple(dict.fromkeys(topic for story in ordered for topic in story.topics)),
-        )
-        for story in group:
-            replaced_ids.add(story.id)
-        replacements[primary.id] = merged
-        decisions.append({
-            "doi": doi, "basis": "exact normalized DOI",
-            "story_ids": sorted(story.id for story in group),
-            "providers": sorted(providers), "merged": True,
-            "retained_story_id": primary.id,
-            "abstract_provider": "plos" if primary is plos else "pubmed",
-            "abstracts_combined": False,
-        })
-    result = []
-    for story in stories:
-        if story.id in replacements:
-            result.append(replacements[story.id])
-        elif story.id not in replaced_ids:
-            result.append(story)
-    return tuple(result), decisions
-
-
-def _possible_duplicates(stories: tuple[Story, ...]) -> list[dict[str, object]]:
-    found = []
-    for index, left in enumerate(stories):
-        left_providers, left_urls = _provider_and_urls(left)
-        for right in stories[index + 1:]:
-            right_providers, right_urls = _provider_and_urls(right)
-            shared = sorted(left_urls & right_urls)
-            left_doi, right_doi = _story_doi(left), _story_doi(right)
-            same_doi = left_doi is not None and left_doi == right_doi
-            cross_provider = left_providers != right_providers and not (left_providers & right_providers)
-            if cross_provider and (shared or same_doi):
-                exact_paper_duplicate = same_doi and {"plos", "pubmed"}.issubset(
-                    left_providers | right_providers
-                )
-                found.append({
-                    "left_title": left.title, "left_providers": sorted(left_providers),
-                    "right_title": right.title, "right_providers": sorted(right_providers),
-                    "shared_source_urls": shared, "shared_dois": [left_doi] if same_doi else [],
-                    "merged": exact_paper_duplicate,
-                    "reason": ("exact DOI merged without combining abstracts" if exact_paper_duplicate
-                               else "same canonical source evidence; existing merge requires two shared URLs"),
-                })
-    return found
-
-
-def load_combined_snapshot(path: Path) -> tuple[KagiCorpus, dict[str, object]]:
-    """Load Kagi and optional direct records from checksummed data only."""
-    root = Path(path)
-    corpus = load_snapshot(root)
-    kagi_manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-    kagi_capture = _parse_time(kagi_manifest.get("captured_at"))
-    kagi_diagnostics = {
-        "kagi_batch_id": corpus.batch_id,
-        "kagi_batch_created_at": corpus.created_at.isoformat(),
-        "kagi_captured_at": kagi_capture.isoformat() if kagi_capture else None,
-    }
-    combined_path = root / "combined_manifest.json"
-    if not combined_path.is_file():
-        return corpus, kagi_diagnostics
-    combined = json.loads(combined_path.read_text(encoding="utf-8"))
-    if combined.get("schema") != COMBINED_SCHEMA or combined.get("kind") != "kaagu-combined-corpus":
-        raise ValueError("unsupported combined Ka’agu snapshot")
-    if _sha256((root / "manifest.json").read_bytes()) != combined.get("kagi_manifest_sha256"):
-        raise ValueError("combined snapshot Kagi manifest checksum mismatch")
-    relative = Path(str(combined.get("supplemental_path", "")))
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError("combined snapshot supplemental path is unsafe")
-    direct_root = root / relative
-    direct_manifest = direct_root / "manifest.json"
-    if _sha256(direct_manifest.read_bytes()) != combined.get("supplemental_manifest_sha256"):
-        raise ValueError("combined snapshot supplemental manifest checksum mismatch")
-    direct = load_supplemental_snapshot(direct_root)
-    combined_stories = (*corpus.stories, *direct.stories)
-    possible = _possible_duplicates(combined_stories)
-    deduplicated, duplicate_decisions = _merge_exact_doi_duplicates(combined_stories)
-    merged = merge_category_duplicates(deduplicated)
-    from ..story_render import rendered_story_cost
-    merged = tuple(replace(story, options=(PresentationOption("standard", rendered_story_cost(story)[0]),))
-                   for story in merged)
-    counts = Counter()
-    for story in merged:
-        for provider in {entry.source_system for entry in story.provenance}:
-            counts[provider] += 1
-    diagnostics = {
-        **direct.diagnostics,
-        **kagi_diagnostics,
-        "configured_providers": combined.get("providers", []),
-        "kagi_story_count": len(corpus.stories),
-        "combined_normalized_story_count": len(merged),
-        "stories_by_provider_after_cross_source_merge": dict(counts),
-        "probable_cross_provider_duplicates": possible,
-        "publication_duplicate_decisions": duplicate_decisions,
-    }
-    return replace(corpus, stories=merged), diagnostics

@@ -595,7 +595,8 @@ priority = 2
     assert r3["story_count"] == 2
     assert all(s["continuity"] == "material_update" for s in r3["selected_stories"])
     with ZipFile(r3["epub_path"]) as zf:
-        local_xhtml = zf.read("EPUB/section-001-local.xhtml").decode("utf-8")
+        local_name = next(n for n in zf.namelist() if n.endswith("-local.xhtml"))
+        local_xhtml = zf.read(local_name).decode("utf-8")
         assert '<p class="editorial-label">Update</p>' in local_xhtml
         assert "break-after: avoid" in zf.read("EPUB/style.css").decode("utf-8")
 

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import hashlib
 from datetime import date, datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,16 +137,6 @@ class ReaderProfile:
     enabled_providers: tuple[str, ...] = ()
 
 
-class StoryCorpus(Protocol):
-    """Provider-neutral normalized records accepted by the editorial engine."""
-
-    batch_id: str
-    created_at: datetime
-    categories: tuple[tuple[str, str], ...]
-    stories: tuple[Story, ...]
-    snapshot_path: Path
-
-
 @dataclass(frozen=True, slots=True)
 class PresentationOption:
     """A costed editorial option, not a promise that abridged prose exists."""
@@ -224,14 +214,6 @@ class Story:
         # Repeated reporting must not refresh an old event. Actual updates need
         # an explicit, reviewed update timestamp in a later source adapter.
         return min(item.published_at or item.first_seen_at for item in self.source_items)
-
-
-@dataclass(frozen=True, slots=True)
-class EditionItem:
-    story: Story
-    section: str
-    presentation_depth: Literal["brief", "standard", "deep"]
-    estimated_reading_seconds: int
 
 
 @dataclass(frozen=True, slots=True)

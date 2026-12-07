@@ -21,9 +21,10 @@ from .config import _feed, load_reader_profile
 from .continuity import multilingual_update_claims, new_update_claims, title_tokens, token_jaccard
 from .discovery import (
     Budgets,
+    TextIndex,
     capture as capture_discovery,
     compile_plan,
-    has_term,
+    has_term_indexed,
     normalize_snapshot,
     profile_topic_matches,
     terms as profile_terms,
@@ -45,7 +46,6 @@ from .kaagu.supplemental import (
     load_supplemental_snapshot,
 )
 from .story_render import (
-    _AI_MECHANISM,
     editorial_information_value,
     has_ai_mechanism,
     matches_exclusion_term as _matches_exclusion_term,
@@ -54,6 +54,7 @@ from .story_render import (
     rendered_story_cost,
     source_text_is_reusable,
     story_from_signal,
+    story_source_label,
 )
 from .kobo_sync import KoboSyncStore
 from .models import (
@@ -851,7 +852,8 @@ def _story_to_candidate(
     working_story = story
     if strict_licensed_text and provider_kind == "research" and not source_text_is_reusable(provider, metadata):
         working_story = replace(story, content_blocks=(), image_candidates=())
-    cost, body_xhtml = rendered_story_cost(working_story)
+    source_name = story_source_label(working_story, provider_kind)
+    cost, body_xhtml = rendered_story_cost(working_story, source_name=source_name)
     body_plain = plain_text(body_xhtml)
     language = (
         normalize_language_tag(working_story.language)
@@ -863,8 +865,6 @@ def _story_to_candidate(
         if item.canonical_url and (canon := canonical_source_url(item.canonical_url))
     }))
     canonical = urls[0] if urls else None
-    rep = working_story.source_items[0] if working_story.source_items else None
-    source_name = rep.source_name if rep else provider
     section = (
         next((p.group_label for p in working_story.provenance if p.group_label), None)
         if provider_kind == "kagi"
@@ -1103,40 +1103,25 @@ def load_unified_snapshot(
     return candidates, prior_state, meta
 
 
-def _candidates_overlap(left: UnifiedCandidate, right: UnifiedCandidate) -> bool:
-    if left.doi and right.doi and left.doi.casefold() == right.doi.casefold():
-        return True
-    left_urls = {norm for url in (left.canonical_url, *left.source_urls) if (norm := dedupe_url_key(url))}
-    right_urls = {norm for url in (right.canonical_url, *right.source_urls) if (norm := dedupe_url_key(url))}
-    if left_urls and right_urls and (left_urls & right_urls):
-        return True
-    if left.published_at and right.published_at:
-        if abs((left.published_at - right.published_at).total_seconds()) > 48 * 3600:
-            return False
-    lt = title_tokens(left.title)
-    rt = title_tokens(right.title)
-    shared = len(lt & rt)
-    if shared >= 3 and (token_jaccard(lt, rt) >= 0.60 or shared / min(len(lt), len(rt)) >= 0.75):
-        return True
-    return False
-
-
 def deduplicate_candidates(
     candidates: list[UnifiedCandidate],
     preferred_languages: tuple[str, ...],
 ) -> tuple[list[UnifiedCandidate], list[dict[str, Any]]]:
-    """Merge cross-provider duplicates while preserving original-language voice and freshness."""
+    """Merge cross-provider duplicates via connected components (permutation-invariant)."""
     preferred_non_en = {_base_lang(lang) for lang in preferred_languages if _base_lang(lang) != "en"}
+    n = len(candidates)
+    if n <= 1:
+        return list(candidates), []
 
-    # Precompute normalized identity keys once (O(N)) and use inverted posting lists
-    # to avoid O(N^2) pairwise token comparisons across large multi-provider snapshots.
-    groups: list[list[UnifiedCandidate]] = []
-    group_meta: list[list[tuple[str | None, set[str], set[str], float | None]]] = []
-    by_doi: dict[str, set[int]] = {}
-    by_url: dict[str, set[int]] = {}
-    by_token: dict[str, set[int]] = {}
+    dois: list[str | None] = []
+    urls_list: list[set[str]] = []
+    tokens_list: list[frozenset[str]] = []
+    timestamps: list[float | None] = []
+    by_doi: dict[str, list[int]] = {}
+    by_url: dict[str, list[int]] = {}
+    by_token: dict[str, list[int]] = {}
 
-    for candidate in candidates:
+    for idx, candidate in enumerate(candidates):
         c_doi = candidate.doi.casefold() if candidate.doi else None
         c_urls = {
             norm
@@ -1145,61 +1130,70 @@ def deduplicate_candidates(
         }
         c_tokens = title_tokens(candidate.title)
         c_ts = candidate.published_at.timestamp() if candidate.published_at else None
-
-        candidate_group_ids: set[int] = set()
-        if c_doi and c_doi in by_doi:
-            candidate_group_ids.update(by_doi[c_doi])
-        for url_key in c_urls:
-            if url_key in by_url:
-                candidate_group_ids.update(by_url[url_key])
-        if len(c_tokens) >= 3:
-            token_hits: Counter[int] = Counter()
-            for tok in c_tokens:
-                for gid in by_token.get(tok, ()):
-                    token_hits[gid] += 1
-            for gid, hits in token_hits.items():
-                if hits >= 3:
-                    candidate_group_ids.add(gid)
-
-        matched_gid: int | None = None
-        for gid in sorted(candidate_group_ids):
-            for m_doi, m_urls, m_tokens, m_ts in group_meta[gid]:
-                if c_doi and m_doi and c_doi == m_doi:
-                    matched_gid = gid
-                    break
-                if c_urls and m_urls and (c_urls & m_urls):
-                    matched_gid = gid
-                    break
-                if c_ts is not None and m_ts is not None and abs(c_ts - m_ts) > 48 * 3600:
-                    continue
-                shared = len(c_tokens & m_tokens)
-                if shared >= 3 and (
-                    token_jaccard(c_tokens, m_tokens) >= 0.60
-                    or shared / min(len(c_tokens), len(m_tokens)) >= 0.75
-                ):
-                    matched_gid = gid
-                    break
-            if matched_gid is not None:
-                break
-
-        if matched_gid is None:
-            matched_gid = len(groups)
-            groups.append([candidate])
-            group_meta.append([(c_doi, c_urls, c_tokens, c_ts)])
-        else:
-            groups[matched_gid].append(candidate)
-            group_meta[matched_gid].append((c_doi, c_urls, c_tokens, c_ts))
-
+        dois.append(c_doi)
+        urls_list.append(c_urls)
+        tokens_list.append(c_tokens)
+        timestamps.append(c_ts)
         if c_doi:
-            by_doi.setdefault(c_doi, set()).add(matched_gid)
+            by_doi.setdefault(c_doi, []).append(idx)
         for url_key in c_urls:
-            by_url.setdefault(url_key, set()).add(matched_gid)
+            by_url.setdefault(url_key, []).append(idx)
+        if len(c_tokens) >= 3:
+            for tok in c_tokens:
+                by_token.setdefault(tok, []).append(idx)
+
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    for idxs in by_doi.values():
+        first = idxs[0]
+        for other in idxs[1:]:
+            _union(first, other)
+    for idxs in by_url.values():
+        first = idxs[0]
+        for other in idxs[1:]:
+            _union(first, other)
+
+    for i in range(n):
+        c_tokens = tokens_list[i]
+        if len(c_tokens) < 3:
+            continue
+        shared_counts: Counter[int] = Counter()
         for tok in c_tokens:
-            by_token.setdefault(tok, set()).add(matched_gid)
+            for j in by_token[tok]:
+                if j > i:
+                    shared_counts[j] += 1
+        c_ts = timestamps[i]
+        for j, shared in shared_counts.items():
+            if shared < 3 or _find(i) == _find(j):
+                continue
+            m_ts = timestamps[j]
+            if c_ts is not None and m_ts is not None and abs(c_ts - m_ts) > 48 * 3600:
+                continue
+            m_tokens = tokens_list[j]
+            if token_jaccard(c_tokens, m_tokens) >= 0.60 or shared / min(len(c_tokens), len(m_tokens)) >= 0.75:
+                _union(i, j)
+
+    grouped: dict[int, list[UnifiedCandidate]] = {}
+    for idx, candidate in enumerate(candidates):
+        grouped.setdefault(_find(idx), []).append(candidate)
 
     merged: list[UnifiedCandidate] = []
     merge_notes: list[dict[str, Any]] = []
-    for group in groups:
+    for group in grouped.values():
         if len(group) == 1:
             merged.append(group[0])
             continue
@@ -1216,9 +1210,9 @@ def deduplicate_candidates(
 
         winner = max(group, key=_winner_key)
         all_urls = tuple(sorted({url for member in group for url in (member.canonical_url, *member.source_urls) if url}))
-        all_providers = tuple(dict.fromkeys(member.provider for member in group))
+        all_providers = tuple(sorted({member.provider for member in group}))
         fresh = any(member.fresh_since_kagi_batch for member in group)
-        doi = winner.doi or next((member.doi for member in group if member.doi), None)
+        doi = winner.doi or next((member.doi for member in sorted(group, key=lambda m: m.story_key) if member.doi), None)
         merged_candidate = replace(
             winner,
             source_urls=all_urls,
@@ -1238,9 +1232,9 @@ def deduplicate_candidates(
 
 
 def _local_civic_adjustment(
-    text: str,
+    text_idx: TextIndex,
     *,
-    title: str,
+    title_idx: TextIndex,
     is_local: bool,
     local_hit: bool,
     profile: ReaderProfile,
@@ -1252,14 +1246,14 @@ def _local_civic_adjustment(
     if (is_local or local_hit) and profile.local_information.useful_categories:
         for category in profile.local_information.useful_categories:
             vocab = _LOCAL_USEFUL_CATEGORY_TERMS.get(category, (category.replace("_", " "),))
-            if has_term(title, vocab):
+            if has_term_indexed(title_idx, vocab):
                 useful_hit = True
                 title_useful_hit = True
                 break
-            if has_term(text, vocab):
+            if has_term_indexed(text_idx, vocab):
                 useful_hit = True
-    partisan_title = has_term(title, _PARTISAN_POLITICS_TERMS)
-    partisan_text = partisan_title or has_term(text, _PARTISAN_POLITICS_TERMS)
+    partisan_title = has_term_indexed(title_idx, _PARTISAN_POLITICS_TERMS)
+    partisan_text = partisan_title or has_term_indexed(text_idx, _PARTISAN_POLITICS_TERMS)
     if (
         profile.broad_interests.get("politics_government", 1) == 0
         and not has_specific_match
@@ -1280,6 +1274,8 @@ def _local_civic_adjustment(
 
 def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple[float, list[str]]:
     text = f"{candidate.title} {candidate.plain_text}"
+    text_idx = TextIndex.from_text(text)
+    title_idx = TextIndex.from_text(candidate.title)
     contributions: list[tuple[float, str, bool]] = []
     seen_topics: set[str] = set()
     specific_table = profile.specific_interests or profile.interests
@@ -1292,15 +1288,15 @@ def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple
             if weight <= 0 or topic in seen_topics:
                 continue
             vocab = profile_terms(topic)
-            if not profile_topic_matches(text, topic, title=candidate.title):
+            if not profile_topic_matches(text, topic, title=candidate.title, text_index=text_idx, title_index=title_idx):
                 continue
             context = profile.contextual_interests.get(topic, ())
-            if context and not has_term(text, tuple(context)):
+            if context and not has_term_indexed(text_idx, tuple(context)):
                 continue
             if topic == "artificial_intelligence" and not has_ai_mechanism(text, candidate.title):
                 continue
             seen_topics.add(topic)
-            title_hit = has_term(candidate.title, vocab)
+            title_hit = has_term_indexed(title_idx, vocab)
             contribution = round(weight * mult * (1.35 if title_hit else 0.9), 3)
             contributions.append((contribution, topic, is_specific))
 
@@ -1346,7 +1342,7 @@ def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple
     local_hit = bool(
         local_allowed
         and (
-            (places and has_term(text, places))
+            (places and has_term_indexed(text_idx, places))
             or (candidate.is_local and is_non_english)
         )
     )
@@ -1356,8 +1352,8 @@ def _profile_boost(candidate: UnifiedCandidate, profile: ReaderProfile) -> tuple
         local_score = 0.8 * profile.local_information.appetite
 
     civic_adj, useful_hit = _local_civic_adjustment(
-        text,
-        title=candidate.title,
+        text_idx,
+        title_idx=title_idx,
         is_local=candidate.is_local,
         local_hit=local_hit,
         profile=profile,
@@ -1427,8 +1423,8 @@ def _score_candidate(
             and profile.local_information.appetite > 0
         )
         civic_adj, useful_hit = _local_civic_adjustment(
-            f"{candidate.title} {candidate.plain_text}",
-            title=candidate.title,
+            TextIndex.from_text(f"{candidate.title} {candidate.plain_text}"),
+            title_idx=TextIndex.from_text(candidate.title),
             is_local=candidate.is_local,
             local_hit=local_hit,
             profile=profile,
@@ -1467,17 +1463,6 @@ def _score_candidate(
     return False, 0.0, "no_profile_interest_match", []
 
 
-def _section_order_key(section: str) -> tuple[int, str]:
-    lowered = section.casefold()
-    if lowered in {"local", "city", "regional"}:
-        return (0, lowered)
-    if lowered in {"world", "world news", "news"}:
-        return (1, lowered)
-    if lowered in {"research & releases", "curiosities", "science", "technology", "tech"}:
-        return (3, lowered)
-    return (2, lowered)
-
-
 def compose_unified(
     candidates: list[UnifiedCandidate],
     config: AguConfig,
@@ -1486,7 +1471,7 @@ def compose_unified(
     now: datetime,
     issue_date: Any,
 ) -> tuple[Edition, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int]:
-    """Filter, score, deduplicate, and pack stories into a finite multilingual Edition."""
+    """Filter, score, deduplicate, and pack stories organically into a finite multilingual Edition."""
     allowed_langs = {_base_lang(lang) for lang in (*config.edition.languages, *config.profile.languages)}
     deduped, merge_notes = deduplicate_candidates(candidates, config.edition.languages)
 
@@ -1553,10 +1538,14 @@ def compose_unified(
                 continue
             decision["continuity"] = "material_update"
             decision["prior_story_key"] = prior_key
+            updated_body = '<p class="editorial-label">Update</p>' + candidate.body_xhtml
+            updated_seconds = max(candidate.reading_seconds, estimate_reading_seconds(f"Update {candidate.title} {candidate.plain_text}", words_per_minute=200))
+            decision["reading_seconds"] = updated_seconds
             working = replace(
                 candidate,
                 story_key=prior_key,
-                body_xhtml='<p class="editorial-label">Update</p>' + candidate.body_xhtml,
+                body_xhtml=updated_body,
+                reading_seconds=updated_seconds,
             )
 
         admitted, score, reason, matched_topics = _score_candidate(working, config.profile, now)
@@ -1601,38 +1590,43 @@ def compose_unified(
     research_provider_cap = 1 if len(research_providers_in_pool) >= 2 else config.edition.max_per_feed
     has_substantive_pool = any(score >= _PASS1_MIN_SCORE for score, _, _ in evaluated)
 
-    def _try_admit(candidate: UnifiedCandidate, decision: dict[str, Any]) -> bool:
-        nonlocal used_seconds
+    # Organic, quota-free selection: strongest personalized + evidence-dense stories win.
+    # No per-section quotas; soft target allows standout stories up to maximum_seconds.
+    for score, candidate, decision in evaluated:
         if candidate.story_key in selected_keys:
-            return False
+            continue
         if candidate.reading_seconds > article_cap_seconds:
             decision["status"] = "too_long"
             decision["reason"] = f"exceeds single-article morning cap ({article_cap_seconds}s)"
-            return False
+            continue
+        if has_substantive_pool and score < 4.5:
+            decision["status"] = "filtered_low_score"
+            decision["reason"] = "below edition quality floor (underfill preferred over filler)"
+            continue
         if candidate.provider_kind == "feed" and feed_counts[candidate.source_id] >= config.edition.max_per_feed:
             decision["status"] = "capped_feed"
             decision["reason"] = f"reached max_per_feed ({config.edition.max_per_feed})"
-            return False
+            continue
         if (
             candidate.provider_kind == "research"
             and research_provider_counts[candidate.source_id] >= research_provider_cap
         ):
             decision["status"] = "capped_provider"
             decision["reason"] = f"reached research provider diversity cap ({research_provider_cap})"
-            return False
+            continue
         if section_counts[candidate.section] >= config.edition.max_per_section:
             decision["status"] = "capped_section"
             decision["reason"] = f"reached max_per_section ({config.edition.max_per_section})"
-            return False
+            continue
         cost = candidate.reading_seconds
         if used_seconds + cost > maximum_seconds:
             decision["status"] = "over_budget"
             decision["reason"] = "exceeds maximum reading-time budget"
-            return False
-        if used_seconds >= target_seconds:
+            continue
+        if used_seconds >= target_seconds and score < 6.5:
             decision["status"] = "budget_full"
             decision["reason"] = "target reading-time budget reached"
-            return False
+            continue
 
         used_seconds += cost
         selected_keys.add(candidate.story_key)
@@ -1644,55 +1638,28 @@ def compose_unified(
         decision["selected"] = True
         decision["status"] = "selected"
         selected_rows.append((candidate, decision))
-        return True
 
-    # Pass 1: give each section with a genuinely relevant lead story a fair first slot.
-    # Readers with high local appetite (>= 2) get their best qualifying local story reserved first.
-    seen_sections: set[str] = set()
-    if (
+    # Organic flow: order sections by their highest-scoring story so today's strongest
+    # topic leads naturally and same-section stories sit together without alphabetical slots.
+    # Grounding local opener applies only when a strong local story organically made the cut.
+    section_best: dict[str, float] = {}
+    for candidate, decision in selected_rows:
+        sec_score = float(decision.get("score", 0.0))
+        if candidate.section not in section_best or sec_score > section_best[candidate.section]:
+            section_best[candidate.section] = sec_score
+    prioritize_local = (
         config.profile.local_information.policy != "none"
         and config.profile.local_information.appetite >= 2
-    ):
-        for score, candidate, decision in evaluated:
-            if has_substantive_pool and score < _PASS1_MIN_SCORE:
-                continue
-            if not (candidate.is_local or candidate.section.casefold() == "local"):
-                continue
-            if _try_admit(candidate, decision):
-                seen_sections.add(candidate.section.casefold())
-                break
-
-    for score, candidate, decision in evaluated:
-        if has_substantive_pool and score < _PASS1_MIN_SCORE:
-            continue
-        sec_key = candidate.section.casefold()
-        if sec_key in seen_sections:
-            continue
-        if _try_admit(candidate, decision):
-            seen_sections.add(sec_key)
-
-    # Pass 2: fill remaining finite reading budget by strongest overall score without low-value filler.
-    for score, candidate, decision in evaluated:
-        if candidate.reading_seconds > article_cap_seconds:
-            if decision["status"] == "eligible":
-                decision["status"] = "too_long"
-                decision["reason"] = f"exceeds single-article morning cap ({article_cap_seconds}s)"
-            continue
-        if has_substantive_pool and score < 4.5:
-            if decision["status"] == "eligible":
-                decision["status"] = "filtered_low_score"
-                decision["reason"] = "below edition quality floor (underfill preferred over filler)"
-            continue
-        _try_admit(candidate, decision)
-
-    # Calm section ordering: Local -> World/News -> Custom feed sections -> Research & Releases
-    selected_rows.sort(
-        key=lambda pair: (
-            _section_order_key(pair[0].section),
-            -float(pair[1].get("score", 0.0)),
-            pair[0].story_key,
-        )
     )
+
+    def _organic_order_key(pair: tuple[UnifiedCandidate, dict[str, Any]]) -> tuple[int, float, str, float, str]:
+        cand, dec = pair
+        sec = cand.section
+        best = section_best[sec]
+        is_local_lead = int(prioritize_local and sec.casefold() == "local" and best >= 5.0)
+        return (0 if is_local_lead else 1, -best, sec.casefold(), -float(dec.get("score", 0.0)), cand.story_key)
+
+    selected_rows.sort(key=_organic_order_key)
 
     items: list[Item] = []
     ledger_stories: list[dict[str, Any]] = []
