@@ -1,10 +1,11 @@
 """Editorial e-ink cover generation for agu (Kobo Sync & preview).
 
 Primary style (``aperture``):
-    Pre-dawn pure monochrome black -> strict white gradient dissolving into an
-    unruled pure white Japanese paper *obi* band, overlaid edge-to-edge with
-    strictly white 15 m NASA SRTM topographic contours of the full Prishtina
-    urban basin (Dragodan, Center, Dardania, Veternik, Bregu i Diellit, Gërmia).
+    Flat matte monochrome upper field overlaid with restrained 75 m NASA SRTM
+    topographic contours of the Prishtina basin, full-width oversized ``agu``
+    poster wordmark, optically centered ``Morning Edition`` / ``No. XXX``
+    lockup, and an unruled pure-white Japanese *obi* band with balanced
+    Swiss-poster typography and an upright date column (zero gradients).
 
 Alternate / fallback style (``broadsheet``):
     Asymmetric Swiss-Japanese editorial serif broadsheet with a double-ruled
@@ -19,12 +20,13 @@ from functools import lru_cache
 from importlib import resources
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 from xml.etree import ElementTree as ET
 import zipfile
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 COVER_STYLES = ("aperture", "broadsheet")
 
@@ -40,12 +42,30 @@ _WEEKDAYS_UPPER = (
     "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY",
 )
 
-# Cross-platform font search paths prioritizing Swiss neo-grotesque, crisp
-# monospace, and editorial serif typefaces on Raspberry Pi / Debian, Ubuntu,
-# macOS, and Windows.
-_SANS_BOLD_CANDIDATES = (
-    "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+_LOCAL_WIN_FONTS = (
+    Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "Windows" / "Fonts"
+    if os.environ.get("LOCALAPPDATA")
+    else None
+)
+
+
+def _win_user_font(filename: str) -> tuple[str, ...]:
+    if _LOCAL_WIN_FONTS is None:
+        return ()
+    return (str(_LOCAL_WIN_FONTS / filename),)
+
+
+# Cross-platform font search paths prioritizing one unified grotesque family (Inter)
+# across Raspberry Pi / Debian, Ubuntu, macOS, and Windows.
+_SANS_DISPLAY_BOLD_CANDIDATES = (
+    "/usr/share/fonts/opentype/inter/InterDisplay-Bold.otf",
+    "/usr/share/fonts/truetype/inter/InterDisplay-Bold.ttf",
     "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
+    "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+    *_win_user_font("InterDisplay-Bold.otf"),
+    *_win_user_font("Inter-Bold.otf"),
+    *_win_user_font("Inter-SemiBold.otf"),
+    "C:/Windows/Fonts/HelveticaNeueBold.otf",
     "/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Bold.ttf",
     "/usr/share/fonts/opentype/ibm-plex/IBMPlexSans-Bold.otf",
     "/usr/share/fonts/opentype/urw-base35/NimbusSans-Bold.otf",
@@ -57,9 +77,48 @@ _SANS_BOLD_CANDIDATES = (
     "C:/Windows/Fonts/arialbd.ttf",
     "C:/Windows/Fonts/segoeuib.ttf",
 )
+_SANS_BOLD_CANDIDATES = (
+    "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
+    "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+    "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+    "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
+    *_win_user_font("Inter-Bold.otf"),
+    *_win_user_font("Inter-SemiBold.otf"),
+    "C:/Windows/Fonts/HelveticaNeueBold.otf",
+    "/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Bold.ttf",
+    "/usr/share/fonts/opentype/ibm-plex/IBMPlexSans-Bold.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusSans-Bold.otf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/System/Library/Fonts/HelveticaNeue.ttc",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "C:/Windows/Fonts/arialbd.ttf",
+    "C:/Windows/Fonts/segoeuib.ttf",
+)
+_SANS_MEDIUM_CANDIDATES = (
+    "/usr/share/fonts/opentype/inter/Inter-Medium.otf",
+    "/usr/share/fonts/truetype/inter/Inter-Medium.ttf",
+    "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+    *_win_user_font("Inter-Medium.otf"),
+    *_win_user_font("Inter-SemiBold.otf"),
+    "C:/Windows/Fonts/HelveticaNeueMedium.otf",
+    "/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Medium.ttf",
+    "/usr/share/fonts/opentype/ibm-plex/IBMPlexSans-Medium.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/HelveticaNeue.ttc",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "C:/Windows/Fonts/arial.ttf",
+    "C:/Windows/Fonts/segoeui.ttf",
+)
 _SANS_REGULAR_CANDIDATES = (
-    "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
     "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+    "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+    *_win_user_font("Inter-Regular.otf"),
+    "C:/Windows/Fonts/HelveticaNeueRoman.otf",
     "/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Regular.ttf",
     "/usr/share/fonts/opentype/ibm-plex/IBMPlexSans-Regular.otf",
     "/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf",
@@ -141,13 +200,6 @@ def format_display_date(iso_date: str) -> str:
     if parsed is None:
         return iso_date
     return f"{parsed.day} {_MONTHS_FULL[parsed.month - 1]} {parsed.year}"
-
-
-def _format_vertical_date(iso_date: str) -> str:
-    parsed = _parse_iso_date(iso_date)
-    if parsed is None:
-        return iso_date.upper()
-    return f"{parsed.day:02d} {_MONTHS_SHORT[parsed.month - 1]} {parsed.year}"
 
 
 def _format_weekday(iso_date: str) -> str:
@@ -303,32 +355,6 @@ def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont
     return ImageFont.load_default()
 
 
-@lru_cache(maxsize=1)
-def _carta_16_palette() -> Image.Image:
-    """16-level pure monochrome palette matching Kobo Carta 1300 grayscale steps."""
-    pal_img = Image.new("P", (1, 1))
-    palette: list[int] = []
-    for i in range(16):
-        v = i * 17  # 0, 17, 34, ..., 255
-        palette.extend((v, v, v))
-    palette.extend([255, 255, 255] * (256 - 16))
-    pal_img.putpalette(palette)
-    return pal_img
-
-
-@lru_cache(maxsize=4)
-def _grain_tile(size: int = 256, amplitude: int = 4) -> Image.Image:
-    """Deterministic lightweight organic grain tile centered around 128."""
-    # Simple LCG for zero-dependency reproducibility
-    state = 0x5A17C0DE
-    buf = bytearray(size * size)
-    span = amplitude * 2 + 1
-    for i in range(size * size):
-        state = (state * 1664525 + 1013904223) & 0xFFFFFFFF
-        buf[i] = 128 - amplitude + ((state >> 24) % span)
-    return Image.frombytes("L", (size, size), bytes(buf))
-
-
 def _text_width(font: ImageFont.FreeTypeFont | ImageFont.ImageFont, text: str, tracking: float = 0.0) -> float:
     if not text:
         return 0.0
@@ -405,192 +431,335 @@ def _wrap_lines(
     return lines
 
 
-def _render_vertical_label(
+def _is_truetype(font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> bool:
+    return isinstance(font, ImageFont.FreeTypeFont)
+
+
+def _baseline_text_width(
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont, text: str, tracking: float = 0.0
+) -> float:
+    if not text:
+        return 0.0
+    return float(font.getlength(text)) + tracking * max(0, len(text) - 1)
+
+
+def _draw_baseline_text(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
     text: str,
     font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     fill: int,
     *,
     tracking: float = 0.0,
-) -> Image.Image:
-    """Render crisp text rotated 90° clockwise (CSS writing-mode: vertical-rl)."""
-    w = max(8, int(round(_text_width(font, text, tracking))) + 6)
-    bbox = font.getbbox(text or "A")
-    h = max(8, int(bbox[3] - bbox[1]) + 6)
-    strip = Image.new("L", (w, h), 255)
-    draw = ImageDraw.Draw(strip)
-    _draw_tracked_text(draw, (3, 3 - bbox[1]), text, font, fill, tracking=tracking)
-    return strip.rotate(-90, expand=True)
+    align: str = "l",
+) -> float:
+    """Draw text on baseline y (with graceful fallback for bitmap default fonts)."""
+    width = _baseline_text_width(font, text, tracking)
+    if align == "m":
+        x -= width / 2.0
+    elif align == "r":
+        x -= width
+    use_anchor = _is_truetype(font)
+    if not use_anchor:
+        bbox = font.getbbox(text or "A")
+        top_y = y - (bbox[3] - bbox[1])
+        draw.text((x, top_y), text, font=font, fill=fill)
+        return width
+    if tracking == 0.0:
+        draw.text((x, y), text, font=font, fill=fill, anchor="ls")
+        return width
+    for idx, ch in enumerate(text):
+        ox = float(font.getlength(text[:idx])) + idx * tracking
+        draw.text((x + ox, y), ch, font=font, fill=fill, anchor="ls")
+    return width
+
+
+def _ink_box(
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont, text: str, tracking: float = 0.0
+) -> tuple[float, float, float, float]:
+    if not _is_truetype(font):
+        b = font.getbbox(text or "A")
+        h = float(b[3] - b[1])
+        return (0.0, -h, float(b[2] - b[0]), 0.0)
+    if tracking == 0.0:
+        b = font.getbbox(text or "A", anchor="ls")
+        return (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+    x0 = y0 = 1e9
+    x1 = y1 = -1e9
+    for idx, ch in enumerate(text):
+        ox = float(font.getlength(text[:idx])) + idx * tracking
+        b = font.getbbox(ch, anchor="ls")
+        x0 = min(x0, ox + b[0])
+        y0 = min(y0, float(b[1]))
+        x1 = max(x1, ox + b[2])
+        y1 = max(y1, float(b[3]))
+    return (x0, y0, x1, y1)
+
+
+def _cap_height(font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> float:
+    if _is_truetype(font):
+        return float(-font.getbbox("H", anchor="ls")[1])
+    b = font.getbbox("H")
+    return float(max(6, b[3] - b[1]))
+
+
+def _balanced_wrap(
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: float,
+    max_lines: int,
+) -> list[str]:
+    base = _wrap_lines(text, font, max_width, max_lines)
+    if not base or any(line.endswith("…") for line in base):
+        return base
+    target_lines = len(base)
+    lo, hi = max_width * 0.4, max_width
+    best = base
+    for _ in range(16):
+        mid = (lo + hi) / 2.0
+        trial = _wrap_lines(text, font, mid, max_lines)
+        if len(trial) == target_lines and not any(line.endswith("…") for line in trial):
+            best, hi = trial, mid
+        else:
+            lo = mid
+    return best
+
+
+def _balanced_section_lines(
+    sections: list[str],
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: float,
+    max_lines: int = 2,
+) -> list[str]:
+    if not sections:
+        return []
+
+    def _greedy(limit: float) -> list[str]:
+        out: list[str] = []
+        cur = ""
+        for item in sections:
+            cand = item if not cur else f"{cur} · {item}"
+            if cur and font.getlength(cand) > limit:
+                out.append(cur)
+                cur = item
+            else:
+                cur = cand
+        if cur:
+            out.append(cur)
+        return out
+
+    base = _greedy(max_width)
+    if len(base) > max_lines:
+        return base[:max_lines]
+    best, lo, hi = base, max_width * 0.4, max_width
+    for _ in range(16):
+        mid = (lo + hi) / 2.0
+        trial = _greedy(mid)
+        if len(trial) == len(base) and all(font.getlength(line) <= max_width for line in trial):
+            best, hi = trial, mid
+        else:
+            lo = mid
+    return best
+
+
+def _hrule(draw: ImageDraw.ImageDraw, x0: float, y: float, x1: float, width: int, fill: int) -> None:
+    top = round(y - width / 2.0)
+    draw.rectangle([round(x0), top, round(x1) - 1, top + max(1, width) - 1], fill=fill)
+
+
+def _vrule(draw: ImageDraw.ImageDraw, x: float, y0: float, y1: float, width: int, fill: int) -> None:
+    left = round(x - width / 2.0)
+    draw.rectangle([left, round(y0), left + max(1, width) - 1, round(y1)], fill=fill)
 
 
 def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
-    """Render Winner A1: fine 10m strictly-white Prishtina contours + pure white obi."""
-    hy = max(1, min(h - 20, round(h * 0.725)))
+    """Swiss poster front-page + matte Prishtina topography + balanced white obi band.
+
+    Zero gradients, single unified grotesque family, no rotated date, crisp on 16-level e-ink.
+    """
+    ink = 0
+    paper = 255
+    field = 17  # Deep matte charcoal (Carta level 1); contours sit cleanly one step above
     u = min(float(w), float(h) * 0.75)
+    small = u < 520.0
+    hy = max(1, min(h - 20, round(h * 0.705)))
+    pad = max(8, round(w * 0.07))
 
-    # 1. Pure monochrome black (8) -> strict white (255) low-horizon bloom (pow 3.2)
-    black = 8.0
-    white = 255.0
-    col_vals = bytearray(hy)
-    for y in range(hy):
-        t = (y / float(hy)) ** 3.2
-        col_vals[y] = max(0, min(255, int(round(black + (white - black) * t))))
-    sky = Image.frombytes("L", (1, hy), bytes(col_vals)).resize((w, hy), Image.Resampling.NEAREST)
+    canvas = Image.new("L", (w, h), paper)
 
-    # 2. Strictly white (#ffffff) 10m Prishtina-Gërmia elevation contours (unmasked full sky!)
-    # Draw at 2x supersampling for razor-sharp anti-aliased hairline curves.
-    ss = 2 if w <= 900 else 2
-    mw_s, mh_s = w * ss, hy * ss
-    mask_hi = Image.new("L", (mw_s, mh_s), 0)
-    mdraw = ImageDraw.Draw(mask_hi)
-
-    map_x0 = -0.06 * w * ss
-    map_w = 1.12 * w * ss
-    map_y0 = -0.02 * h * ss
-    map_h = 0.78 * h * ss
-
-    # Resolution-adaptive strictly white contour visibility:
-    # Small My Books list thumbnails (e.g. 149x198) need brighter, crisper white
-    # strokes so Prishtina's ridges remain unmistakable on 16-level e-ink;
-    # large sleep-screen covers keep refined architectural hairlines.
-    small_t = max(0.0, min(1.0, (640.0 - float(w)) / 380.0))
-    index_w = max(2 if w <= 360 else 1, round(u * (0.0036 + 0.0018 * small_t) * ss))
-    minor_w = max(1, round(u * (0.0020 + 0.0008 * small_t) * ss))
-    index_val = round(148 + 62 * small_t)  # 58% large -> 82% small list thumbnail
-    minor_val = round(68 + 28 * small_t)   # 27% large -> 38% small list thumbnail
-
+    # 1. Flat matte upper field + restrained 75 m major Prishtina elevation contours (zero gradient)
+    ss = 2
+    fl = Image.new("L", (w * ss, hy * ss), field)
+    fd = ImageDraw.Draw(fl)
+    side = max(float(w), float(hy)) * 1.10 * ss
+    ox = (w * ss - side) / 2.0
+    oy = (hy * ss - side) / 2.0 + hy * ss * 0.04
+    idx_w = max(1, round(u * 0.0019 * ss)) if not small else max(2, round(u * 0.0045 * ss))
+    contour_fill = 60 if small else 56
     for is_index, pts in _load_prishtina_contours():
-        coords = [(map_x0 + px * map_w, map_y0 + py * map_h) for px, py in pts]
-        mdraw.line(
-            coords,
-            fill=index_val if is_index else minor_val,
-            width=index_w if is_index else minor_w,
+        if not is_index:
+            continue
+        fd.line(
+            [(ox + px * side, oy + py * side) for px, py in pts],
+            fill=contour_fill,
+            width=idx_w,
             joint="curve",
         )
-
-    mask = mask_hi.resize((w, hy), Image.Resampling.LANCZOS)
-    pure_white = Image.new("L", (w, hy), 255)
-    sky = Image.composite(pure_white, sky, mask)
-
-    # 3. Assemble full cover with STRICTLY WHITE (#ffffff) obi band below hy
-    # Keep smooth 8-bit grayscale so Carta e-ink hardware applies native dithering
-    # without pre-dithered pixel noise bloating JPEG size or causing ringing.
-    canvas = Image.new("L", (w, h), 255)
-    canvas.paste(sky, (0, 0))
+    canvas.paste(fl.resize((w, hy), Image.Resampling.LANCZOS), (0, 0))
     draw = ImageDraw.Draw(canvas)
 
-    # 5. Upper typography (pure #ffffff, zero mask boxes)
-    pad_x = max(8, round(w * 0.072))
-    pad_top = max(8, round(h * 0.048))
+    # 2. Full-width oversized 'agu' poster wordmark at top of matte field
+    target_w = max(24.0, float(w - 2 * pad))
+    word_size = max(16.0, u * 0.50)
+    word_font = _load_font(_SANS_DISPLAY_BOLD_CANDIDATES, round(word_size))
+    word_track = -word_size * 0.045
+    if _is_truetype(word_font):
+        for _ in range(3):
+            word_font = _load_font(_SANS_DISPLAY_BOLD_CANDIDATES, round(word_size))
+            word_track = -word_size * 0.045
+            box = _ink_box(word_font, "agu", word_track)
+            span = max(1.0, box[2] - box[0])
+            word_size *= target_w / span
+        word_font = _load_font(_SANS_DISPLAY_BOLD_CANDIDATES, round(word_size))
+        word_track = -word_size * 0.045
+    box = _ink_box(word_font, "agu", word_track)
+    word_base = h * 0.055 - box[1]
+    _draw_baseline_text(draw, pad - box[0], word_base, "agu", word_font, paper, tracking=word_track)
+    agu_bottom = word_base + box[3]
 
-    meta_size = max(8, round(u * 0.0265))
-    mono_bold = _load_font(_MONO_BOLD_CANDIDATES, meta_size)
-    meta_track = meta_size * 0.11
+    # 3. 'Morning Edition' + '—— No. XXX ——' optically centered in the space between agu and obi
+    mf = _load_font(_SANS_MEDIUM_CANDIDATES, max(9, round(u * 0.034)))
+    mf_size = float(getattr(mf, "size", max(9, round(u * 0.034))))
+    mf_cap = _cap_height(mf)
+    space_center = (agu_bottom + float(hy)) / 2.0
 
-    right_parts: list[str] = []
-    if info.reading_minutes:
-        right_parts.append(f"~{info.reading_minutes} MIN")
-    if len(info.languages) > 1:
-        right_parts.append(" / ".join(lang.upper() for lang in info.languages[:2]))
-    elif info.story_count:
-        right_parts.append(f"{info.story_count:02d}")
-    right_meta = " · ".join(right_parts)
-
-    avail_top_w = float(w - 2 * pad_x)
-    left_label = "MORNING EDITION"
-    left_w = _text_width(mono_bold, left_label, meta_track)
-    right_w = _text_width(mono_bold, right_meta, meta_track) if right_meta else 0.0
-    min_gap = max(6.0, meta_size * 0.9)
-    if right_meta and left_w + right_w + min_gap > avail_top_w:
-        # Compact cleanly on very small Kobo list-view thumbnails (e.g. 149x198)
-        right_meta = f"~{info.reading_minutes}M" if info.reading_minutes else ""
-        right_w = _text_width(mono_bold, right_meta, meta_track) if right_meta else 0.0
-        if left_w + right_w + min_gap > avail_top_w:
-            left_label = "EDITION"
-            left_w = _text_width(mono_bold, left_label, meta_track)
-        if left_w + right_w + min_gap > avail_top_w:
-            right_meta = ""
-
-    _draw_tracked_text(draw, (pad_x, pad_top), left_label, mono_bold, 255, tracking=meta_track)
-    if right_meta:
-        _draw_tracked_text(
-            draw,
-            (w - pad_x, pad_top),
-            right_meta,
-            mono_bold,
-            255,
-            tracking=meta_track,
-            anchor_right=True,
+    doy = _day_of_year(info.issue_date)
+    issue_label = f"No. {doy:03d}" if doy is not None else ""
+    if not small and issue_label:
+        sub_gap = u * 0.058
+        # Total lockup height runs from (mark_base - mf_cap) to (mark_base + sub_gap)
+        mark_base = space_center + (mf_cap - sub_gap) / 2.0
+        _draw_baseline_text(
+            draw, w / 2.0, mark_base, "Morning Edition", mf, paper, tracking=mf_size * 0.03, align="m"
+        )
+        sub_f = _load_font(_SANS_REGULAR_CANDIDATES, max(8, round(u * 0.0235)))
+        sub_y = mark_base + sub_gap
+        sub_w = _baseline_text_width(sub_f, issue_label)
+        _draw_baseline_text(draw, w / 2.0, sub_y, issue_label, sub_f, paper, align="m")
+        ry = sub_y - _cap_height(sub_f) * 0.42
+        rule_len = u * 0.062
+        rule_w = max(1, round(u * 0.0019))
+        gap = u * 0.022
+        _hrule(draw, w / 2.0 - sub_w / 2.0 - gap - rule_len, ry, w / 2.0 - sub_w / 2.0 - gap, rule_w, paper)
+        _hrule(draw, w / 2.0 + sub_w / 2.0 + gap, ry, w / 2.0 + sub_w / 2.0 + gap + rule_len, rule_w, paper)
+    else:
+        mark_base = space_center + mf_cap / 2.0
+        _draw_baseline_text(
+            draw, w / 2.0, mark_base, "Morning Edition", mf, paper, tracking=mf_size * 0.03, align="m"
         )
 
-    # Bold Swiss grotesque wordmark 'agu' with tight optical tracking
-    word_size = max(24, round(u * 0.215))
-    sans_bold_word = _load_font(_SANS_BOLD_CANDIDATES, word_size)
-    word_y = pad_top + round(meta_size * 1.95)
-    word_track = -word_size * 0.042
-    _draw_tracked_text(draw, (pad_x - round(word_size * 0.03), word_y), "agu", sans_bold_word, 255, tracking=word_track)
+    # 4. Crisp pure-white obi band: left headline/sections/meta + vertical rule + upright date column
+    parsed_date = _parse_iso_date(info.issue_date)
+    day_num = f"{parsed_date.day:02d}" if parsed_date else "—"
+    month_full = _MONTHS_FULL[parsed_date.month - 1] if parsed_date else ""
+    month_short = _MONTHS_SHORT[parsed_date.month - 1].title() if parsed_date else ""
+    year_str = str(parsed_date.year) if parsed_date else ""
+    weekday_str = _WEEKDAYS_UPPER[parsed_date.weekday()].title() if parsed_date else ""
 
-    # 6. Strict pure white (#ffffff) rule-free Japanese obi band (Pin 1/8 dual-axis)
-    obi_h = h - hy
-    obi_pad_x = pad_x
-    obi_pad_r = max(6, round(w * 0.052))
+    top = float(hy) + h * (0.052 if not small else 0.045)
+    bottom = float(h) - h * (0.050 if not small else 0.045)
+    rx = float(w - pad)
 
-    # Right-edge rotated vertical date (02 DEC 2026)
-    v_size = max(8, round(u * 0.0265))
-    mono_reg = _load_font(_MONO_REGULAR_CANDIDATES, v_size)
-    v_label = _render_vertical_label(
-        _format_vertical_date(info.issue_date),
-        mono_reg,
-        34,
-        tracking=v_size * 0.13,
-    )
-    vx = w - obi_pad_r - v_label.width
-    vy = hy + max(4, (obi_h - v_label.height) // 2)
-    # Keep rotated date cleanly inside obi
-    if v_label.height <= obi_h - 6:
-        canvas.paste(v_label, (vx, vy))
-        text_right_edge = vx - max(8, round(w * 0.042))
-    else:
-        text_right_edge = w - obi_pad_x
-
-    max_text_w = max(40.0, float(text_right_edge - obi_pad_x))
-
-    lead_size = max(9, round(u * 0.0365))
-    sec_size = max(8, round(u * 0.0295))
-    lead_font = _load_font(_SANS_BOLD_CANDIDATES, lead_size)
-    sec_font = _load_font(_SANS_REGULAR_CANDIDATES, sec_size)
-
+    num_f = _load_font(_SANS_DISPLAY_BOLD_CANDIDATES, max(14, round(u * (0.150 if not small else 0.20))))
+    mon_f = _load_font(_SANS_MEDIUM_CANDIDATES, max(8, round(u * (0.032 if not small else 0.050))))
+    yr_f = _load_font(_SANS_REGULAR_CANDIDATES, max(8, round(u * 0.0245)))
+    nb = _ink_box(num_f, day_num)
     lead_text = info.lead_headline or format_display_date(info.issue_date)
-    if info.secondary_headlines:
-        shown = list(info.secondary_headlines[:2])
-        rem = len(info.secondary_headlines) - len(shown)
-        if rem > 0:
-            shown.append(f"plus {rem} more.")
-        secondary_text = " · ".join(shown)
-    elif info.sections:
-        secondary_text = " · ".join(name for name, _ in info.sections[:4])
-    else:
-        secondary_text = f"{_format_weekday(info.issue_date).title()} · Morning Edition"
 
-    lead_lines = _wrap_lines(lead_text, lead_font, max_text_w, max_lines=2)
-    sec_lines = _wrap_lines(secondary_text, sec_font, max_text_w, max_lines=2)
+    if small:
+        right_w = max(nb[2] - nb[0], _baseline_text_width(mon_f, month_short))
+        col_x = rx - right_w
+        _draw_baseline_text(draw, col_x - nb[0], top - nb[1], day_num, num_f, ink)
+        if month_short:
+            _draw_baseline_text(draw, col_x, bottom, month_short, mon_f, ink)
+        div_x = col_x - u * 0.05
+        _vrule(draw, div_x, top, bottom, max(1, round(u * 0.004)), ink)
+        left_w = max(24.0, div_x - u * 0.05 - pad)
+        hf = _load_font(_SANS_BOLD_CANDIDATES, max(8, round(u * 0.052)))
+        hf_size = float(getattr(hf, "size", max(8, round(u * 0.052))))
+        y = top + _cap_height(hf)
+        for line in _balanced_wrap(lead_text, hf, left_w, 3):
+            if y > bottom + 2:
+                break
+            _draw_baseline_text(draw, float(pad), y, line, hf, ink)
+            y += hf_size * 1.18
+        return canvas
 
-    lead_lh = round(lead_size * 1.28)
-    sec_lh = round(sec_size * 1.38)
-    block_gap = max(4, round(u * 0.024))
-    max_obi_content_h = max(lead_lh, obi_h - max(10, round(obi_h * 0.16)))
-    while sec_lines and (len(lead_lines) * lead_lh + block_gap + len(sec_lines) * sec_lh) > max_obi_content_h:
-        sec_lines.pop()
-    total_text_h = len(lead_lines) * lead_lh + (block_gap + len(sec_lines) * sec_lh if sec_lines else 0)
-    ty = hy + max(5, (obi_h - total_text_h) // 2)
+    # Full-size upright date block on the right
+    col_w = max(
+        nb[2] - nb[0],
+        _baseline_text_width(mon_f, month_full),
+        _baseline_text_width(yr_f, weekday_str),
+    )
+    col_x = rx - col_w
+    _draw_baseline_text(draw, col_x - nb[0], top - nb[1], day_num, num_f, ink)
+    mon_size = float(getattr(mon_f, "size", max(8, round(u * 0.032))))
+    y = top + (nb[3] - nb[1]) + u * 0.040 + _cap_height(mon_f)
+    if month_full:
+        _draw_baseline_text(draw, col_x, y, month_full, mon_f, ink)
+        y += mon_size * 1.30
+    if year_str:
+        _draw_baseline_text(draw, col_x, y, year_str, yr_f, ink)
+    if weekday_str:
+        _draw_baseline_text(draw, col_x, bottom, weekday_str, yr_f, ink)
 
-    for line in lead_lines:
-        draw.text((obi_pad_x, ty), line, fill=14, font=lead_font)
-        ty += lead_lh
-    if sec_lines:
-        ty += block_gap
-        for line in sec_lines:
-            draw.text((obi_pad_x, ty), line, fill=68, font=sec_font)
-            ty += sec_lh
+    div_x = col_x - u * 0.045
+    _vrule(draw, div_x, top, bottom, max(1, round(u * 0.0019)), ink)
+
+    # Full-size left editorial column: headline + sections + bottom facts
+    left_w = max(60.0, div_x - u * 0.045 - pad)
+    hf = _load_font(_SANS_BOLD_CANDIDATES, max(10, round(u * 0.0375)))
+    hf_size = float(getattr(hf, "size", max(10, round(u * 0.0375))))
+    y = top + _cap_height(hf)
+    for line in _balanced_wrap(lead_text, hf, left_w, 3):
+        _draw_baseline_text(draw, float(pad), y, line, hf, ink, tracking=-hf_size * 0.01)
+        y += hf_size * 1.16
+
+    meta_f = _load_font(_SANS_MEDIUM_CANDIDATES, max(8, round(u * 0.0245)))
+
+    meta_parts: list[str] = []
+    if info.reading_minutes:
+        meta_parts.append(f"~{info.reading_minutes} min")
+    if info.story_count:
+        noun = "story" if info.story_count == 1 else "stories"
+        meta_parts.append(f"{info.story_count} {noun}")
+    if info.languages:
+        meta_parts.append(" · ".join(lang.upper() for lang in info.languages[:3]))
+    meta_line = "  ·  ".join(meta_parts)
+    if meta_line:
+        _draw_baseline_text(draw, float(pad), bottom, meta_line, meta_f, ink)
+
+    sec_names = [name for name, _ in info.sections[:7]]
+    if sec_names:
+        sf = _load_font(_SANS_REGULAR_CANDIDATES, max(8, round(u * 0.0245)))
+        sf_size = float(getattr(sf, "size", max(8, round(u * 0.0245))))
+        sec_lines: list[str] = []
+        for scale in (0.0245, 0.0225, 0.0205):
+            sf = _load_font(_SANS_REGULAR_CANDIDATES, max(8, round(u * scale)))
+            sf_size = float(getattr(sf, "size", max(8, round(u * scale))))
+            trial = _balanced_section_lines(sec_names, sf, left_w, 2)
+            joined_count = sum(line.count(" · ") + 1 for line in trial)
+            sec_lines = trial
+            if joined_count >= len(sec_names):
+                break
+        lh = sf_size * 1.45
+        if sec_lines:
+            sy = bottom - lh * (len(sec_lines) + (0.6 if meta_line else -0.4))
+            if sy > y + sf_size * 0.4:
+                for line in sec_lines:
+                    _draw_baseline_text(draw, float(pad), sy, line, sf, ink)
+                    sy += lh
 
     return canvas
 
@@ -735,5 +904,5 @@ def render_cover_jpeg(
         image = _render_aperture(info, w, h)
 
     buffer = BytesIO()
-    image.convert("L").save(buffer, format="JPEG", quality=74, optimize=True)
+    image.convert("L").save(buffer, format="JPEG", quality=82, optimize=True)
     return buffer.getvalue()

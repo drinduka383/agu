@@ -130,12 +130,23 @@ def test_render_cover_aperture_and_broadsheet_sizes(tmp_path: Path) -> None:
                 assert img.size == size
                 gray = img.convert("L")
                 if style == "aperture":
-                    # Pre-dawn dark top transitioning into strict pure-white bottom obi
+                    # Flat matte dark top transitioning sharply into strict pure-white bottom obi
                     assert gray.getpixel((6, 6)) < 60
                     assert gray.getpixel((6, size[1] - 6)) > 245
                 else:
                     # Newsprint paper broadsheet has bright margins
                     assert gray.getpixel((4, 4)) > 230
+
+    full_jpeg = render_cover_jpeg(info, 1072, 1448, style="aperture")
+    assert len(full_jpeg) < 140_000
+    with Image.open(BytesIO(full_jpeg)) as img:
+        assert img.format == "JPEG"
+        assert img.mode == "L"
+        assert img.size == (1072, 1448)
+        # Matte upper field remains uniformly dark down to the obi boundary (no gradient)
+        assert img.getpixel((12, 12)) < 40
+        assert img.getpixel((12, int(1448 * 0.68))) < 70
+        assert img.getpixel((12, int(1448 * 0.73))) > 248
 
 
 def test_render_cover_handles_minimal_cover_info() -> None:
