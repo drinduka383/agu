@@ -1,11 +1,12 @@
 """Editorial e-ink cover generation for agu (Kobo Sync & preview).
 
 Primary style (``aperture``):
-    Flat matte monochrome upper field overlaid with restrained 75 m NASA SRTM
-    topographic contours of the Prishtina basin, full-width oversized ``agu``
-    poster wordmark, optically centered ``Morning Edition`` / ``No. XXX``
-    lockup, and an unruled pure-white Japanese *obi* band with balanced
-    Swiss-poster typography and an upright date column (zero gradients).
+    Flat matte monochrome upper field overlaid with full 15 m NASA SRTM
+    topographic contours of the Prishtina basin (75 m index ridges emphasized
+    for 16-level e-ink contrast), full-width oversized ``agu`` poster
+    wordmark, optically centered ``Morning Edition`` / ``No. XXX`` lockup, and
+    an unruled pure-white Japanese *obi* band with balanced Swiss-poster
+    typography and an upright date column (zero gradients).
 
 Alternate / fallback style (``broadsheet``):
     Asymmetric Swiss-Japanese editorial serif broadsheet with a double-ruled
@@ -588,22 +589,40 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
 
     canvas = Image.new("L", (w, h), paper)
 
-    # 1. Flat matte upper field + restrained 75 m major Prishtina elevation contours (zero gradient)
+    # 1. Flat matte upper field + full 15 m Prishtina relief with pronounced 75 m index ridges
     ss = 2
     fl = Image.new("L", (w * ss, hy * ss), field)
     fd = ImageDraw.Draw(fl)
     side = max(float(w), float(hy)) * 1.10 * ss
     ox = (w * ss - side) / 2.0
     oy = (hy * ss - side) / 2.0 + hy * ss * 0.04
-    idx_w = max(1, round(u * 0.0019 * ss)) if not small else max(2, round(u * 0.0045 * ss))
-    contour_fill = 60 if small else 56
-    for is_index, pts in _load_prishtina_contours():
+    if small:
+        maj_w = max(2, round(u * 0.0022 * 2.1 * ss))
+        min_w = max(1, round(u * 0.0011 * 1.8 * ss))
+        maj_fill = 118
+        min_fill = 62
+    else:
+        maj_w = max(1, round(u * 0.0022 * ss))
+        min_w = max(1, round(u * 0.0011 * ss))
+        maj_fill = 112
+        min_fill = 58
+    contours = _load_prishtina_contours()
+    for is_index, pts in contours:
+        if is_index:
+            continue
+        fd.line(
+            [(ox + px * side, oy + py * side) for px, py in pts],
+            fill=min_fill,
+            width=min_w,
+            joint="curve",
+        )
+    for is_index, pts in contours:
         if not is_index:
             continue
         fd.line(
             [(ox + px * side, oy + py * side) for px, py in pts],
-            fill=contour_fill,
-            width=idx_w,
+            fill=maj_fill,
+            width=maj_w,
             joint="curve",
         )
     canvas.paste(fl.resize((w, hy), Image.Resampling.LANCZOS), (0, 0))
@@ -626,13 +645,15 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
     box = _ink_box(word_font, "agu", word_track)
     word_base = h * 0.055 - box[1]
     _draw_baseline_text(draw, pad - box[0], word_base, "agu", word_font, paper, tracking=word_track)
-    agu_bottom = word_base + box[3]
 
     # 3. 'Morning Edition' + '—— No. XXX ——' optically centered in the space between agu and obi
+    # Weight flat 'a'/'u' baseline (65%) and 'g' descender (35%) so the text sits at true
+    # optical center instead of feeling pulled down by the lone descender.
+    agu_optical_bottom = word_base + box[3] * 0.35
     mf = _load_font(_SANS_MEDIUM_CANDIDATES, max(9, round(u * 0.034)))
     mf_size = float(getattr(mf, "size", max(9, round(u * 0.034))))
     mf_cap = _cap_height(mf)
-    space_center = (agu_bottom + float(hy)) / 2.0
+    space_center = (agu_optical_bottom + float(hy)) / 2.0
 
     doy = _day_of_year(info.issue_date)
     issue_label = f"No. {doy:03d}" if doy is not None else ""
@@ -683,17 +704,47 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
         _draw_baseline_text(draw, col_x - nb[0], top - nb[1], day_num, num_f, ink)
         if month_short:
             _draw_baseline_text(draw, col_x, bottom, month_short, mon_f, ink)
-        div_x = col_x - u * 0.05
+        div_x = col_x - u * 0.048
         _vrule(draw, div_x, top, bottom, max(1, round(u * 0.004)), ink)
-        left_w = max(24.0, div_x - u * 0.05 - pad)
-        hf = _load_font(_SANS_BOLD_CANDIDATES, max(8, round(u * 0.052)))
-        hf_size = float(getattr(hf, "size", max(8, round(u * 0.052))))
-        y = top + _cap_height(hf)
-        for line in _balanced_wrap(lead_text, hf, left_w, 3):
-            if y > bottom + 2:
+
+        left_w = max(24.0, div_x - u * 0.048 - pad)
+        sm_meta_f = _load_font(_SANS_MEDIUM_CANDIDATES, max(8, round(u * 0.040)))
+        sm_meta_parts: list[str] = []
+        if info.reading_minutes:
+            sm_meta_parts.append(f"~{info.reading_minutes} min")
+        if info.story_count and w >= 220:
+            noun = "story" if info.story_count == 1 else "stories"
+            sm_meta_parts.append(f"{info.story_count} {noun}")
+        elif info.languages and w >= 220:
+            sm_meta_parts.append(" · ".join(lang.upper() for lang in info.languages[:2]))
+        sm_meta = " · ".join(sm_meta_parts)
+        if sm_meta and _baseline_text_width(sm_meta_f, sm_meta) > left_w and info.reading_minutes:
+            sm_meta = f"~{info.reading_minutes} min"
+
+        meta_top = bottom - _cap_height(sm_meta_f) if sm_meta else bottom
+        hf = _load_font(_SANS_BOLD_CANDIDATES, max(8, round(u * 0.056)))
+        hf_size = float(getattr(hf, "size", max(8, round(u * 0.056))))
+        line_step = hf_size * 1.15
+        lines: list[str] = []
+        for hl_scale in (0.056, 0.052, 0.048):
+            cand_f = _load_font(_SANS_BOLD_CANDIDATES, max(8, round(u * hl_scale)))
+            cand_sz = float(getattr(cand_f, "size", max(8, round(u * hl_scale))))
+            cand_step = cand_sz * 1.15
+            avail_h = (meta_top - top - cand_sz * 0.45) if sm_meta else (bottom - top)
+            max_hl_lines = max(1, min(3, int((avail_h - _cap_height(cand_f)) // cand_step) + 1))
+            cand_lines = _wrap_lines(lead_text, cand_f, left_w, max_hl_lines)
+            hf, hf_size, line_step, lines = cand_f, cand_sz, cand_step, cand_lines
+            if cand_lines and not cand_lines[-1].endswith("…"):
                 break
-            _draw_baseline_text(draw, float(pad), y, line, hf, ink)
-            y += hf_size * 1.18
+
+        y = top + _cap_height(hf)
+        for line in lines:
+            if y > (meta_top - 2 if sm_meta else bottom + 2):
+                break
+            _draw_baseline_text(draw, float(pad), y, line, hf, ink, tracking=-hf_size * 0.01)
+            y += line_step
+        if sm_meta:
+            _draw_baseline_text(draw, float(pad), bottom, sm_meta, sm_meta_f, ink)
         return canvas
 
     # Full-size upright date block on the right

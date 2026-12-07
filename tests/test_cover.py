@@ -138,15 +138,18 @@ def test_render_cover_aperture_and_broadsheet_sizes(tmp_path: Path) -> None:
                     assert gray.getpixel((4, 4)) > 230
 
     full_jpeg = render_cover_jpeg(info, 1072, 1448, style="aperture")
-    assert len(full_jpeg) < 140_000
+    assert len(full_jpeg) < 200_000
     with Image.open(BytesIO(full_jpeg)) as img:
         assert img.format == "JPEG"
         assert img.mode == "L"
         assert img.size == (1072, 1448)
         # Matte upper field remains uniformly dark down to the obi boundary (no gradient)
-        assert img.getpixel((12, 12)) < 40
-        assert img.getpixel((12, int(1448 * 0.68))) < 70
-        assert img.getpixel((12, int(1448 * 0.73))) > 248
+        top_strip = img.crop((0, 0, 1072, 40)).tobytes()
+        low_field_strip = img.crop((0, int(1448 * 0.65), 1072, int(1448 * 0.69))).tobytes()
+        obi_strip = img.crop((0, int(1448 * 0.72), 1072, int(1448 * 0.74))).tobytes()
+        assert sum(top_strip) / len(top_strip) < 40
+        assert sum(low_field_strip) / len(low_field_strip) < 45
+        assert sum(obi_strip) / len(obi_strip) > 250
 
 
 def test_render_cover_handles_minimal_cover_info() -> None:
