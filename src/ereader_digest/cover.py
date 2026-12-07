@@ -336,6 +336,26 @@ def _load_prishtina_contours() -> tuple[tuple[bool, tuple[tuple[float, float], .
     return tuple(out)
 
 
+def _chaikin_smooth(pts: tuple[tuple[float, float], ...]) -> tuple[tuple[float, float], ...]:
+    """One gentle Chaikin corner-cutting pass to soften 30 m SRTM grid staircases."""
+    if len(pts) < 3:
+        return pts
+    closed = abs(pts[0][0] - pts[-1][0]) < 1e-6 and abs(pts[0][1] - pts[-1][1]) < 1e-6
+    out: list[tuple[float, float]] = [] if closed else [pts[0]]
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        out.append((0.75 * x0 + 0.25 * x1, 0.75 * y0 + 0.25 * y1))
+        out.append((0.25 * x0 + 0.75 * x1, 0.25 * y0 + 0.75 * y1))
+    out.append(out[0] if closed else pts[-1])
+    return tuple(out)
+
+
+@lru_cache(maxsize=1)
+def _load_smoothed_prishtina_contours() -> tuple[tuple[bool, tuple[tuple[float, float], ...]], ...]:
+    return tuple((is_index, _chaikin_smooth(pts)) for is_index, pts in _load_prishtina_contours())
+
+
 @lru_cache(maxsize=16)
 def _find_font_path(candidates: tuple[str, ...]) -> str | None:
     for candidate in candidates:
@@ -581,32 +601,38 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
     """
     ink = 0
     paper = 255
-    field = 17  # Deep matte charcoal (Carta level 1); contours sit cleanly one step above
+    # True E-Ink Level 0 matte black: immune to 4-bit truncation cliffs (0..15 -> L0),
+    # cannot undershoot below zero, and renders with zero dither speckles.
+    field = 0
     u = min(float(w), float(h) * 0.75)
     small = u < 520.0
-    hy = max(1, min(h - 20, round(h * 0.705)))
+    # Align the dark->white obi seam to an 8 px JPEG MCU block boundary so lossy sync
+    # thumbnails never ring across the horizon.
+    hy = max(8, min(h - 24, round(h * 0.705 / 8.0) * 8))
     pad = max(8, round(w * 0.07))
 
     canvas = Image.new("L", (w, h), paper)
 
-    # 1. Flat matte upper field + full 15 m Prishtina relief with pronounced 75 m index ridges
-    ss = 2
+    # 1. Flat matte upper field + full 15 m Prishtina relief with pronounced 75 m index ridges.
+    # Use 4x supersampling + exact BOX area averaging (strictly non-negative kernel, zero
+    # Lanczos ringing halos) and exact Carta 16-level gray targets (0 / 51 / 119 / 255).
+    ss = 4
     fl = Image.new("L", (w * ss, hy * ss), field)
     fd = ImageDraw.Draw(fl)
     side = max(float(w), float(hy)) * 1.10 * ss
     ox = (w * ss - side) / 2.0
     oy = (hy * ss - side) / 2.0 + hy * ss * 0.04
     if small:
-        maj_w = max(2, round(u * 0.0022 * 2.1 * ss))
-        min_w = max(1, round(u * 0.0011 * 1.8 * ss))
-        maj_fill = 118
-        min_fill = 62
+        maj_w = max(4, round(u * 0.0022 * 2.0 * ss))
+        min_w = max(2, round(u * 0.0011 * 1.6 * ss))
+        maj_fill = 96
+        min_fill = 44
     else:
-        maj_w = max(1, round(u * 0.0022 * ss))
-        min_w = max(1, round(u * 0.0011 * ss))
-        maj_fill = 112
-        min_fill = 58
-    contours = _load_prishtina_contours()
+        maj_w = max(4, round(u * 0.0023 * ss))
+        min_w = max(4, round(u * 0.0014 * ss))
+        maj_fill = 119
+        min_fill = 51
+    contours = _load_smoothed_prishtina_contours()
     for is_index, pts in contours:
         if is_index:
             continue
@@ -625,7 +651,7 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
             width=maj_w,
             joint="curve",
         )
-    canvas.paste(fl.resize((w, hy), Image.Resampling.LANCZOS), (0, 0))
+    canvas.paste(fl.resize((w, hy), Image.Resampling.BOX), (0, 0))
     draw = ImageDraw.Draw(canvas)
 
     # 2. Full-width oversized 'agu' poster wordmark at top of matte field
@@ -693,7 +719,10 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
     rx = float(w - pad)
 
     num_f = _load_font(_SANS_DISPLAY_BOLD_CANDIDATES, max(14, round(u * (0.150 if not small else 0.20))))
-    mon_f = _load_font(_SANS_MEDIUM_CANDIDATES, max(8, round(u * (0.032 if not small else 0.050))))
+    mon_f = _load_font(
+        _SANS_BOLD_CANDIDATES if small else _SANS_MEDIUM_CANDIDATES,
+        max(8, round(u * (0.068 if small else 0.032))),
+    )
     yr_f = _load_font(_SANS_REGULAR_CANDIDATES, max(8, round(u * 0.0245)))
     nb = _ink_box(num_f, day_num)
     lead_text = info.lead_headline or format_display_date(info.issue_date)
@@ -932,14 +961,13 @@ def _render_broadsheet(info: CoverInfo, w: int, h: int) -> Image.Image:
     return canvas
 
 
-def render_cover_jpeg(
+def _render_cover_image(
     info: CoverInfo,
     width: int,
     height: int,
     *,
     style: str = "aperture",
-) -> bytes:
-    """Render a crisp 300 PPI monochrome e-ink edition cover as JPEG bytes."""
+) -> Image.Image:
     w = max(80, min(1600, int(width)))
     h = max(100, min(2000, int(height)))
     chosen = (style or "aperture").strip().lower()
@@ -950,10 +978,33 @@ def render_cover_jpeg(
         chosen = "broadsheet"
 
     if chosen == "broadsheet":
-        image = _render_broadsheet(info, w, h)
-    else:
-        image = _render_aperture(info, w, h)
+        return _render_broadsheet(info, w, h).convert("L")
+    return _render_aperture(info, w, h).convert("L")
 
+
+def render_cover_png(
+    info: CoverInfo,
+    width: int,
+    height: int,
+    *,
+    style: str = "aperture",
+) -> bytes:
+    """Render a lossless 300 PPI monochrome e-ink edition cover as PNG bytes (for EPUB)."""
+    image = _render_cover_image(info, width, height, style=style)
     buffer = BytesIO()
-    image.convert("L").save(buffer, format="JPEG", quality=82, optimize=True)
+    image.save(buffer, format="PNG", optimize=True)
+    return buffer.getvalue()
+
+
+def render_cover_jpeg(
+    info: CoverInfo,
+    width: int,
+    height: int,
+    *,
+    style: str = "aperture",
+) -> bytes:
+    """Render a high-quality 300 PPI monochrome e-ink edition cover as JPEG bytes (for Kobo Sync)."""
+    image = _render_cover_image(info, width, height, style=style)
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=95, optimize=True)
     return buffer.getvalue()

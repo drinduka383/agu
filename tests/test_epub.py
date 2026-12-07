@@ -293,8 +293,9 @@ def test_embedded_cover_places_cover_at_spine_zero_and_matches_front_margins(tmp
     ns = {"opf": "http://www.idpf.org/2007/opf"}
     with ZipFile(first) as archive:
         names = set(archive.namelist())
-        assert {"EPUB/cover.xhtml", "EPUB/images/cover.jpg"}.issubset(names)
-        with Image.open(BytesIO(archive.read("EPUB/images/cover.jpg"))) as img:
+        assert {"EPUB/cover.xhtml", "EPUB/images/cover.png"}.issubset(names)
+        with Image.open(BytesIO(archive.read("EPUB/images/cover.png"))) as img:
+            assert img.format == "PNG"
             assert img.size == (1072, 1448)
 
         opf = ET.fromstring(archive.read("EPUB/package.opf"))
@@ -329,11 +330,11 @@ def test_kepub_conversion_and_grayscale_eink_compression(tmp_path: Path) -> None
     gray_path = build_epub(edition, pub_gray, tmp_path / "gray.epub")
 
     with ZipFile(gray_path) as archive:
-        cov = archive.read("EPUB/images/cover.jpg")
+        cov = archive.read("EPUB/images/cover.png")
         assert len(cov) < 220_000
         with Image.open(BytesIO(cov)) as im:
-            assert im.mode == "L" and im.size == (1072, 1448)
-        art_imgs = [n for n in archive.namelist() if n.startswith("EPUB/images/") and n != "EPUB/images/cover.jpg"]
+            assert im.format == "PNG" and im.mode == "L" and im.size == (1072, 1448)
+        art_imgs = [n for n in archive.namelist() if n.startswith("EPUB/images/") and n != "EPUB/images/cover.png"]
         assert len(art_imgs) == 1
         with Image.open(BytesIO(archive.read(art_imgs[0]))) as im:
             assert im.mode == "L" and max(im.size) <= 900

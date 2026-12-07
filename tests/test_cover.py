@@ -13,6 +13,7 @@ from ereader_digest.cover import (
     extract_cover_info,
     format_description,
     render_cover_jpeg,
+    render_cover_png,
 )
 from ereader_digest.epub import build_epub
 from ereader_digest.models import Edition, Item, PublicationConfig
@@ -137,8 +138,16 @@ def test_render_cover_aperture_and_broadsheet_sizes(tmp_path: Path) -> None:
                     # Newsprint paper broadsheet has bright margins
                     assert gray.getpixel((4, 4)) > 230
 
+    full_png = render_cover_png(info, 1072, 1448, style="aperture")
+    assert len(full_png) < 220_000
+    with Image.open(BytesIO(full_png)) as png_img:
+        assert png_img.format == "PNG"
+        assert png_img.mode == "L"
+        assert png_img.size == (1072, 1448)
+        png_upper = png_img.crop((0, 0, 1072, 1000)).tobytes()
+
     full_jpeg = render_cover_jpeg(info, 1072, 1448, style="aperture")
-    assert len(full_jpeg) < 200_000
+    assert len(full_jpeg) < 350_000
     with Image.open(BytesIO(full_jpeg)) as img:
         assert img.format == "JPEG"
         assert img.mode == "L"
@@ -147,9 +156,12 @@ def test_render_cover_aperture_and_broadsheet_sizes(tmp_path: Path) -> None:
         top_strip = img.crop((0, 0, 1072, 40)).tobytes()
         low_field_strip = img.crop((0, int(1448 * 0.65), 1072, int(1448 * 0.69))).tobytes()
         obi_strip = img.crop((0, int(1448 * 0.72), 1072, int(1448 * 0.74))).tobytes()
-        assert sum(top_strip) / len(top_strip) < 40
-        assert sum(low_field_strip) / len(low_field_strip) < 45
+        assert sum(top_strip) / len(top_strip) < 30
+        assert sum(low_field_strip) / len(low_field_strip) < 35
         assert sum(obi_strip) / len(obi_strip) > 250
+        # Zero dark-field pixels cross the 4-bit e-ink truncation boundary (0..15 -> L0)
+        jpg_upper = img.crop((0, 0, 1072, 1000)).tobytes()
+        assert sum(1 for raw, dec in zip(png_upper, jpg_upper) if raw == 0 and dec >= 16) == 0
 
 
 def test_render_cover_handles_minimal_cover_info() -> None:

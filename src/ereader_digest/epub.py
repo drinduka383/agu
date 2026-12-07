@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
-from .cover import COVER_STYLES, CoverInfo, render_cover_jpeg
+from .cover import COVER_STYLES, CoverInfo, render_cover_png
 from .images import EINK_MAX_DIMENSION, optimize_embedded_image
 from .models import Edition, Item, PublicationConfig
 from .reading_time import normalize_language_tag
@@ -149,7 +149,7 @@ def build_epub(
     }
     if has_cover:
         cover_info = _edition_cover_info(publication, edition, sections, extra_languages)
-        files["EPUB/images/cover.jpg"] = render_cover_jpeg(
+        files["EPUB/images/cover.png"] = render_cover_png(
             cover_info, _COVER_WIDTH, _COVER_HEIGHT, style=cover_style
         )
         files["EPUB/cover.xhtml"] = _cover_page(publication.language).encode()
@@ -396,7 +396,7 @@ def _cover_page(language: str) -> str:
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{language}" xml:lang="{language}">
 <head><meta charset="UTF-8"/><title>Cover</title><style type="text/css">html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #ffffff; }} svg {{ display: block; width: 100%; height: 100%; }}</style></head>
-<body epub:type="cover"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="100%" height="100%" viewBox="0 0 {_COVER_WIDTH} {_COVER_HEIGHT}" preserveAspectRatio="xMidYMid meet"><image width="{_COVER_WIDTH}" height="{_COVER_HEIGHT}" xlink:href="images/cover.jpg"/></svg></body>
+<body epub:type="cover"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="100%" height="100%" viewBox="0 0 {_COVER_WIDTH} {_COVER_HEIGHT}" preserveAspectRatio="xMidYMid meet"><image width="{_COVER_WIDTH}" height="{_COVER_HEIGHT}" xlink:href="images/cover.png"/></svg></body>
 </html>
 """
 
@@ -419,7 +419,7 @@ def _package(
     spine: list[str] = []
     if has_cover:
         manifest.append('<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml" properties="svg"/>')
-        manifest.append('<item id="cover-image" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>')
+        manifest.append('<item id="cover-image" href="images/cover.png" media-type="image/png" properties="cover-image"/>')
         spine.append('<itemref idref="cover-page"/>')
     manifest.extend([
         '<item id="title-page" href="title.xhtml" media-type="application/xhtml+xml"/>',
