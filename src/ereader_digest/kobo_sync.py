@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 import hashlib
 import hmac
+import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -27,7 +28,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import uuid
 from xml.etree import ElementTree as ET
 import zipfile
@@ -42,6 +43,7 @@ from .cover import (
     render_cover_jpeg as _render_editorial_cover_jpeg,
 )
 from .epub import _validate_epub
+from .kepub import epub_to_kepub_bytes
 
 MAX_BYTES = 25 * 1024 * 1024
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -139,7 +141,8 @@ CREATE TABLE IF NOT EXISTS editions (
     filename TEXT NOT NULL,
     published_at TEXT NOT NULL,
     modified_at TEXT NOT NULL,
-    removed INTEGER NOT NULL DEFAULT 0
+    removed INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS editions_identity
     ON editions(profile, issue_date, sha256);
@@ -148,6 +151,19 @@ CREATE TABLE IF NOT EXISTS reading_states (
     state_json TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY(book_id) REFERENCES editions(book_id)
+);
+CREATE TABLE IF NOT EXISTS kobo_tags (
+    tag_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    modified_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS kobo_tag_items (
+    tag_id TEXT NOT NULL,
+    book_id TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (tag_id, book_id)
 );
 """
 
@@ -206,6 +222,7 @@ class PublishedEdition:
     published_at: str
     modified_at: str
     removed: bool
+    pinned: bool = False
 
 
 def redact_secrets(text: str) -> str:
@@ -277,6 +294,9 @@ class KoboSyncStore:
         self.books_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(editions)")}
+            if "pinned" not in cols:
+                conn.execute("ALTER TABLE editions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0)
@@ -401,13 +421,14 @@ class KoboSyncStore:
                 return False
             # Re-insert at a new seq so incremental sync delivers IsRemoved=True.
             conn.execute("DELETE FROM reading_states WHERE book_id = ?", (book_id,))
+            conn.execute("DELETE FROM kobo_tag_items WHERE book_id = ?", (book_id,))
             conn.execute("DELETE FROM editions WHERE book_id = ?", (book_id,))
             conn.execute(
                 """
                 INSERT INTO editions(
                     book_id, profile, issue_date, title, author, language,
-                    sha256, size_bytes, filename, published_at, modified_at, removed
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    sha256, size_bytes, filename, published_at, modified_at, removed, pinned
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)
                 """,
                 (
                     existing["book_id"], existing["profile"], existing["issue_date"],
@@ -418,6 +439,171 @@ class KoboSyncStore:
             )
             return True
 
+    def resolve_edition(self, identifier: str, *, include_removed: bool = False) -> PublishedEdition | None:
+        """Resolve an edition by exact book_id, unique book_id prefix, or YYYY-MM-DD issue_date."""
+        key = (identifier or "").strip()
+        if not key:
+            return None
+        where_removed = "" if include_removed else "AND removed = 0"
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT * FROM editions WHERE book_id = ? {where_removed}", (key,)
+            ).fetchone()
+            if row is not None:
+                return self._row_to_edition(row)
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", key):
+                row = conn.execute(
+                    f"SELECT * FROM editions WHERE issue_date = ? {where_removed} ORDER BY seq DESC LIMIT 1",
+                    (key,),
+                ).fetchone()
+                if row is not None:
+                    return self._row_to_edition(row)
+            rows = conn.execute(
+                f"SELECT * FROM editions WHERE book_id LIKE ? {where_removed} ORDER BY seq DESC LIMIT 2",
+                (key + "%",),
+            ).fetchall()
+            if len(rows) == 1:
+                return self._row_to_edition(rows[0])
+        return None
+
+    def set_pinned(self, identifier: str, pinned: bool) -> PublishedEdition | None:
+        """Pin (save) or unpin an active edition so auto-pruning never removes saved issues."""
+        edition = self.resolve_edition(identifier, include_removed=False)
+        if edition is None:
+            return None
+        now_iso = _iso_utc()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE editions SET pinned = ?, modified_at = ? WHERE book_id = ? AND removed = 0",
+                (1 if pinned else 0, now_iso, edition.book_id),
+            )
+            row = conn.execute("SELECT * FROM editions WHERE book_id = ?", (edition.book_id,)).fetchone()
+        return self._row_to_edition(row) if row else None
+
+    def restore(self, identifier: str, *, pin: bool = True) -> PublishedEdition | None:
+        """Restore a removed edition whose EPUB copy still exists on disk and re-deliver it to Kobo."""
+        edition = self.resolve_edition(identifier, include_removed=True)
+        if edition is None:
+            return None
+        if not edition.removed:
+            return self.set_pinned(edition.book_id, True) if pin else edition
+        path = (self.books_dir / edition.filename).resolve()
+        if path.parent != self.books_dir or not path.is_file():
+            return None
+        restored = self.publish(
+            path,
+            profile=edition.profile,
+            day=edition.issue_date,
+            title=edition.title,
+            author=edition.author,
+        )
+        if pin:
+            return self.set_pinned(restored.book_id, True) or restored
+        return restored
+
+    def create_tag(self, name: str, book_ids: list[str] | tuple[str, ...] = ()) -> tuple[str, list[str]]:
+        """Create a local Kobo collection/tag and pin any matching local agu editions."""
+        clean_name = (name or "Saved").strip() or "Saved"
+        tag_id = str(uuid.uuid4())
+        now_iso = _iso_utc()
+        pinned_ids: list[str] = []
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO kobo_tags(tag_id, name, created_at, modified_at, deleted) VALUES (?, ?, ?, ?, 0)",
+                (tag_id, clean_name, now_iso, now_iso),
+            )
+            for bid in book_ids:
+                row = conn.execute(
+                    "SELECT book_id FROM editions WHERE book_id = ? AND removed = 0", (bid,)
+                ).fetchone()
+                if row is not None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO kobo_tag_items(tag_id, book_id, added_at) VALUES (?, ?, ?)",
+                        (tag_id, bid, now_iso),
+                    )
+                    conn.execute(
+                        "UPDATE editions SET pinned = 1, modified_at = ? WHERE book_id = ?",
+                        (now_iso, bid),
+                    )
+                    pinned_ids.append(bid)
+        return tag_id, pinned_ids
+
+    def add_tag_items(self, tag_id: str, book_ids: list[str] | tuple[str, ...]) -> list[str]:
+        """Record local agu editions added to a Kobo collection and pin them from auto-pruning."""
+        now_iso = _iso_utc()
+        matched: list[str] = []
+        with self._lock, self._connect() as conn:
+            for bid in book_ids:
+                row = conn.execute(
+                    "SELECT book_id FROM editions WHERE book_id = ? AND removed = 0", (bid,)
+                ).fetchone()
+                if row is not None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO kobo_tag_items(tag_id, book_id, added_at) VALUES (?, ?, ?)",
+                        (tag_id, bid, now_iso),
+                    )
+                    conn.execute(
+                        "UPDATE editions SET pinned = 1, modified_at = ? WHERE book_id = ?",
+                        (now_iso, bid),
+                    )
+                    matched.append(bid)
+            if matched:
+                conn.execute(
+                    "UPDATE kobo_tags SET modified_at = ?, deleted = 0 WHERE tag_id = ?",
+                    (now_iso, tag_id),
+                )
+        return matched
+
+    def remove_tag_items(self, tag_id: str, book_ids: list[str] | tuple[str, ...]) -> list[str]:
+        """Remove local agu editions from a Kobo collection; unpin when no collections remain."""
+        now_iso = _iso_utc()
+        matched: list[str] = []
+        with self._lock, self._connect() as conn:
+            for bid in book_ids:
+                row = conn.execute(
+                    "SELECT book_id FROM editions WHERE book_id = ? AND removed = 0", (bid,)
+                ).fetchone()
+                if row is None:
+                    continue
+                matched.append(bid)
+                conn.execute(
+                    "DELETE FROM kobo_tag_items WHERE tag_id = ? AND book_id = ?",
+                    (tag_id, bid),
+                )
+                remaining = conn.execute(
+                    "SELECT 1 FROM kobo_tag_items WHERE book_id = ? LIMIT 1", (bid,)
+                ).fetchone()
+                if remaining is None:
+                    conn.execute(
+                        "UPDATE editions SET pinned = 0, modified_at = ? WHERE book_id = ?",
+                        (now_iso, bid),
+                    )
+        return matched
+
+    def delete_tag(self, tag_id: str) -> bool:
+        """Delete a local Kobo collection and unpin books that belong to no remaining collection."""
+        now_iso = _iso_utc()
+        with self._lock, self._connect() as conn:
+            tag_row = conn.execute("SELECT tag_id FROM kobo_tags WHERE tag_id = ?", (tag_id,)).fetchone()
+            item_rows = conn.execute(
+                "SELECT book_id FROM kobo_tag_items WHERE tag_id = ?", (tag_id,)
+            ).fetchall()
+            if tag_row is None and not item_rows:
+                return False
+            conn.execute("UPDATE kobo_tags SET deleted = 1, modified_at = ? WHERE tag_id = ?", (now_iso, tag_id))
+            conn.execute("DELETE FROM kobo_tag_items WHERE tag_id = ?", (tag_id,))
+            for row in item_rows:
+                bid = str(row["book_id"])
+                still_tagged = conn.execute(
+                    "SELECT 1 FROM kobo_tag_items WHERE book_id = ? LIMIT 1", (bid,)
+                ).fetchone()
+                if still_tagged is None:
+                    conn.execute(
+                        "UPDATE editions SET pinned = 0, modified_at = ? WHERE book_id = ?",
+                        (now_iso, bid),
+                    )
+            return True
+
     def prune(
         self,
         keep_latest: int = 14,
@@ -425,7 +611,7 @@ class KoboSyncStore:
         profile: str | None = None,
         delete_files: bool = False,
     ) -> list[PublishedEdition]:
-        """Keep the newest N active editions and mark older issues removed for Kobo Sync."""
+        """Keep the newest N unpinned active editions (plus all pinned/saved editions)."""
         if type(keep_latest) is not int or keep_latest < 1:
             raise ValueError("keep_latest must be a positive integer")
         if profile is not None and not SLUG.fullmatch(profile):
@@ -433,12 +619,12 @@ class KoboSyncStore:
         with self._connect() as conn:
             if profile is not None:
                 rows = conn.execute(
-                    "SELECT * FROM editions WHERE removed = 0 AND profile = ? ORDER BY issue_date DESC, seq DESC",
+                    "SELECT * FROM editions WHERE removed = 0 AND pinned = 0 AND profile = ? ORDER BY issue_date DESC, seq DESC",
                     (profile,),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM editions WHERE removed = 0 ORDER BY issue_date DESC, seq DESC"
+                    "SELECT * FROM editions WHERE removed = 0 AND pinned = 0 ORDER BY issue_date DESC, seq DESC"
                 ).fetchall()
         active = [self._row_to_edition(row) for row in rows]
         to_remove = active[keep_latest:]
@@ -523,6 +709,7 @@ class KoboSyncStore:
 
     @staticmethod
     def _row_to_edition(row: sqlite3.Row) -> PublishedEdition:
+        keys = row.keys()
         return PublishedEdition(
             seq=int(row["seq"]),
             book_id=str(row["book_id"]),
@@ -537,6 +724,7 @@ class KoboSyncStore:
             published_at=str(row["published_at"]),
             modified_at=str(row["modified_at"]),
             removed=bool(row["removed"]),
+            pinned=bool(row["pinned"]) if "pinned" in keys else False,
         )
 
 
@@ -593,6 +781,7 @@ def _book_metadata(
     kobo_base: str,
     *,
     epub_path: Path | None = None,
+    kepub_size: int | None = None,
 ) -> dict[str, object]:
     shelf_title = _dedupe_shelf_title(edition.title, edition.author, edition.issue_date)
     info = extract_cover_info(
@@ -601,6 +790,25 @@ def _book_metadata(
         title=shelf_title,
         language=edition.language,
     )
+    if kepub_size is not None:
+        download_entry = {
+            "DrmType": "None",
+            "Format": "KEPUB",
+            "Platform": "Generic",
+            "Size": kepub_size,
+            "Url": f"{kobo_base}/v1/download/{edition.book_id}.kepub.epub",
+        }
+    else:
+        download_entry = {
+            "DrmType": "None",
+            # Kobo Nickel cloud sync silently ignores DRM-free downloads
+            # advertised as plain "EPUB"; "EPUB3" is required for Nickel to
+            # fetch and import a standard EPUB over Wi-Fi Sync.
+            "Format": "EPUB3",
+            "Platform": "Generic",
+            "Size": edition.size_bytes,
+            "Url": f"{kobo_base}/v1/download/{edition.book_id}.epub",
+        }
     return {
         "Categories": [_DUMMY_CATEGORY_ID],
         "ContributorRoles": [{"Name": edition.author}],
@@ -610,18 +818,7 @@ def _book_metadata(
         "CurrentDisplayPrice": {"CurrencyCode": "USD", "TotalAmount": 0},
         "CurrentLoveDisplayPrice": {"TotalAmount": 0},
         "Description": format_description(info),
-        "DownloadUrls": [
-            {
-                "DrmType": "None",
-                # Kobo Nickel cloud sync silently ignores DRM-free downloads
-                # advertised as plain "EPUB"; "EPUB3" is required for Nickel to
-                # fetch and import the book over Wi-Fi Sync.
-                "Format": "EPUB3",
-                "Platform": "Generic",
-                "Size": edition.size_bytes,
-                "Url": f"{kobo_base}/v1/download/{edition.book_id}.epub",
-            }
-        ],
+        "DownloadUrls": [download_entry],
         "EntitlementId": edition.book_id,
         "ExternalIds": [],
         "Genre": _DUMMY_CATEGORY_ID,
@@ -675,6 +872,123 @@ def _validate_bind(host: str, allow_lan_http: bool) -> None:
         )
 
 
+def _extract_tag_book_ids(payload: dict[str, object]) -> list[str]:
+    raw_items = payload.get("Items")
+    if not isinstance(raw_items, list):
+        return []
+    ids: list[str] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        rev = str(entry.get("RevisionId") or "").strip()
+        if rev:
+            ids.append(rev)
+    return ids
+
+
+def _render_shelf_html(store: KoboSyncStore, notice: str = "") -> bytes:
+    """Minimal monochrome private shelf page for saving/unsaving/deleting/restoring editions."""
+    all_editions = store.list_editions(include_removed=True)
+    active = [ed for ed in all_editions if not ed.removed]
+    removed_candidates: list[PublishedEdition] = []
+    seen_removed_dates: set[tuple[str, str]] = set()
+    for ed in all_editions:
+        if not ed.removed:
+            continue
+        key = (ed.issue_date, ed.sha256)
+        if key in seen_removed_dates:
+            continue
+        candidate = (store.books_dir / ed.filename).resolve()
+        if candidate.parent == store.books_dir and candidate.is_file():
+            seen_removed_dates.add(key)
+            removed_candidates.append(ed)
+
+    def _row_html(ed: PublishedEdition, *, is_removed: bool = False) -> str:
+        path = (store.books_dir / ed.filename).resolve()
+        epub_path = path if path.parent == store.books_dir and path.is_file() else None
+        info = extract_cover_info(
+            epub_path,
+            issue_date=ed.issue_date,
+            title=ed.title,
+            language=ed.language,
+        )
+        size_kb = max(1, round(ed.size_bytes / 1024))
+        badge = ' <span class="badge">Saved</span>' if ed.pinned and not is_removed else ""
+        meta_parts = [f"{size_kb} KB"]
+        if info.reading_minutes:
+            meta_parts.append(f"~{info.reading_minutes} min")
+        if info.story_count:
+            meta_parts.append(f"{info.story_count} stories")
+        lead = f'<div class="lead">{html.escape(info.lead_headline)}</div>' if info.lead_headline else ""
+        bid = html.escape(ed.book_id, quote=True)
+        if is_removed:
+            actions = (
+                f'<form method="post" action="shelf">'
+                f'<input type="hidden" name="book_id" value="{bid}"/>'
+                f'<button type="submit" name="action" value="restore">Restore &amp; Save</button>'
+                f"</form>"
+            )
+        else:
+            pin_action = "unkeep" if ed.pinned else "keep"
+            pin_label = "Unsave" if ed.pinned else "Save"
+            actions = (
+                f'<form method="post" action="shelf">'
+                f'<input type="hidden" name="book_id" value="{bid}"/>'
+                f'<button type="submit" name="action" value="{pin_action}">{pin_label}</button> '
+                f'<button type="submit" name="action" value="delete" class="danger">Delete</button>'
+                f"</form>"
+            )
+        return (
+            f"<li><div class=\"row\"><div>"
+            f"<strong>{html.escape(ed.title)}</strong>{badge}"
+            f'<div class="meta">{html.escape(ed.issue_date)} · {html.escape(" · ".join(meta_parts))}</div>'
+            f"{lead}</div><div class=\"actions\">{actions}</div></div></li>"
+        )
+
+    active_html = "".join(_row_html(ed) for ed in active) or "<li>No active editions on shelf.</li>"
+    removed_section = ""
+    if removed_candidates:
+        removed_html = "".join(_row_html(ed, is_removed=True) for ed in removed_candidates[:20])
+        removed_section = (
+            f"<details><summary>Archived / removed ({len(removed_candidates[:20])})</summary>"
+            f"<ul>{removed_html}</ul></details>"
+        )
+    banner = f'<p class="notice">{html.escape(notice)}</p>' if notice else ""
+    doc = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>agu shelf</title>
+<style>
+body{{font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:24px auto;padding:0 16px;color:#111;background:#fff;line-height:1.45}}
+h1{{font-size:1.5rem;margin:0 0 4px}}
+.sub{{color:#555;font-size:.9rem;margin:0 0 18px}}
+.notice{{padding:8px 12px;border:1px solid #111;margin:0 0 16px;font-size:.9rem}}
+ul{{list-style:none;padding:0;margin:0}}
+li{{border-top:1px solid #ddd;padding:12px 0}}
+.row{{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}}
+.meta{{font-size:.85rem;color:#555;margin-top:2px}}
+.lead{{font-size:.85rem;color:#333;margin-top:4px}}
+.badge{{display:inline-block;font-size:.75rem;border:1px solid #111;padding:1px 6px;margin-left:6px;vertical-align:middle}}
+.actions{{flex-shrink:0;white-space:nowrap}}
+button{{background:#fff;color:#111;border:1px solid #111;padding:5px 10px;font-size:.85rem;cursor:pointer}}
+button.danger{{border-color:#777;color:#555}}
+details{{margin-top:24px}}
+summary{{cursor:pointer;color:#444;font-size:.9rem}}
+</style>
+</head>
+<body>
+<h1>agu shelf</h1>
+<p class="sub">Saved editions are never auto-pruned. Changes appear on your Kobo on next Sync. On Kobo itself, adding an edition to any Collection also saves it, and Remove from My Books deletes it.</p>
+{banner}
+<ul>{active_html}</ul>
+{removed_section}
+</body>
+</html>"""
+    return doc.encode("utf-8")
+
+
 def make_kobo_server(
     store: KoboSyncStore,
     *,
@@ -686,6 +1000,7 @@ def make_kobo_server(
     kobo_store_origin: str = _KOBO_STORE_ORIGIN,
     kobo_cdn_origin: str = _KOBO_CDN_ORIGIN,
     cover_style: str = "aperture",
+    kepub: bool = True,
     log_stream=None,
 ) -> ThreadingHTTPServer:
     """Create a threaded HTTP server speaking Kobo Nickel's sync protocol."""
@@ -698,12 +1013,37 @@ def make_kobo_server(
     resolved_cover_style = cover_style if cover_style in COVER_STYLES else "aperture"
     cover_cache: OrderedDict[tuple[str, str, int, int, str], bytes] = OrderedDict()
     cover_cache_lock = threading.Lock()
+    kepub_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+    kepub_cache_lock = threading.Lock()
 
     def _safe_epub_path(edition: PublishedEdition) -> Path | None:
         try:
             return store.epub_file(edition)
         except FileNotFoundError:
             return None
+
+    def _cached_kepub_bytes(edition: PublishedEdition) -> bytes:
+        key = (edition.book_id, edition.sha256)
+        with kepub_cache_lock:
+            cached = kepub_cache.get(key)
+            if cached is not None:
+                kepub_cache.move_to_end(key)
+                return cached
+        raw = store.epub_file(edition).read_bytes()
+        converted = epub_to_kepub_bytes(raw)
+        with kepub_cache_lock:
+            kepub_cache[key] = converted
+            kepub_cache.move_to_end(key)
+            while len(kepub_cache) > 16:
+                kepub_cache.popitem(last=False)
+        return converted
+
+    def _metadata_for(edition: PublishedEdition, kobo_base: str) -> dict[str, object]:
+        epub_path = _safe_epub_path(edition)
+        kepub_size: int | None = None
+        if kepub and epub_path is not None:
+            kepub_size = len(_cached_kepub_bytes(edition))
+        return _book_metadata(edition, kobo_base, epub_path=epub_path, kepub_size=kepub_size)
 
     def _cached_cover_jpeg(edition: PublishedEdition, width: int, height: int) -> bytes:
         key = (edition.book_id, edition.sha256, width, height, resolved_cover_style)
@@ -903,6 +1243,44 @@ def make_kobo_server(
                     return
                 body = body_bytes
 
+            # 0. Private shelf management UI (/shelf)
+            if rel_path in {"/shelf", "/shelf/"} and method in {"GET", "HEAD"}:
+                notice = parse_qs(query).get("msg", [""])[0]
+                self._send_bytes(
+                    200,
+                    _render_shelf_html(store, notice=notice),
+                    "text/html; charset=utf-8",
+                    head_only=head_only,
+                )
+                return
+            if rel_path in {"/shelf", "/shelf/"} and method == "POST":
+                form = parse_qs(body.decode("utf-8", errors="replace"))
+                action = (form.get("action", [""])[0] or "").strip().lower()
+                bid = (form.get("book_id", [""])[0] or "").strip()
+                msg = ""
+                if action == "keep":
+                    ed = store.set_pinned(bid, True)
+                    msg = f"Saved {ed.title}." if ed else "Edition not found."
+                    log_event("shelf_keep", book_id=bid)
+                elif action == "unkeep":
+                    ed = store.set_pinned(bid, False)
+                    msg = f"Unsaved {ed.title}." if ed else "Edition not found."
+                    log_event("shelf_unkeep", book_id=bid)
+                elif action == "delete":
+                    ok = store.mark_removed(bid)
+                    msg = "Deleted edition (will clear on next Kobo Sync)." if ok else "Edition not found."
+                    log_event("shelf_delete", book_id=bid)
+                elif action == "restore":
+                    ed = store.restore(bid, pin=True)
+                    msg = f"Restored & saved {ed.title}." if ed else "Archive copy unavailable."
+                    log_event("shelf_restore", book_id=bid)
+                self._send_bytes(
+                    200,
+                    _render_shelf_html(store, notice=msg),
+                    "text/html; charset=utf-8",
+                )
+                return
+
             # 1. /v1/initialization
             if rel_path == "/v1/initialization" and method in {"GET", "HEAD"}:
                 self._handle_initialization(query, head_only=head_only)
@@ -913,7 +1291,7 @@ def make_kobo_server(
                 self._handle_sync(query, head_only=head_only)
                 return
 
-            # 3. /v1/download/<book_id>[.epub] and /latest.epub
+            # 3. /v1/download/<book_id>[.kepub.epub|.epub] and /latest.epub
             if rel_path == "/latest.epub" and method in {"GET", "HEAD"}:
                 editions = store.list_editions()
                 if not editions:
@@ -924,6 +1302,24 @@ def make_kobo_server(
                 log_event("download_latest", book_id=latest.book_id)
                 return
 
+            kepub_download = re.fullmatch(r"/v1/download/([0-9a-f-]+)\.kepub\.epub", rel_path)
+            if kepub_download and method in {"GET", "HEAD"}:
+                book_id = kepub_download.group(1)
+                edition = store.get_edition(book_id)
+                if edition is None:
+                    self._send_json(404, {"error": "edition not found"}, head_only=head_only)
+                    return
+                data = _cached_kepub_bytes(edition)
+                self._send_bytes(
+                    200,
+                    data,
+                    "application/epub+zip",
+                    extra_headers={"Content-Disposition": f'attachment; filename="agu-{edition.issue_date}.kepub.epub"'},
+                    head_only=head_only,
+                )
+                log_event("book_download", book_id=book_id, format="KEPUB", size_bytes=len(data))
+                return
+
             download_match = re.fullmatch(r"/v1/download/([0-9a-f-]+)(?:\.epub)?", rel_path)
             if download_match and method in {"GET", "HEAD"}:
                 book_id = download_match.group(1)
@@ -932,7 +1328,7 @@ def make_kobo_server(
                     self._send_json(404, {"error": "edition not found"}, head_only=head_only)
                     return
                 self._send_file(store.epub_file(edition), f"agu-{edition.issue_date}.epub", head_only=head_only)
-                log_event("book_download", book_id=book_id, size_bytes=edition.size_bytes)
+                log_event("book_download", book_id=book_id, format="EPUB3", size_bytes=edition.size_bytes)
                 return
 
             # 4. /v1/library/<book_id>/metadata
@@ -943,7 +1339,7 @@ def make_kobo_server(
                 if edition is not None:
                     self._send_json(
                         200,
-                        [_book_metadata(edition, self._kobo_base(), epub_path=_safe_epub_path(edition))],
+                        [_metadata_for(edition, self._kobo_base())],
                         head_only=head_only,
                     )
                     log_event("book_metadata", book_id=book_id)
@@ -952,6 +1348,90 @@ def make_kobo_server(
                     self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
                     return
                 self._send_json(404, {"error": "not found"}, head_only=head_only)
+                return
+
+            # 5. /v1/library/tags* (Kobo Collections -> auto-pin saved agu editions)
+            if rel_path.lower() == "/v1/library/tags" and method == "POST":
+                try:
+                    payload = json.loads(body.decode("utf-8")) if body else {}
+                except (ValueError, UnicodeError):
+                    payload = {}
+                book_ids = _extract_tag_book_ids(payload if isinstance(payload, dict) else {})
+                local_ids = [bid for bid in book_ids if store.get_edition(bid) is not None]
+                foreign_ids = [bid for bid in book_ids if bid not in local_ids]
+                if local_ids or not proxy_store:
+                    tag_id, pinned_ids = store.create_tag(
+                        str(payload.get("Name", "Saved")) if isinstance(payload, dict) else "Saved",
+                        local_ids,
+                    )
+                    log_event("tag_created", tag_id=tag_id, pinned_count=len(pinned_ids))
+                    if foreign_ids and proxy_store:
+                        self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
+                        return
+                    self._send_json(201, tag_id)
+                    return
+                self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
+                return
+
+            tag_items_delete = re.fullmatch(r"/v1/library/tags/([^/]+)/items/delete", rel_path, re.I)
+            if tag_items_delete and method == "POST":
+                tag_id = tag_items_delete.group(1)
+                try:
+                    payload = json.loads(body.decode("utf-8")) if body else {}
+                except (ValueError, UnicodeError):
+                    payload = {}
+                book_ids = _extract_tag_book_ids(payload if isinstance(payload, dict) else {})
+                local_ids = [bid for bid in book_ids if store.get_edition(bid) is not None]
+                foreign_ids = [bid for bid in book_ids if bid not in local_ids]
+                if local_ids:
+                    store.remove_tag_items(tag_id, local_ids)
+                    log_event("tag_items_removed", tag_id=tag_id, count=len(local_ids))
+                    if foreign_ids and proxy_store:
+                        self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
+                        return
+                    self._send_bytes(200, b"", "application/json; charset=utf-8")
+                    return
+                if proxy_store:
+                    self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
+                    return
+                self._send_bytes(200, b"", "application/json; charset=utf-8")
+                return
+
+            tag_items_add = re.fullmatch(r"/v1/library/tags/([^/]+)/items", rel_path, re.I)
+            if tag_items_add and method == "POST":
+                tag_id = tag_items_add.group(1)
+                try:
+                    payload = json.loads(body.decode("utf-8")) if body else {}
+                except (ValueError, UnicodeError):
+                    payload = {}
+                book_ids = _extract_tag_book_ids(payload if isinstance(payload, dict) else {})
+                local_ids = [bid for bid in book_ids if store.get_edition(bid) is not None]
+                foreign_ids = [bid for bid in book_ids if bid not in local_ids]
+                if local_ids:
+                    store.add_tag_items(tag_id, local_ids)
+                    log_event("tag_items_added", tag_id=tag_id, count=len(local_ids))
+                    if foreign_ids and proxy_store:
+                        self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
+                        return
+                    self._send_bytes(201, b"", "application/json; charset=utf-8")
+                    return
+                if proxy_store:
+                    self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
+                    return
+                self._send_bytes(201, b"", "application/json; charset=utf-8")
+                return
+
+            tag_single = re.fullmatch(r"/v1/library/tags/([^/]+)", rel_path, re.I)
+            if tag_single and method == "DELETE":
+                tag_id = tag_single.group(1)
+                if store.delete_tag(tag_id):
+                    log_event("tag_deleted", tag_id=tag_id)
+                    self._send_bytes(200, b"", "application/json; charset=utf-8")
+                    return
+                if proxy_store:
+                    self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
+                    return
+                self._send_bytes(200, b"", "application/json; charset=utf-8")
                 return
 
             # 5. /v1/library/<book_id>/state (GET & PUT)
@@ -1078,6 +1558,10 @@ def make_kobo_server(
                 "library_metadata": f"{base}/v1/library/{{Ids}}/metadata",
                 "reading_state": f"{base}/v1/library/{{Ids}}/state",
                 "delete_entitlement": f"{base}/v1/library/{{Ids}}",
+                "tags": f"{base}/v1/library/tags",
+                "tag_items": f"{base}/v1/library/tags/{{TagId}}/Items",
+                "delete_tag": f"{base}/v1/library/tags/{{TagId}}",
+                "delete_tag_items": f"{base}/v1/library/tags/{{TagId}}/items/delete",
                 "image_host": self._origin(),
                 "image_url_template": f"{base}/v1/books/{{ImageId}}/thumbnail/{{Width}}/{{Height}}/false/image.jpg",
                 "image_url_quality_template": f"{base}/v1/books/{{ImageId}}/thumbnail/{{Width}}/{{Height}}/{{Quality}}/{{IsGreyscale}}/image.jpg",
@@ -1109,9 +1593,7 @@ def make_kobo_server(
                     items.append({
                         "NewEntitlement": {
                             "BookEntitlement": _book_entitlement(edition),
-                            "BookMetadata": _book_metadata(
-                                edition, base, epub_path=_safe_epub_path(edition)
-                            ),
+                            "BookMetadata": _metadata_for(edition, base),
                             "ReadingState": store.get_reading_state(edition),
                         }
                     })
@@ -1237,7 +1719,15 @@ def main(argv: list[str] | None = None) -> int:
 
     remove_cmd = sub.add_parser("remove", help="mark one edition removed so Kobo archives it on next Sync")
     remove_cmd.add_argument("--store", type=Path, required=True)
-    remove_cmd.add_argument("--book-id", required=True)
+    remove_cmd.add_argument("--book-id", required=True, help="book_id, unique prefix, or YYYY-MM-DD issue date")
+
+    keep_cmd = sub.add_parser("keep", help="pin/save an edition so rolling prune never deletes it")
+    keep_cmd.add_argument("--store", type=Path, required=True)
+    keep_cmd.add_argument("target", help="book_id, unique prefix, or YYYY-MM-DD issue date")
+
+    unkeep_cmd = sub.add_parser("unkeep", help="unpin an edition so rolling prune may rotate it off later")
+    unkeep_cmd.add_argument("--store", type=Path, required=True)
+    unkeep_cmd.add_argument("target", help="book_id, unique prefix, or YYYY-MM-DD issue date")
 
     serve_cmd = sub.add_parser("serve", help="run the native Kobo Sync HTTP server")
     serve_cmd.add_argument("--store", type=Path, required=True)
@@ -1245,6 +1735,7 @@ def main(argv: list[str] | None = None) -> int:
     serve_cmd.add_argument("--port", type=int, default=8787)
     serve_cmd.add_argument("--public-url", help="external HTTPS origin, e.g. https://pi.tailnet.ts.net")
     serve_cmd.add_argument("--no-proxy", action="store_true", help="disable storeapi.kobo.com pass-through")
+    serve_cmd.add_argument("--no-kepub", action="store_true", help="serve standard EPUB3 instead of KePub")
     serve_cmd.add_argument("--allow-lan-http", action="store_true", help="allow binding a non-loopback address")
     serve_cmd.add_argument(
         "--cover-style",
@@ -1283,6 +1774,7 @@ def main(argv: list[str] | None = None) -> int:
                     "issue_date": ed.issue_date,
                     "title": ed.title,
                     "size_bytes": ed.size_bytes,
+                    "pinned": ed.pinned,
                 }
                 for ed in store.list_editions()
             ]
@@ -1297,10 +1789,22 @@ def main(argv: list[str] | None = None) -> int:
             }, ensure_ascii=False, indent=2))
             return 0
         if args.command == "remove":
-            removed = store.mark_removed(args.book_id)
-            if not removed:
+            target = store.resolve_edition(args.book_id, include_removed=False)
+            if target is None or not store.mark_removed(target.book_id):
                 raise ValueError(f"edition not found: {args.book_id}")
-            print(json.dumps({"removed": True, "book_id": args.book_id}, indent=2))
+            print(json.dumps({"removed": True, "book_id": target.book_id, "issue_date": target.issue_date}, indent=2))
+            return 0
+        if args.command == "keep":
+            ed = store.set_pinned(args.target, True)
+            if ed is None:
+                raise ValueError(f"edition not found: {args.target}")
+            print(json.dumps({"pinned": True, "book_id": ed.book_id, "issue_date": ed.issue_date}, indent=2))
+            return 0
+        if args.command == "unkeep":
+            ed = store.set_pinned(args.target, False)
+            if ed is None:
+                raise ValueError(f"edition not found: {args.target}")
+            print(json.dumps({"pinned": False, "book_id": ed.book_id, "issue_date": ed.issue_date}, indent=2))
             return 0
         if args.command == "kobo-config":
             out = write_kobo_config_snippet(store, args.public_url, args.output)
@@ -1314,6 +1818,7 @@ def main(argv: list[str] | None = None) -> int:
             proxy_store=not args.no_proxy,
             allow_lan_http=args.allow_lan_http,
             cover_style=args.cover_style,
+            kepub=not args.no_kepub,
             log_stream=sys.stderr,
         )
         print(

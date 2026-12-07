@@ -307,3 +307,49 @@ def test_embedded_cover_places_cover_at_spine_zero_and_matches_front_margins(tmp
         css = archive.read("EPUB/style.css").decode()
         assert ".title-box { margin: 3% 2% 0 2%; }" in css
         assert ".contents-page { margin: 3% 2% 0 2%; }" in css
+
+
+def test_kepub_conversion_and_grayscale_eink_compression(tmp_path: Path) -> None:
+    from ereader_digest.kepub import epub_to_kepub_bytes
+
+    photo_buf = BytesIO()
+    with Image.new("RGB", (1600, 1000), (40, 120, 180)) as im:
+        im.save(photo_buf, format="JPEG", quality=92)
+    img_asset = prepare_image(
+        ArticleImage("https://example.test/p.jpg", "Test photo", "Test caption"),
+        photo_buf.getvalue(),
+        "image/jpeg",
+    )
+    edition = sample_edition()
+    edition = replace(edition, items=(replace(edition.items[0], image=img_asset), *edition.items[1:]))
+
+    pub_color = replace(_publication(tmp_path), cover_style="aperture", grayscale_images=False)
+    pub_gray = replace(_publication(tmp_path), cover_style="aperture", grayscale_images=True)
+    color_path = build_epub(edition, pub_color, tmp_path / "color.epub")
+    gray_path = build_epub(edition, pub_gray, tmp_path / "gray.epub")
+
+    with ZipFile(gray_path) as archive:
+        cov = archive.read("EPUB/images/cover.jpg")
+        assert len(cov) < 220_000
+        with Image.open(BytesIO(cov)) as im:
+            assert im.mode == "L" and im.size == (1072, 1448)
+        art_imgs = [n for n in archive.namelist() if n.startswith("EPUB/images/") and n != "EPUB/images/cover.jpg"]
+        assert len(art_imgs) == 1
+        with Image.open(BytesIO(archive.read(art_imgs[0]))) as im:
+            assert im.mode == "L" and max(im.size) <= 900
+
+    assert gray_path.stat().st_size <= color_path.stat().st_size
+
+    kepub_bytes = epub_to_kepub_bytes(gray_path.read_bytes())
+    with ZipFile(BytesIO(kepub_bytes)) as kz, ZipFile(gray_path) as ez:
+        assert kz.testzip() is None
+        assert "book-columns" not in kz.read("EPUB/cover.xhtml").decode("utf-8")
+        story_name = next(n for n in kz.namelist() if n.startswith("EPUB/section-"))
+        k_root = ET.fromstring(kz.read(story_name))
+        e_root = ET.fromstring(ez.read(story_name))
+        assert "".join(k_root.itertext()) == "".join(e_root.itertext())
+        story_xml = kz.read(story_name).decode("utf-8")
+        assert 'id="book-columns"' in story_xml
+        assert 'id="book-inner"' in story_xml
+        assert 'class="koboSpan"' in story_xml
+        assert '<div id="story-top"/>' in story_xml or '<div id="story-top"></div>' in story_xml

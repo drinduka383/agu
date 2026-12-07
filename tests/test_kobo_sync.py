@@ -137,17 +137,25 @@ def test_full_native_kobo_sync_lifecycle_without_calibre(tmp_path: Path) -> None
         assert entitlement["BookEntitlement"]["Id"] == published.book_id
         assert entitlement["BookMetadata"]["Title"] == "Morning Agu — 1 December 2026"
         download_info = entitlement["BookMetadata"]["DownloadUrls"][0]
-        assert download_info["Format"] == "EPUB3"
+        assert download_info["Format"] == "KEPUB"
         assert download_info["DrmType"] == "None"
-        assert download_info["Size"] == len(first_bytes)
+        assert download_info["Url"].endswith(".kepub.epub")
 
-        # Download the advertised EPUB and verify exact SHA-256 and ZIP integrity.
+        # Download the advertised KePub and verify exact Size, ZIP integrity, and koboSpan markup.
         with _request(download_info["Url"]) as resp:
             assert resp.headers["Content-Type"] == "application/epub+zip"
-            downloaded = resp.read()
-        assert hashlib.sha256(downloaded).hexdigest() == first_sha
-        with zipfile.ZipFile(BytesIO(downloaded)) as archive:
+            downloaded_kepub = resp.read()
+        assert len(downloaded_kepub) == download_info["Size"]
+        with zipfile.ZipFile(BytesIO(downloaded_kepub)) as archive:
             assert archive.testzip() is None
+            story_doc = archive.read("EPUB/section-001-news.xhtml").decode("utf-8")
+            assert 'id="book-columns"' in story_doc
+            assert 'id="book-inner"' in story_doc
+            assert 'class="koboSpan"' in story_doc
+
+        # Canonical raw .epub endpoint still serves byte-for-byte original EPUB 3.
+        with _request(f"{base}/v1/download/{published.book_id}.epub") as resp:
+            assert hashlib.sha256(resp.read()).hexdigest() == first_sha
 
         # Repeat sync with the returned token yields zero duplicates.
         with _request(f"{base}/v1/library/sync", headers={"x-kobo-synctoken": sync_token_1}) as resp:
@@ -390,7 +398,9 @@ def test_kobo_deduplicates_agu_title_and_serves_standard_epub_with_editorial_cov
     assert published.title == "2 December 2026"
     assert published.author == "agu"
 
-    server = make_kobo_server(store, host="127.0.0.1", port=0, proxy_store=False, cover_style="aperture")
+    server = make_kobo_server(
+        store, host="127.0.0.1", port=0, proxy_store=False, cover_style="aperture", kepub=False
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}/kobo/{token}"
@@ -431,3 +441,85 @@ def test_kobo_republish_after_delete_mints_fresh_book_id(tmp_path: Path) -> None
     assert republished.seq > first.seq
     assert store.publish(epub, profile="default", day="2026-12-03").book_id == republished.book_id
     assert store.get_reading_state(republished)["StatusInfo"]["Status"] == "ReadyToRead"
+
+
+def test_kobo_collection_pinning_prune_exemption_and_shelf_ui(tmp_path: Path, capsys) -> None:
+    store = KoboSyncStore(tmp_path / "store")
+    token = store.ensure_token()
+    editions = [
+        store.publish(_sample_epub(tmp_path, f"issue-{day}", f"2026-12-0{day}", title="agu"), day=f"2026-12-0{day}")
+        for day in (3, 4, 5, 6)
+    ]
+
+    server = make_kobo_server(store, host="127.0.0.1", port=0, proxy_store=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}/kobo/{token}"
+    try:
+        # Adding Dec 3 to a Kobo Collection ("Saved") pins it automatically.
+        with _request(
+            f"{base}/v1/library/tags",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({
+                "Name": "Saved",
+                "Items": [{"RevisionId": editions[0].book_id, "Type": "ProductRevisionTagItem"}],
+            }).encode("utf-8"),
+        ) as resp:
+            assert resp.status == 201
+            tag_id = json.loads(resp.read())
+        assert store.get_edition(editions[0].book_id).pinned is True
+
+        # Prune keep_latest=2 rotates off Dec 4 (unpinned) while preserving pinned Dec 3 + newest Dec 5 & Dec 6!
+        pruned = store.prune(keep_latest=2)
+        assert [ed.book_id for ed in pruned] == [editions[1].book_id]
+        active_dates = {ed.issue_date for ed in store.list_editions()}
+        assert active_dates == {"2026-12-03", "2026-12-05", "2026-12-06"}
+
+        # Removing Dec 3 from the Collection unpins it.
+        with _request(
+            f"{base}/v1/library/tags/{tag_id}/items/delete",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({
+                "Items": [{"RevisionId": editions[0].book_id, "Type": "ProductRevisionTagItem"}],
+            }).encode("utf-8"),
+        ) as resp:
+            assert resp.status == 200
+        assert store.get_edition(editions[0].book_id).pinned is False
+
+        # CLI keep/unkeep work by YYYY-MM-DD date.
+        assert kobo_main(["keep", "2026-12-03", "--store", str(tmp_path / "store")]) == 0
+        assert json.loads(capsys.readouterr().out)["pinned"] is True
+        assert kobo_main(["unkeep", "2026-12-03", "--store", str(tmp_path / "store")]) == 0
+        assert json.loads(capsys.readouterr().out)["pinned"] is False
+
+        # Private /shelf HTML UI renders active + removed editions without leaking the bearer token.
+        with _request(f"{base}/shelf") as resp:
+            html_page = resp.read().decode("utf-8")
+            assert "3 December 2026" in html_page
+            assert "4 December 2026" in html_page
+            assert token not in html_page
+
+        # POST /shelf saves Dec 3 and restores Dec 4.
+        with _request(
+            f"{base}/shelf",
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body=f"action=keep&book_id={editions[0].book_id}".encode("utf-8"),
+        ) as resp:
+            assert "Saved" in resp.read().decode("utf-8")
+        assert store.get_edition(editions[0].book_id).pinned is True
+
+        with _request(
+            f"{base}/shelf",
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body=f"action=restore&book_id={editions[1].book_id}".encode("utf-8"),
+        ) as resp:
+            assert "Restored" in resp.read().decode("utf-8")
+        assert any(ed.issue_date == "2026-12-04" and ed.pinned for ed in store.list_editions())
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

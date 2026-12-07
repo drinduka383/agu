@@ -7,12 +7,14 @@ import tempfile
 import textwrap
 import zipfile
 from collections import OrderedDict
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from .cover import COVER_STYLES, CoverInfo, render_cover_jpeg
+from .images import EINK_MAX_DIMENSION, optimize_embedded_image
 from .models import Edition, Item, PublicationConfig
 from .reading_time import normalize_language_tag
 
@@ -114,6 +116,21 @@ def build_epub(
     output_path: Path,
 ) -> Path:
     generated_at = edition.generated_at.astimezone(UTC)
+    if publication.grayscale_images:
+        edition = replace(
+            edition,
+            items=tuple(
+                replace(
+                    item,
+                    image=optimize_embedded_image(
+                        item.image, grayscale=True, max_dimension=EINK_MAX_DIMENSION
+                    ),
+                )
+                if item.image and item.image.data
+                else item
+                for item in edition.items
+            ),
+        )
     sections = _sections(edition.items)
     extra_languages = tuple(dict.fromkeys(
         lang

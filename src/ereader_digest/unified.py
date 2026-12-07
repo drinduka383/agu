@@ -133,6 +133,7 @@ class EditionSettings:
     max_article_seconds: int | None = None
     font_scale: float = 1.0
     cover_style: str | None = None
+    grayscale_images: bool = False
     concurrency: int = 3
     connect_timeout_seconds: float = 5.0
     read_timeout_seconds: float = 20.0
@@ -361,6 +362,7 @@ def load_agu_config(path: str | Path) -> AguConfig:
         ),
         font_scale=font_scale,
         cover_style=cover_style,
+        grayscale_images=_bool_opt(edition_raw, "grayscale_images", False),
         concurrency=_int_opt(edition_raw, "concurrency", 3, minimum=1, maximum=10),
         connect_timeout_seconds=_float_opt(edition_raw, "connect_timeout_seconds", 5.0, minimum=0.1),
         read_timeout_seconds=_float_opt(edition_raw, "read_timeout_seconds", 20.0, minimum=0.1),
@@ -505,6 +507,7 @@ def _publication_config(edition: EditionSettings) -> PublicationConfig:
         title_page_title=edition.title,
         font_scale=edition.font_scale,
         cover_style=edition.cover_style,
+        grayscale_images=edition.grayscale_images,
     )
 
 

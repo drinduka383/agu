@@ -19,7 +19,8 @@ logger = logging.getLogger(__name__)
 MAX_DOWNLOAD_BYTES = 2_000_000
 MAX_PIXELS = 8_000_000
 MAX_DIMENSION = 1200
-MAX_PACKAGED_BYTES = 512_000
+EINK_MAX_DIMENSION = 900
+MAX_PACKAGED_BYTES = 180_000
 _DECORATION = re.compile(
     r"(?:^|[-_\s/])(?:logo|avatar|favicon|icon|sprite|banner|advertisement|advert|promo|tracking|pixel|share|social)(?:[-_\s/.]|$)",
     re.I,
@@ -203,7 +204,7 @@ def _useful_size(width: int, height: int) -> bool:
 
 def _encode_jpeg_bounded(image: Image.Image) -> BytesIO:
     output = BytesIO()
-    for quality in (80, 68, 56):
+    for quality in (72, 60, 50):
         output = BytesIO()
         image.save(output, format="JPEG", quality=quality, optimize=True)
         if output.tell() <= MAX_PACKAGED_BYTES:
@@ -218,7 +219,63 @@ def _flatten_alpha_to_rgb(image: Image.Image) -> Image.Image:
     return background
 
 
-def prepare_image(candidate: ArticleImage, data: bytes, content_type: str) -> ArticleImage:
+def optimize_embedded_image(
+    image: ArticleImage,
+    *,
+    grayscale: bool = False,
+    max_dimension: int = EINK_MAX_DIMENSION,
+) -> ArticleImage:
+    """Re-encode an already embedded image for compact e-ink storage without re-fetching."""
+    if not image.data:
+        return image
+    try:
+        with Image.open(BytesIO(image.data)) as original:
+            original.load()
+            work = ImageOps.exif_transpose(original)
+            if max(work.size) > max_dimension:
+                work.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+            alpha = "A" in work.getbands() or "transparency" in work.info
+            if grayscale:
+                if alpha:
+                    work = _flatten_alpha_to_rgb(work)
+                work = work.convert("L")
+                work.info.clear()
+                output = _encode_jpeg_bounded(work)
+                if output.tell() > MAX_PACKAGED_BYTES:
+                    return image
+                return replace(
+                    image,
+                    data=output.getvalue(),
+                    media_type="image/jpeg",
+                    width=work.width,
+                    height=work.height,
+                )
+            if alpha:
+                return image
+            work = work.convert("RGB")
+            work.info.clear()
+            output = _encode_jpeg_bounded(work)
+            if output.tell() >= len(image.data):
+                return image
+            return replace(
+                image,
+                data=output.getvalue(),
+                media_type="image/jpeg",
+                width=work.width,
+                height=work.height,
+            )
+    except (OSError, ValueError, UnidentifiedImageError):
+        return image
+
+
+def prepare_image(
+    candidate: ArticleImage,
+    data: bytes,
+    content_type: str,
+    *,
+    max_dimension: int = MAX_DIMENSION,
+    grayscale: bool = False,
+) -> ArticleImage:
     expected = {
         "image/jpeg": "JPEG",
         "image/png": "PNG",
@@ -234,9 +291,16 @@ def prepare_image(candidate: ArticleImage, data: bytes, content_type: str) -> Ar
     with Image.open(BytesIO(data), formats=(expected,)) as original:
         original.load()
         image = ImageOps.exif_transpose(original)
-        image.thumbnail((MAX_DIMENSION, MAX_DIMENSION), Image.Resampling.LANCZOS)
+        image.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
         alpha = "A" in image.getbands() or "transparency" in image.info
-        if expected == "PNG":
+        if grayscale:
+            if alpha:
+                image = _flatten_alpha_to_rgb(image)
+            image = image.convert("L")
+            image.info.clear()
+            output = _encode_jpeg_bounded(image)
+            media_type = "image/jpeg"
+        elif expected == "PNG":
             image = image.convert("RGBA" if alpha else "RGB")
             image.info.clear()
             output = BytesIO()
@@ -297,7 +361,13 @@ async def embed_article_images(items: tuple[Item, ...], feeds: dict[str, FeedCon
                         raise ValueError("image URL is outside its publisher host")
                     data, headers, _ = await fetch_bytes(client, asyncio.Semaphore(1), url,
                                                         min(MAX_DOWNLOAD_BYTES, publication.max_response_bytes))
-                    image = prepare_image(candidate, data, headers.get("content-type", ""))
+                    image = prepare_image(
+                        candidate,
+                        data,
+                        headers.get("content-type", ""),
+                        max_dimension=EINK_MAX_DIMENSION if publication.grayscale_images else MAX_DIMENSION,
+                        grayscale=publication.grayscale_images,
+                    )
                     if image.href in seen_assets:
                         image = None
                     else:
@@ -362,7 +432,13 @@ async def embed_selected_feed_images(
                 data, headers, _ = await fetch_bytes(
                     img_client, semaphore, url, min(MAX_DOWNLOAD_BYTES, publication.max_response_bytes)
                 )
-                image = prepare_image(candidate, data, headers.get("content-type", ""))
+                image = prepare_image(
+                    candidate,
+                    data,
+                    headers.get("content-type", ""),
+                    max_dimension=EINK_MAX_DIMENSION if publication.grayscale_images else MAX_DIMENSION,
+                    grayscale=publication.grayscale_images,
+                )
                 if image.href in seen_assets:
                     continue
                 seen_assets.add(image.href)

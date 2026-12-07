@@ -436,15 +436,6 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
         col_vals[y] = max(0, min(255, int(round(black + (white - black) * t))))
     sky = Image.frombytes("L", (1, hy), bytes(col_vals)).resize((w, hy), Image.Resampling.NEAREST)
 
-    # Subtle organic grain only in mid-gradient transition (prevents flat bands on 16-level e-ink)
-    grain = _grain_tile(256, 4)
-    tiled_grain = Image.new("L", (w, hy), 128)
-    for gy in range(0, hy, 256):
-        for gx in range(0, w, 256):
-            tiled_grain.paste(grain, (gx, gy))
-    # Only apply grain softly inside the middle sky region
-    sky = ImageChops.add(sky, tiled_grain, scale=1.0, offset=-128)
-
     # 2. Strictly white (#ffffff) 10m Prishtina-Gërmia elevation contours (unmasked full sky!)
     # Draw at 2x supersampling for razor-sharp anti-aliased hairline curves.
     ss = 2 if w <= 900 else 2
@@ -480,13 +471,9 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
     pure_white = Image.new("L", (w, hy), 255)
     sky = Image.composite(pure_white, sky, mask)
 
-    # 3. C-speed Floyd-Steinberg 16-level Carta 1300 monochrome dithering on sky
-    sky = sky.convert("RGB").quantize(
-        palette=_carta_16_palette(),
-        dither=Image.Dither.FLOYDSTEINBERG,
-    ).convert("L")
-
-    # 4. Assemble full cover with STRICTLY WHITE (#ffffff) obi band below hy
+    # 3. Assemble full cover with STRICTLY WHITE (#ffffff) obi band below hy
+    # Keep smooth 8-bit grayscale so Carta e-ink hardware applies native dithering
+    # without pre-dithered pixel noise bloating JPEG size or causing ringing.
     canvas = Image.new("L", (w, h), 255)
     canvas.paste(sky, (0, 0))
     draw = ImageDraw.Draw(canvas)
@@ -748,5 +735,5 @@ def render_cover_jpeg(
         image = _render_aperture(info, w, h)
 
     buffer = BytesIO()
-    image.convert("RGB").save(buffer, format="JPEG", quality=88, subsampling=0)
+    image.convert("L").save(buffer, format="JPEG", quality=74, optimize=True)
     return buffer.getvalue()

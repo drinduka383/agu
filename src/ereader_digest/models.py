@@ -36,6 +36,7 @@ class PublicationConfig:
     title_page_title: str | None = None
     font_scale: float = 1.0
     cover_style: str | None = None
+    grayscale_images: bool = False
 
 
 @dataclass(frozen=True, slots=True)
