@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--output", type=Path, default=Path("agu.toml"))
     p_init.add_argument("--force", action="store_true", help="overwrite an existing file")
     p_init.add_argument("--web", action="store_true", help="launch the localhost setup & profile studio")
+    p_init.add_argument("--fresh", action="store_true", help="start from zero with nothing pre-selected (--web)")
     p_init.add_argument("--port", type=int, default=0, help="loopback port for --web (default: random free port)")
     p_init.add_argument("--no-open", action="store_true", help="do not auto-open browser with --web")
 
@@ -62,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Launch agu's loopback-only local web studio to create or edit your reader profile & agu.toml.",
     )
     p_studio.add_argument("--config", type=Path, default=Path("agu.toml"), help="path to agu.toml to create or edit")
+    p_studio.add_argument("--fresh", action="store_true", help="start completely from zero with nothing pre-selected")
     p_studio.add_argument("--port", type=int, default=0, help="loopback port (default: random free port)")
     p_studio.add_argument("--no-open", action="store_true", help="do not auto-open browser")
 
@@ -134,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init":
             target: Path = args.output
             if args.web:
-                return run_setup_wizard(target, port=args.port, open_browser=not args.no_open)
+                return run_setup_wizard(target, port=args.port, open_browser=not args.no_open, fresh=args.fresh)
             if target.exists() and not args.force:
                 raise FileExistsError(f"{target} already exists (pass --force to overwrite)")
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -144,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "setup":
-            return run_setup_wizard(args.config, port=args.port, open_browser=not args.no_open)
+            return run_setup_wizard(args.config, port=args.port, open_browser=not args.no_open, fresh=args.fresh)
 
         if args.command == "build":
             configure_logging(args.log_level)

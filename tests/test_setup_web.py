@@ -12,6 +12,7 @@ import pytest
 
 from ereader_digest.agu_cli import main as agu_main
 from ereader_digest.setup_web import (
+    blank_form_state,
     default_form_state,
     load_form_state,
     make_setup_server,
@@ -288,13 +289,57 @@ def test_property_render_agu_toml_roundtrips_arbitrary_inputs(tmp_path: Path) ->
         assert cfg2.profile.interests == cfg.profile.interests
 
 
+def test_fresh_mode_starts_from_zero(tmp_path: Path) -> None:
+    blank = blank_form_state()
+    assert blank["profile"]["broad_interests"] == {}
+    assert blank["profile"]["specific_interests"] == {}
+    assert blank["feeds"] == []
+    assert blank["providers"]["kagi"]["enabled"] is False
+    assert blank["providers"]["research"]["enabled"] is False
+
+    # Even when a config already exists on disk, fresh=True starts from zero!
+    existing = tmp_path / "agu.toml"
+    save_agu_toml(existing, default_form_state())
+    state, exists = load_form_state(existing, fresh=True)
+    assert exists is False
+    assert state["feeds"] == []
+    assert state["profile"]["broad_interests"] == {}
+
+    server, url, csrf = make_setup_server(existing, host="127.0.0.1", port=0, fresh=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, api_state = _http_json(url + "api/state")
+        assert status == 200
+        assert api_state["fresh"] is True
+        assert api_state["state"]["feeds"] == []
+        # Validating empty fresh state returns ok=False with rendered preview TOML
+        status, val = _http_json(
+            url + "api/validate",
+            method="POST",
+            body=api_state["state"],
+            headers={"X-Agu-Csrf": csrf},
+        )
+        assert status == 200
+        assert val["ok"] is False
+        assert "[edition]" in val["toml"]
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
 def test_cli_setup_and_init_web_help(capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         agu_main(["setup", "--help"])
     assert exc.value.code == 0
-    assert "local web studio" in capsys.readouterr().out.lower()
+    out = capsys.readouterr().out.lower()
+    assert "local web studio" in out
+    assert "--fresh" in out
 
     with pytest.raises(SystemExit) as exc2:
         agu_main(["init", "--help"])
     assert exc2.value.code == 0
-    assert "--web" in capsys.readouterr().out
+    out2 = capsys.readouterr().out
+    assert "--web" in out2
+    assert "--fresh" in out2
