@@ -27,18 +27,8 @@ credentials.json
 secrets.*
 # Only reviewed, shareable example configurations belong in Git.
 /config/*
-!/config/example.toml
-!/config/editorial-example.toml
-!/config/editorial-developer.toml
-!/config/editorial-regional.toml
+!/config/agu.example.toml
 !/config/alpha-prishtina.toml
-!/config/alpha-mostar.toml
-!/config/phase-2b-sources.toml
-!/config/phase-2b-annotations.toml
-!/config/phase-2b-events.toml
-!/config/phase-2b-control-2026-09-09-annotations.toml
-!/config/phase-2b-control-2026-09-09-events.toml
-!/config/kaagu-supplemental.toml
 # Local database files, including SQLite journal/WAL/SHM companions.
 *.db
 *.db-*
@@ -52,3 +42,6 @@ secrets.*
 .DS_Store
 /docs.zip
 /review/
+setup-ui/node_modules/
+setup-ui/dist/
+.hallmark/

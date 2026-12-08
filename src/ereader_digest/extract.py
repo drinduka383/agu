@@ -14,6 +14,7 @@ from lxml import etree, html as lxml_html
 from .http_client import fetch_bytes, safe_error
 from .images import select_image
 from .models import FeedConfig, Item, PublicationConfig
+from .reading_time import estimate_reading_minutes as _estimate_reading_minutes
 
 logger = logging.getLogger(__name__)
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -52,14 +53,16 @@ async def _extract_one(
 ) -> tuple[Item, int]:
     if not feed.extract_linked_pages or not item.canonical_url:
         return item, 0
-    if item.has_full_feed_content or len(_xhtml_text(item.body_xhtml)) >= 280:
+    existing_len = len(_xhtml_text(item.body_xhtml))
+    if item.has_full_feed_content or existing_len >= 1200:
         return item, 0
     try:
         body, _, _ = await fetch_bytes(
             client, semaphore, item.canonical_url, publication.max_response_bytes
         )
         body_xhtml = article_to_xhtml(body, item.canonical_url)
-        if not body_xhtml or len(_xhtml_text(body_xhtml)) < 80:
+        extracted_len = len(_xhtml_text(body_xhtml)) if body_xhtml else 0
+        if not body_xhtml or extracted_len < 80 or (existing_len >= 120 and extracted_len <= existing_len):
             raise ValueError("article extraction returned too little text")
         logger.info(
             "article_extracted", extra={"source_id": item.source_id, "item_key": item.key}
@@ -187,8 +190,7 @@ def text_to_xhtml(value: str) -> str:
 
 
 def estimate_reading_minutes(body_xhtml: str) -> int:
-    word_count = len(re.findall(r"\b[\w'-]+\b", _xhtml_text(body_xhtml)))
-    return max(1, (word_count + 219) // 220)
+    return _estimate_reading_minutes(body_xhtml)
 
 
 def _xhtml_text(value: str) -> str:

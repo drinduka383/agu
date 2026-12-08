@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import hashlib
 from datetime import date, datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +15,9 @@ class FeedConfig:
     priority: int = 0
     extract_linked_pages: bool = False
     trusted_image_hosts: tuple[str, ...] = ()
+    language: str | None = None
+    section: str | None = None
+    topics: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,12 +34,9 @@ class PublicationConfig:
     read_timeout_seconds: float
     max_response_bytes: int
     title_page_title: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Config:
-    publication: PublicationConfig
-    feeds: tuple[FeedConfig, ...]
+    font_scale: float = 1.0
+    cover_style: str | None = None
+    grayscale_images: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +77,7 @@ class Item:
     section: str | None = None
     navigation_title: str | None = None
     publication_date_display: str | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,16 +129,6 @@ class ReaderProfile:
     local_information: LocalInformationPreferences = LocalInformationPreferences()
     contextual_interests: dict[str, tuple[str, ...]] = field(default_factory=dict)
     enabled_providers: tuple[str, ...] = ()
-
-
-class StoryCorpus(Protocol):
-    """Provider-neutral normalized records accepted by the editorial engine."""
-
-    batch_id: str
-    created_at: datetime
-    categories: tuple[tuple[str, str], ...]
-    stories: tuple[Story, ...]
-    snapshot_path: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,30 +201,10 @@ class Story:
     provenance: tuple[StoryProvenance, ...] = ()
     image_candidates: tuple[ArticleImage, ...] = ()
     constituent_story_ids: tuple[str, ...] = ()
+    language: str | None = None
 
     @property
     def published_at(self) -> datetime:
         # Repeated reporting must not refresh an old event. Actual updates need
         # an explicit, reviewed update timestamp in a later source adapter.
         return min(item.published_at or item.first_seen_at for item in self.source_items)
-
-
-@dataclass(frozen=True, slots=True)
-class EditionItem:
-    story: Story
-    section: str
-    presentation_depth: Literal["brief", "standard", "deep"]
-    estimated_reading_seconds: int
-
-
-@dataclass(frozen=True, slots=True)
-class RunResult:
-    output_path: Path
-    selected_count: int
-    feed_successes: int
-    feed_failures: int
-    article_failures: int
-
-
-class PipelineError(RuntimeError):
-    """A run could not produce a usable issue."""

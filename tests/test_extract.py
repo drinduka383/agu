@@ -19,7 +19,7 @@ def fragment(value: str) -> ET.Element:
 
 
 def test_real_figures_are_omitted_and_code_keeps_exact_whitespace() -> None:
-    raw = (FIXTURES / "raspberry-pi.html").read_text()
+    raw = (FIXTURES / "raspberry-pi.html").read_text(encoding="utf-8")
     root = fragment(clean_to_xhtml(raw))
     code = root.findall(".//pre/code")
     assert len(code) == 1
@@ -37,7 +37,7 @@ def test_real_figures_are_omitted_and_code_keeps_exact_whitespace() -> None:
 
 
 def test_real_details_footer_and_detached_caption_are_removed() -> None:
-    result = clean_to_xhtml((FIXTURES / "nasa-details.html").read_text(), "https://example.test/story")
+    result = clean_to_xhtml((FIXTURES / "nasa-details.html").read_text(encoding="utf-8"), "https://example.test/story")
     root = fragment(result)
     assert len(root.findall(".//li")) == 5
     assert root.find(".//a").get("href") == "https://example.test/register"
@@ -49,7 +49,7 @@ def test_real_details_footer_and_detached_caption_are_removed() -> None:
 
 
 def test_real_press_footer_is_removed_but_source_information_stays() -> None:
-    result = clean_to_xhtml((FIXTURES / "nasa-press-footer.html").read_text())
+    result = clean_to_xhtml((FIXTURES / "nasa-press-footer.html").read_text(encoding="utf-8"))
     assert "controlled fires" in result and "For more information" in result
     assert "https://www.nasa.gov/ames" in result
     for residue in ("-end-", "Example Editor", "555", "subscribe", "editor@example.test"):
@@ -150,3 +150,47 @@ def test_linked_fetch_keeps_feed_precedence_and_falls_back_on_failure(tmp_path, 
     assert items[1].image.source_url == "https://example.test/metadata.jpg"
     assert items[3].image is explicit_image
     assert calls == ["/story", "/bad", "/explicit"] and failures == 1
+
+
+def test_linked_fetch_extracts_medium_length_rss_teasers_without_clobbering_longer_text(tmp_path, monkeypatch) -> None:
+    teaser_text = (
+        "Kosovës do t'i duheshin më shumë se 100 vjet për të arritur mesataren e Bashkimit Evropian "
+        "në arsim, nëse vazhdon me ritmin e pesë viteve të fundit. Kjo është një nga gjetjet kryesore "
+        "të raportit të ri rajonal që analizon rezultatet e nxënësve dhe investimet në shkolla publike "
+        "në të gjithë vendin gjatë dekadës së fundit."
+    )
+    assert len(teaser_text) > 280
+    full_article_html = (
+        "<html><body><article><h1>Arsimi në Kosovë</h1>"
+        + "".join(
+            f"<p>Paragrafi {i}: {teaser_text} Ekspertët propozojnë reforma konkrete në laboratorë dhe trajnim.</p>"
+            for i in range(1, 6)
+        )
+        + "</article></body></html>"
+    ).encode("utf-8")
+
+    def response(request):
+        if request.url.path == "/full":
+            return httpx.Response(200, content=full_article_html)
+        return httpx.Response(200, content=b"<html><body><article><p>Video clip caption only, shorter than teaser.</p></article></body></html>")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(response), **kwargs))
+    base = sample_item()
+    teaser_item = replace(
+        base,
+        key="e" * 64,
+        has_full_feed_content=False,
+        body_xhtml=f"<p>{teaser_text}</p>",
+        canonical_url="https://example.test/full",
+    )
+    video_item = replace(
+        teaser_item,
+        key="f" * 64,
+        canonical_url="https://example.test/video",
+    )
+    feeds = {"source": FeedConfig("source", "Source", "https://example.test/feed", extract_linked_pages=True)}
+    items, failures = asyncio.run(extract_linked_pages((teaser_item, video_item), feeds, _publication(tmp_path)))
+    assert "Paragrafi 5" in items[0].body_xhtml
+    assert items[1].body_xhtml == video_item.body_xhtml
+    assert failures == 1

@@ -58,8 +58,18 @@ _ANCHORS = frozenset({
 })
 
 
+_FACTS_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_MULTI_FACTS_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])\s*|\n+")
+_LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[./-][a-z0-9]+)*")
+
+
 def facts(text: str) -> list[str]:
-    return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
+    return [part.strip() for part in _FACTS_SPLIT_RE.split(text) if part.strip()]
+
+
+def multilingual_facts(text: str) -> list[str]:
+    """Split sentences across Latin (.!?) and CJK (。！？) punctuation."""
+    return [part.strip() for part in _MULTI_FACTS_SPLIT_RE.split(text) if part.strip()]
 
 
 def _canonical_token(token: str) -> str:
@@ -75,20 +85,61 @@ def _canonical_token(token: str) -> str:
     return _ALIASES.get(token, token)
 
 
+_CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+
+
+def _fold_latin(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _cjk_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    for run in _CJK_RUN_RE.findall(text):
+        if len(run) == 1:
+            tokens.append(run)
+        else:
+            tokens.extend(run[index : index + 2] for index in range(len(run) - 1))
+    return tokens
+
+
 def _tokens(text: str) -> list[str]:
+    # Pure ASCII strings are NFKC/NFKD fixed points with no combining marks or CJK runs.
+    if text.isascii():
+        raw = _LATIN_TOKEN_RE.findall(text.lower())
+        return sorted({
+            token for token in (_canonical_token(value) for value in raw)
+            if len(token) > 2 and token not in _STOPWORDS
+        })
     normalized = unicodedata.normalize("NFKC", text).casefold()
-    raw = re.findall(r"[a-z0-9]+(?:[./-][a-z0-9]+)*", normalized)
-    return sorted({
+    folded = _fold_latin(normalized)
+    raw = _LATIN_TOKEN_RE.findall(folded)
+    latin = {
         token for token in (_canonical_token(value) for value in raw)
         if len(token) > 2 and token not in _STOPWORDS
-    })
+    }
+    return sorted(latin | set(_cjk_tokens(normalized)))
+
+
+def title_tokens(text: str) -> frozenset[str]:
+    """Multilingual normalized tokens (Latin/Albanian folded + CJK bigrams) for dedupe."""
+    return frozenset(_tokens(text))
+
+
+def token_jaccard(left: frozenset[str] | set[str], right: frozenset[str] | set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    union = len(left | right)
+    return len(left & right) / union if union else 0.0
 
 
 def material_update_claims(text: str) -> list[dict[str, object]]:
     """Extract conservative, order-independent material event claims."""
     claims: dict[str, dict[str, object]] = {}
     for part in facts(text):
-        normalized = " ".join(unicodedata.normalize("NFKC", part).split())
+        normalized = " ".join(
+            (part if part.isascii() else unicodedata.normalize("NFKC", part)).split()
+        )
         lowered = normalized.casefold()
         if _FAQ.search(normalized) or _QUESTION.match(normalized):
             break
@@ -97,24 +148,44 @@ def material_update_claims(text: str) -> list[dict[str, object]]:
                 or _CAPTION.search(normalized) or not _TERMINAL.search(normalized)):
             continue
         kinds = tuple(kind for kind, pattern in _PATTERNS if pattern.search(normalized))
+        if not kinds:
+            continue
         tokens = _tokens(normalized)
-        if not kinds or len(tokens) < 3:
+        if len(tokens) < 3:
             continue
         claim = {"kind": "+".join(kinds), "tokens": tokens, "text": normalized}
         claims.setdefault(str(claim["kind"]) + "|" + " ".join(tokens), claim)
     return sorted(claims.values(), key=lambda claim: (str(claim["kind"]), tuple(claim["tokens"])))
 
 
-def stored_update_claims(previous: dict) -> list[dict[str, object]]:
-    if "update_claims" in previous:
-        return [
-            {"kind": str(claim.get("kind", "claim")),
-             "tokens": sorted({str(token) for token in claim.get("tokens", [])}),
-             "text": str(claim.get("text", ""))}
-            for claim in previous.get("update_claims", [])
-            if isinstance(claim, dict) and claim.get("tokens")
-        ]
-    return material_update_claims("\n".join(str(value) for value in previous.get("facts", [])))
+_MULTILINGUAL_TERMINAL = re.compile(r"[.!?。！？][\"'»”’」』\)\]]*$")
+_NUMERIC_CLAIM = re.compile(r"\d+(?:[.,]\d+)?(?:\s*%|°[CF]?|\b)")
+
+
+def multilingual_update_claims(text: str, language: str = "en") -> list[dict[str, object]]:
+    """Extract factual update claims across English, Albanian, Chinese, and other scripts."""
+    base = (language or "en").split("-", 1)[0].casefold()
+    if base == "en":
+        return material_update_claims(text)
+    claims: dict[str, dict[str, object]] = {}
+    for part in multilingual_facts(text):
+        normalized = " ".join(
+            (part if part.isascii() else unicodedata.normalize("NFKC", part)).split()
+        )
+        if not normalized or normalized.endswith(("?", "？")):
+            continue
+        lowered = normalized.casefold()
+        if lowered in _NOISE or _CAPTION.search(normalized):
+            continue
+        if not _MULTILINGUAL_TERMINAL.search(normalized):
+            continue
+        tokens = _tokens(normalized)
+        if len(tokens) < 4:
+            continue
+        kind = "quantitative" if _NUMERIC_CLAIM.search(normalized) else "statement"
+        claim = {"kind": kind, "tokens": tokens, "text": normalized}
+        claims.setdefault(f"{kind}|" + " ".join(tokens), claim)
+    return sorted(claims.values(), key=lambda claim: (str(claim["kind"]), tuple(claim["tokens"])))
 
 
 def update_fingerprint(claims: list[dict[str, object]]) -> str:

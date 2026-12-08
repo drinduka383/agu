@@ -2,9 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from ereader_digest.config import load_reader_profile
 from ereader_digest.models import LocalInformationPreferences
-from ereader_digest.profile import compile_reader_profile
+from ereader_digest.profile import compile_reader_profile, load_reader_profile
 
 
 def test_prishtina_alpha_profile_compiles_deterministically():
@@ -56,36 +55,45 @@ def test_prishtina_alpha_profile_compiles_deterministically():
         ),
     )
 
-def test_mostar_alpha_profile_represents_local_utility_and_world_policy():
-    profile = load_reader_profile("config/alpha-mostar.toml")
-
+def test_modern_profile_local_utility_and_world_policy(tmp_path: Path):
+    path = tmp_path / "mostar.toml"
+    path.write_text(
+        'city = "Mostar"\n'
+        'country_region = "Bosnia and Herzegovina"\n'
+        'languages = ["en", "bs", "hr", "sr"]\n'
+        'world_news_appetite = 1\n'
+        '[reading_time]\nminimum_minutes = 5\ntarget_minutes = 6\nmaximum_minutes = 8\n'
+        '[broad_interests]\nbusiness_economy = 0\nlocal_community = 2\n'
+        '[specific_interests]\nphilosophy = 3\npsychology = 3\nmysticism = 3\nmindfulness = 1\n'
+        '[local_information]\nappetite = 2\npolicy = "ordinary"\n'
+        'useful_categories = ["power_outages", "water_outages", "transportation", "weather_warnings"]\n',
+        encoding="utf-8",
+    )
+    profile = load_reader_profile(path)
     assert (profile.city, profile.country_region) == ("Mostar", "Bosnia and Herzegovina")
     assert profile.languages == ("en", "bs", "hr", "sr")
-    assert (profile.minimum_reading_minutes, profile.target_reading_minutes,
-            profile.maximum_reading_minutes) == (5, 6, 8)
+    assert (profile.minimum_reading_minutes, profile.target_reading_minutes, profile.maximum_reading_minutes) == (5, 6, 8)
     assert profile.broad_interests["business_economy"] == 0
     assert profile.broad_interests["local_community"] == 2
-    assert profile.specific_interests == {
-        "philosophy": 3, "psychology": 3, "mysticism": 3, "mindfulness": 1,
-    }
+    assert profile.specific_interests == {"philosophy": 3, "psychology": 3, "mysticism": 3, "mindfulness": 1}
     assert profile.world_news_appetite == 1
     assert profile.local_information.policy == "ordinary"
-    assert profile.local_information.useful_categories == (
-        "power_outages", "water_outages", "transportation", "weather_warnings",
-        "government_decisions", "events", "public_services", "local_art_events",
-        "book_clubs", "poetry",
+
+
+def test_compact_historical_profile_keeps_selector_inputs(tmp_path: Path):
+    path = tmp_path / "compact.toml"
+    path.write_text(
+        'target_reading_minutes = 12\n'
+        'location = "Kosovo"\n'
+        'preferred_sources = ["lab-notes", "hardware-notes"]\n'
+        'nearby_regions = ["Balkans"]\n'
+        '[interests]\ntechnology = 3\nscience = 2\nrobotics = 3\nworld = 2\n',
+        encoding="utf-8",
     )
-
-
-def test_existing_primary_profile_keeps_selector_inputs():
-    profile = load_reader_profile("config/editorial-example.toml")
-
+    profile = load_reader_profile(path)
     assert profile.target_reading_minutes == 12
     assert profile.location == "Kosovo"
-    assert profile.interests == {
-        "technology": 3, "science": 2, "robotics": 3, "prosthetics": 3,
-        "bci": 3, "embedded_systems": 3, "formula_1": 2, "world": 2,
-    }
+    assert profile.interests == {"technology": 3, "science": 2, "robotics": 3, "world": 2}
     assert profile.preferred_sources == ("lab-notes", "hardware-notes")
     assert profile.nearby_regions == ("Balkans",)
 

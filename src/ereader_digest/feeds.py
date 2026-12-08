@@ -8,7 +8,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import feedparser
 import httpx
@@ -165,6 +165,8 @@ def _entry_to_item(feed: FeedConfig, entry: feedparser.FeedParserDict, now: date
             select_feed_image(entry, url, feed.url, feed.trusted_image_hosts)
             or select_image(raw_content or summary, url, feed.url, feed.trusted_image_hosts)
         ),
+        section=feed.section,
+        language=feed.language,
     )
 
 
@@ -179,7 +181,7 @@ def normalize_url(url: str) -> str:
         hostname = f"[{hostname}]"
     if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
         hostname = f"{hostname}:{port}"
-    path = parts.path or "/"
+    path = quote(parts.path or "/", safe="/:@!$&'()*+,;=-._~%")
     return urlunsplit((scheme, hostname, path, parts.query, ""))
 
 

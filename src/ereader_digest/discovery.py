@@ -5,7 +5,7 @@ import asyncio
 import base64
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from difflib import SequenceMatcher
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -13,11 +13,12 @@ import re
 import time
 from typing import Protocol
 import unicodedata
-from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
+from urllib.parse import urlencode, urlsplit
+import xml.etree.ElementTree as ET
 
 import feedparser
 import httpx
-from lxml import etree, html
+from lxml import html
 
 from .http_client import fetch_bytes, safe_error
 from .models import ReaderProfile
@@ -80,32 +81,58 @@ class Signal:
 
 # Topic vocabulary is explicit and inspectable, not inferred demographic data.
 TERMS = {
-    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy", "chip design", "hardware architecture", "eda", "asic", "verification"),
-    "risc_v": ("risc-v", "risc v"), "fpga": ("fpga", "field programmable", "synthesis", "verilog", "vhdl", "place and route"),
+    "computer_architecture": ("computer architecture", "microarchitecture", "instruction set", "cache", "memory hierarchy", "chip design", "hardware architecture", "eda", "asic", "formal verification", "hardware verification"),
+    "risc_v": ("risc-v", "risc v"), "fpga": ("fpga", "field programmable", "logic synthesis", "rtl synthesis", "verilog", "vhdl", "place and route"),
     "memory_systems": ("memory system", "dram", "hbm", "cache", "memory hierarchy"),
-    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "embedded", "accelerator", "system-on-chip", "chip design", "hardware design", "asic", "eda", "verification", "silicon"),
+    "computer_engineering": ("computer architecture", "processor", "cpu", "gpu", "embedded", "accelerator", "system-on-chip", "chip design", "hardware design", "asic", "eda", "formal verification", "hardware verification", "silicon"),
     "semiconductors": ("semiconductor", "chip", "transistor", "silicon", "foundry", "chip design", "asic", "eda", "lithography", "wafer", "euv", "photomask", "tsmc"),
     "nvidia": ("nvidia", "nvlink", "cuda"),
     "arm": ("arm architecture", "arm cpu", "cortex", "neoverse"),
-    "intel": ("intel", "x86", "foundry", "xeon", "high-na euv", "euv", "lithography", "wafer", "photomask", "semiconductor manufacturing"),
+    "intel": ("intel", "x86", "xeon", "intel foundry", "high-na euv"),
     "apple_silicon": ("apple silicon", "m-series", "neural engine"),
     "3d_technology": ("3d technology", "3d printing", "additive manufacturing"),
-    "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "biomimetic robot", "soft robotics", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "biohybrid robot"),
-    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "amputee", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "assistive device", "sensory feedback", "tactile feedback", "osseointegration"),
-    "biomechanics": ("biomechanic", "locomotion", "gait", "musculoskeletal", "exoskeleton", "kinematic", "kinetic", "motion capture", "force plate", "neuromechanics", "motor control", "joint angle", "plantar pressure"),
-    "engineering": ("mechanical engineering", "engineering design", "mechanism", "robotics", "rehabilitation engineering", "assistive technology"),
-    "design": ("design", "fabrication", "manufactur", "prototype", "bio-inspired design", "assistive design", "human-centered design"),
-    "culture_arts": ("culture", "cultural", "arts", "visual art", "fine art", "literature", "book", "books", "poetry", "poem", "music", "film", "theater", "theatre", "exhibition", "museum"),
-    "education": ("education", "educational", "teaching", "learning", "school", "university", "curriculum", "pedagogy"),
-    "biomedical": ("biomedical", "biomedicine", "medical device", "health technology", "medical engineering", "clinical research", "rehabilitation engineering", "assistive technology", "medical robotics"),
-    "bioinformatics": ("bioinformatics", "computational biology", "genomics", "genome", "proteomics", "sequence analysis"),
-    "open_source": ("open source", "opensource", "linux", "free software", "public repository", "github"),
-    "philosophy": ("philosophy", "philosophical", "ontology", "epistemology", "metaphysics", "phenomenology", "ethics"),
-    "psychology": ("psychology", "psychological", "cognitive", "perception", "behavior", "mental"),
-    "mysticism": ("mysticism", "mystical", "spirituality", "spiritual", "contemplative", "meditation", "esoteric", "gnostic", "transcendence"),
+    "biorobotics": ("biorobotic", "bio-robot", "bio-inspired robot", "bio-inspired robotic", "biomimetic robot", "biomimetic", "soft robotics", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "biohybrid robot"),
+    "robotics": ("robotics", "robotic", "humanoid robot", "soft robotics", "robot locomotion", "robot manipulation", "bio-inspired robot", "robot prototype", "autonomous robot", "assistive robotics", "quadruped", "robot dog", "robot dogs", "legged robot", "mobile robot", "field robot"),
+    "prosthetics": ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "amputee", "transfemoral", "transtibial", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "osseointegration"),
+    "rehabilitation_engineering": ("rehabilitation engineering", "motor rehabilitation", "neurorehabilitation", "assistive robotics", "assistive technology", "wearable robotics", "rehabilitation robotics", "gait training"),
+    "human_machine_interfaces": ("human-machine interface", "brain-computer interface", "neural interface", "myoelectric", "electromyography", "haptic", "wearable interface"),
+    "wearable_assistive_systems": ("exoskeleton", "finger exoskeleton", "wearable robotics", "wearable robot", "assistive device", "assistive robotics", "soft exosuit"),
+    "tendon_driven_mechanisms": ("tendon-driven", "tendon driven", "cable-driven", "series-elastic actuator", "compliant mechanism", "soft actuator"),
+    "mechatronics": ("mechatronics", "mechatronic", "mechanical design", "robot mechanism", "electric drive", "embedded control", "linkage", "kinematics", "dynamics", "experimental hardware"),
+    "actuators": ("actuator", "actuation", "series-elastic actuator", "soft actuator", "electric drive", "servo", "torque control", "brushless motor"),
+    "control_systems": ("control system", "adaptive control", "embedded control", "closed-loop", "feedback control", "motor control", "state estimation"),
+    "emg": ("electromyography", "semg", "emg", "myoelectric", "surface emg"),
+    "biosignals": ("biosignal", "electromyography", "eeg", "electroencephalography", "neural signal", "brain-computer interface", "biomedical sensor"),
+    "haptics": ("haptics", "haptic", "tactile feedback", "force feedback", "tactile interface", "sensory feedback"),
+    "biomechanics": ("biomechanic", "locomotion", "gait", "musculoskeletal", "exoskeleton", "kinematic", "kinetic", "motion capture", "force plate", "neuromechanics", "motor control", "joint angle", "plantar pressure", "human movement"),
+    "engineering": ("mechanical engineering", "engineering design", "mechanism", "robotics", "rehabilitation engineering", "assistive technology", "experimental hardware"),
+    "design": ("industrial design", "product design", "human-centered design", "interaction design", "material design", "fabrication", "prototype", "bio-inspired design", "assistive design"),
+    "architecture": ("architecture", "architectural", "urban design", "built environment", "structural design", "islamic architecture", "civic architecture"),
+    "interfaces": ("human-computer interaction", "hci", "interface design", "interaction design", "tangible computing", "physical computing", "tactile interface", "experimental interface", "typography"),
+    "tactile_computing": ("tangible computing", "tactile interface", "physical computing", "haptic interface", "tactile feedback"),
+    "physical_computing": ("physical computing", "interactive installation", "creative electronics", "microcontroller", "tangible computing", "experimental hardware"),
+    "technical_art": ("technical art", "creative technology", "generative art", "interactive installation", "digital art", "creative coding", "artistic engineering"),
+    "craftsmanship": ("craftsmanship", "handmade", "artisan", "experimental fabrication", "maker project", "creative electronics", "weaving", "loom", "knitting", "textile", "beadwork", "restoration", "right to repair", "watchmaking", "woodworking", "metalworking", "machining", "ceramics", "bookbinding", "handcrafted", "mechanical invention"),
+    "culture_arts": ("culture", "cultural", "arts", "visual art", "fine art", "literature", "book", "books", "poetry", "poem", "music", "film", "theater", "theatre", "exhibition", "museum", "cultural heritage"),
+    "education": ("education", "educational", "teaching", "learning", "school", "university", "curriculum", "pedagogy", "learning science"),
+    "pedagogy": ("pedagogy", "learning science", "evidence-based education", "experiential education", "inquiry-based learning", "project-based learning", "hands-on learning", "educational intervention", "teaching method", "university teaching"),
+    "engineering_education": ("engineering education", "stem education", "engineering curriculum", "engineering laboratory", "robotics education", "medical education"),
+    "student_agency": ("student autonomy", "learner agency", "student agency", "self-directed learning", "independent learning", "curiosity-driven learning", "intrinsic motivation", "critical thinking"),
+    "child_development": ("child development", "children and technology", "screen exposure", "screen time", "physical-world learning", "early learning"),
+    "biomedical": ("biomedical", "biomedicine", "medical device", "health technology", "medical engineering", "clinical research", "rehabilitation engineering", "assistive technology", "medical robotics", "biomaterials", "physiology", "human anatomy"),
+    "neuroscience": ("neuroscience", "neural engineering", "neurorehabilitation", "motor control", "brain-computer interface", "neural interface"),
+    "bioinformatics": ("bioinformatics", "computational biology", "genomics", "genome", "proteomics", "sequence analysis", "computational medicine", "transcriptomics", "single-cell", "aging biology"),
+    "unusual_science": ("materials science", "complex systems", "unexpected finding", "scientific instrument", "natural phenomenon", "astronomy", "astrophysics", "exoplanet", "black hole", "solar system", "space science", "quantum", "entanglement", "entangle", "superconductor", "condensed matter", "evolutionary biology", "archaeology", "paleontology", "fossil", "pure mathematics", "mathematical proof", "physics", "laboratory experiment"),
+    "open_source": ("open source", "open-source", "opensource", "linux", "kernel", "free software", "public repository", "github", "self-hosted", "freebsd", "nixos", "alpine linux", "package manager", "gnu/linux", "open-source implementation"),
+    "software_projects": ("systems programming", "programming language", "reverse engineering", "developer tools", "cli tool", "creative coding", "software architecture", "compiler", "independent developer", "self-hosted"),
+    "philosophy": ("philosophy", "philosophical", "ontology", "epistemology", "metaphysics", "phenomenology", "ethics", "philosophy of mind", "philosophy of science", "intellectual history"),
+    "psychology": ("psychology", "psychological", "cognitive", "perception", "behavior", "mental model", "human motivation", "decision-making", "imagination"),
+    "cognitive_science": ("cognitive science", "consciousness", "human cognition", "philosophy of mind", "mental model", "working memory", "cognitive load", "metacognition", "cognitive psychology", "embodied cognition", "cognitive neuroscience"),
+    "religious_philosophy": ("philosophy of religion", "islamic philosophy", "islamic intellectual history", "sufi", "sufism", "metaphysics", "religious thought", "religious scholarship", "islamic art", "cultural history"),
+    "mysticism": ("mysticism", "mystical", "spirituality", "spiritual", "contemplative", "meditation", "esoteric", "gnostic", "transcendence", "sufi"),
     "mindfulness": ("mindfulness", "meditation", "contemplative"),
-    "science": ("research", "experiment", "scientific"),
-    "artificial_intelligence": ("artificial intelligence", "machine learning", "neural network", "deep learning"),
+    "science": ("research", "researchers", "experiment", "scientific", "physics", "quantum", "astronomy", "mathematics", "biology", "chemistry", "materials science", "geology", "archaeology"),
+    "artificial_intelligence": ("artificial intelligence", "machine learning", "neural network", "deep learning", "open-weight", "open weight", "reasoning model", "ai agent", "agentic", "embodied ai", "robot learning", "interpretability", "inference"),
 }
 
 GENERIC_TOPICS = frozenset({"science", "technology"})
@@ -117,13 +144,13 @@ BRAND_CONTEXT = {
     "intel": ("x86", "processor", "cpu", "gpu", "chip", "silicon", "semiconductor", "foundry", "accelerator", "high-na euv", "euv", "lithography", "wafer", "photomask", "semiconductor manufacturing"),
     "apple_silicon": ("apple silicon", "m-series", "neural engine", "processor", "gpu", "chip", "architecture"),
 }
-CONSUMER_LURE_TERMS = ("gaming", "video game", "gamescom", "geforce now", "game launch", "gamers", "play games")
+CONSUMER_LURE_TERMS = ("gaming", "video game", "video games", "gamescom", "geforce now", "game launch", "gamers", "play games", "battle royale", "esports", "steam deck", "anti-cheat")
 HARDWARE_EVIDENCE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "chip", "silicon", "microarchitecture", "instruction set", "processor", "cpu")
 SPECIALIST_HARDWARE = ("nvlink", "xpu", "cuda", "tensor", "hbm", "rack-scale", "data center", "inference", "accelerator", "semiconductor", "microarchitecture", "instruction set")
 BIOMECHANICS_CONTEXT = ("biomechanic", "gait", "locomotion", "kinematic", "kinetic", "force", "motion", "movement", "walking", "running", "swimming", "joint angle", "plantar pressure")
 BIOMECHANICS_CORE_CONTEXT = ("biomechanic", "gait", "gait training", "locomotion", "kinematic", "kinetic", "motion capture", "force plate", "neuromechanics", "motor control", "joint angle", "joint kinematics", "plantar pressure", "movement analysis", "walking function", "walking speed", "stride length", "cadence", "neuromuscular control", "range of motion", "balance", "musculoskeletal", "exoskeleton")
 BIOROBOTICS_CONTEXT = ("soft robotics", "bio-inspired", "biohybrid", "biomimetic", "robot-assisted rehabilitation", "rehabilitation robotics", "assistive robotics", "wearable robot", "prosthetic", "exoskeleton", "human-robot interaction")
-PROSTHETICS_CONTEXT = ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "sensory feedback", "tactile feedback", "osseointegration", "amputee")
+PROSTHETICS_CONTEXT = ("prosthetic limb", "prosthetic hand", "prosthetic arm", "prosthetic leg", "artificial limb", "bionic limb", "neuroprosthetic", "myoelectric", "myoelectric prosthesis", "prosthetic socket", "upper-limb prosthesis", "lower-limb prosthesis", "osseointegration", "amputee", "transfemoral", "transtibial")
 ENGINEERING_CONTEXT = ("mechanical engineering", "engineering design", "mechanism", "actuator", "automation", "control system", "controller", "motion control", "manipulator", "end effector", "robot arm", "sensor", "navigation", "localization", "motor", "torque", "force", "prototype", "fabrication", "manufacturing", "construction", "assembly", "industrial robot", "robot deployment", "robot setup", "software-defined", "hardware-enabled", "system integration", "embedded system", "engine", "simulation", "performance test", "rehabilitation engineering", "assistive technology")
 BIOMEDICAL_ENGINEERING_CONTEXT = ("biomedical engineering", "medical engineering", "medical device", "clinical engineering", "diagnostic device", "biosensor", "implant", "prosthetic", "rehabilitation engineering", "assistive technology", "medical robotics", "patient-specific device")
 PSYCHOLOGY_CLINICAL_LURES = ("clinical", "forensic", "sleep apnea", "prevalence", "patient", "disease", "driving", "assessment")
@@ -171,10 +198,92 @@ ORTHOPEDIC_IMPLANT_LURES = ("prosthetic joint", "joint replacement", "knee arthr
 ACADEMIC_METHOD_TERMS = ("study", "research", "method", "methodology", "sample", "participant", "data", "analysis", "result", "finding", "survey", "interview", "experiment", "trial", "review", "meta-analysis", "validation", "model")
 ACADEMIC_FRINGE_MARKERS = ("multiverse", "universal invariant", "meaning-first", "primordial", "dna-preinstalled", "resistance-anchored realism", "archetypal entropy", "energetic neglect", "permanent integration", "cosmological framework")
 
+_WORD_TOKEN_RE = re.compile(r"\w+")
+_PURE_WORD_RE = re.compile(r"\w+")
+_ARCH_CONTEXT = (
+    "building", "architect", "architects", "architectural", "pavilion",
+    "museum", "urban", "facade", "timber", "concrete", "masonry",
+    "housing", "courtyard", "mosque", "civic", "bridge", "bathhouse",
+    "campus", "built environment", "urban design",
+)
+_OSS_CONTEXT = (
+    "kernel", "compiler", "open source", "open-source", "source code",
+    "free software", "gnu", "bsd", "nixos", "package manager",
+)
+_HARDWARE_TOPICS = BRANDED_TOPICS | {"computer_engineering", "computer_architecture", "semiconductors"}
+_SEMI_HW_CONTEXT = SEMICONDUCTOR_CONTEXT + HARDWARE_DESIGN_CONTEXT
+
+
+@dataclass(frozen=True, slots=True)
+class TextIndex:
+    """Pre-folded text + maximal \\w+ token set for O(1) exact word-boundary matching."""
+
+    folded: str
+    words: frozenset[str]
+
+    @classmethod
+    def from_text(cls, text: str) -> TextIndex:
+        if not text:
+            return cls("", frozenset())
+        folded = text.lower() if text.isascii() else text.casefold()
+        return cls(folded, frozenset(_WORD_TOKEN_RE.findall(folded)))
+
+
+@lru_cache(maxsize=2048)
+def _single_term_pattern(term: str) -> re.Pattern[str]:
+    return re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)")
+
+
+@lru_cache(maxsize=1024)
+def _compiled_vocab(vocabulary: tuple[str, ...]) -> tuple[frozenset[str], tuple[str, ...]]:
+    single: set[str] = set()
+    multi: list[str] = []
+    seen_multi: set[str] = set()
+    for raw in vocabulary:
+        if not raw:
+            continue
+        folded = raw.lower() if raw.isascii() else raw.casefold()
+        if _PURE_WORD_RE.fullmatch(folded):
+            single.add(folded)
+        elif folded not in seen_multi:
+            seen_multi.add(folded)
+            multi.append(folded)
+    return frozenset(single), tuple(multi)
+
+
+def has_term_indexed(index: TextIndex, vocabulary: tuple[str, ...]) -> bool:
+    if not index.folded or not vocabulary:
+        return False
+    single, multi = _compiled_vocab(vocabulary)
+    if single and not index.words.isdisjoint(single):
+        return True
+    folded = index.folded
+    for term in multi:
+        if term in folded and _single_term_pattern(term).search(folded):
+            return True
+    return False
+
+
+def count_terms_indexed(index: TextIndex, vocabulary: tuple[str, ...], *, limit: int = 2) -> int:
+    if not index.folded or not vocabulary or limit <= 0:
+        return 0
+    single, multi = _compiled_vocab(vocabulary)
+    hits = len(index.words & single) if single else 0
+    if hits >= limit:
+        return limit
+    folded = index.folded
+    for term in multi:
+        if term in folded and _single_term_pattern(term).search(folded):
+            hits += 1
+            if hits >= limit:
+                return limit
+    return hits
+
+
 def has_term(text: str, vocabulary: tuple[str, ...]) -> bool:
-    folded = text.casefold()
-    return any(re.search(r"(?<!\w)" + re.escape(term.casefold()) + r"(?!\w)", folded)
-               for term in vocabulary)
+    if not text or not vocabulary:
+        return False
+    return has_term_indexed(TextIndex.from_text(text), tuple(vocabulary))
 
 ACADEMIC = {
     "biorobotics": 'all:"soft robotics" OR all:biorobotics OR all:"bio-inspired robot" OR all:"robot-assisted rehabilitation"',
@@ -224,108 +333,102 @@ def terms(topic: str) -> tuple[str, ...]:
     return TERMS.get(topic, (topic.replace("_", " "),))
 
 
-def topic_matches(text: str, topic: str) -> bool:
-    """Match complete topic terms with narrow assistive-prosthetics semantics."""
-    folded = text.casefold()
-    if not has_term(folded, terms(topic)):
+def _topic_matches_indexed(index: TextIndex, topic: str) -> bool:
+    if not has_term_indexed(index, terms(topic)):
         return False
-    if topic == "prosthetics" and has_term(folded, ORTHOPEDIC_IMPLANT_LURES):
+    if topic == "prosthetics" and has_term_indexed(index, ORTHOPEDIC_IMPLANT_LURES):
         return False
     if topic in BRANDED_TOPICS:
-        return has_term(folded, BRAND_CONTEXT[topic])
+        return has_term_indexed(index, BRAND_CONTEXT[topic])
     return True
 
 
-def profile_topic_matches(text: str, topic: str, title: str | None = None) -> bool:
+def profile_topic_matches(
+    text: str,
+    topic: str,
+    title: str | None = None,
+    *,
+    text_index: TextIndex | None = None,
+    title_index: TextIndex | None = None,
+) -> bool:
     """Require profile-topic meaning, not merely a discovery-query keyword."""
-    if title is not None and has_term(title, PHILOSOPHY_HOUSEKEEPING):
+    t_idx = text_index if text_index is not None else TextIndex.from_text(text)
+    if title_index is not None:
+        h_idx = title_index
+    elif title is not None:
+        h_idx = TextIndex.from_text(title)
+    else:
+        h_idx = t_idx
+
+    if not _topic_matches_indexed(t_idx, topic):
         return False
-    if not topic_matches(text, topic):
+    if (title is not None or title_index is not None) and has_term_indexed(h_idx, PHILOSOPHY_HOUSEKEEPING):
         return False
-    title_text = title or text
-    title_matches = topic_matches(title_text, topic)
-    body_hits = sum(has_term(text, (term,)) for term in terms(topic))
-    if title is not None and not title_matches and body_hits < 2:
-        return False
+    title_matches = _topic_matches_indexed(h_idx, topic)
+    if (title is not None or title_index is not None) and not title_matches:
+        if count_terms_indexed(t_idx, terms(topic), limit=2) < 2:
+            return False
     if topic == "education":
-        return has_term(text, EDUCATION_CONTEXT)
+        return has_term_indexed(t_idx, EDUCATION_CONTEXT)
     if topic == "biomedical":
-        if not has_term(text, BIOMEDICAL_ENGINEERING_CONTEXT):
+        if not has_term_indexed(t_idx, BIOMEDICAL_ENGINEERING_CONTEXT):
             return False
     if topic == "biorobotics":
-        if not has_term(text, BIOROBOTICS_CONTEXT):
+        if not has_term_indexed(t_idx, BIOROBOTICS_CONTEXT):
             return False
     if topic == "prosthetics":
-        if not has_term(text, PROSTHETICS_CONTEXT):
+        if not has_term_indexed(t_idx, PROSTHETICS_CONTEXT):
             return False
     if topic == "engineering":
-        if not has_term(text, ENGINEERING_CONTEXT):
+        if not has_term_indexed(t_idx, ENGINEERING_CONTEXT):
             return False
     if topic == "psychology":
-        if not has_term(text, PSYCHOLOGY_CONCEPT_TERMS):
+        if not has_term_indexed(t_idx, PSYCHOLOGY_CONCEPT_TERMS):
             return False
-        if has_term(text, PSYCHOLOGY_CLINICAL_LURES):
-            if not has_term(title_text, ("psychology", "psychological")):
+        if has_term_indexed(t_idx, PSYCHOLOGY_CLINICAL_LURES):
+            if not has_term_indexed(h_idx, ("psychology", "psychological")):
                 return False
     if topic in {"semiconductors", "computer_architecture", "computer_engineering", "fpga"}:
-        context_vocabulary = SEMICONDUCTOR_CONTEXT + HARDWARE_DESIGN_CONTEXT
-        title_context = has_term(title_text, context_vocabulary)
-        context_hits = sum(has_term(text, (term,)) for term in context_vocabulary)
-        if not title_context and context_hits < 2:
+        if not has_term_indexed(h_idx, _SEMI_HW_CONTEXT) and count_terms_indexed(t_idx, _SEMI_HW_CONTEXT, limit=2) < 2:
             return False
     if topic == "mindfulness":
-        if has_term(title_text, PHILOSOPHY_HOUSEKEEPING):
+        if has_term_indexed(h_idx, PHILOSOPHY_HOUSEKEEPING):
             return False
-        if has_term(text, MINDFULNESS_LURES) and not has_term(text, MINDFULNESS_CONTEXT):
+        if has_term_indexed(t_idx, MINDFULNESS_LURES) and not has_term_indexed(t_idx, MINDFULNESS_CONTEXT):
             return False
-        if not has_term(text, MINDFULNESS_CONTEXT):
+        if not has_term_indexed(t_idx, MINDFULNESS_CONTEXT):
             return False
     if topic == "philosophy":
-        if has_term(title_text, PHILOSOPHY_HOUSEKEEPING):
+        if has_term_indexed(h_idx, PHILOSOPHY_HOUSEKEEPING):
             return False
-        if has_term(text, TECHNICAL_ONTOLOGY_LURES) and not has_term(text, PHILOSOPHY_CONCEPTS):
+        if has_term_indexed(t_idx, TECHNICAL_ONTOLOGY_LURES) and not has_term_indexed(t_idx, PHILOSOPHY_CONCEPTS):
             return False
     if topic == "biomechanics":
-        context_hits = sum(has_term(text, (term,)) for term in BIOMECHANICS_CORE_CONTEXT)
-        if not has_term(title_text, BIOMECHANICS_CORE_CONTEXT) and context_hits < 2:
+        if not has_term_indexed(h_idx, BIOMECHANICS_CORE_CONTEXT) and count_terms_indexed(t_idx, BIOMECHANICS_CORE_CONTEXT, limit=2) < 2:
             return False
     if topic == "design":
-        context_hits = sum(has_term(text, (term,)) for term in DESIGN_CONTEXT)
-        if not has_term(title_text, DESIGN_CONTEXT) and context_hits < 2:
+        if not has_term_indexed(h_idx, DESIGN_CONTEXT) and count_terms_indexed(t_idx, DESIGN_CONTEXT, limit=2) < 2:
             return False
-    if has_term(text, AUTOMOTIVE_LURES) and not has_term(text, HARDWARE_DESIGN_CONTEXT):
+    if topic == "architecture":
+        if not has_term_indexed(t_idx, _ARCH_CONTEXT):
+            return False
+    if topic == "open_source":
+        if has_term_indexed(h_idx, CONSUMER_LURE_TERMS):
+            return False
+        if has_term_indexed(t_idx, CONSUMER_LURE_TERMS) and not has_term_indexed(t_idx, _OSS_CONTEXT):
+            return False
+    if has_term_indexed(t_idx, AUTOMOTIVE_LURES) and not has_term_indexed(t_idx, HARDWARE_DESIGN_CONTEXT):
         return False
-    hardware_topics = BRANDED_TOPICS | {"computer_engineering", "computer_architecture", "semiconductors"}
-    if topic in hardware_topics:
-        if has_term(text, COMPANY_EXPLAINER_LURES) and not (has_term(text, SPECIALIST_HARDWARE) or has_term(text, HARDWARE_DESIGN_CONTEXT)):
+    if topic in _HARDWARE_TOPICS:
+        if has_term_indexed(t_idx, COMPANY_EXPLAINER_LURES) and not (
+            has_term_indexed(t_idx, SPECIALIST_HARDWARE) or has_term_indexed(t_idx, HARDWARE_DESIGN_CONTEXT)
+        ):
             return False
-        if has_term(text, CONSUMER_LURE_TERMS) and not (has_term(text, SPECIALIST_HARDWARE) or has_term(text, HARDWARE_DESIGN_CONTEXT)):
+        if has_term_indexed(t_idx, CONSUMER_LURE_TERMS) and not (
+            has_term_indexed(t_idx, SPECIALIST_HARDWARE) or has_term_indexed(t_idx, HARDWARE_DESIGN_CONTEXT)
+        ):
             return False
     return True
-
-
-def release_has_substance(text: str, topic: str) -> bool:
-    return has_term(text, RELEASE_SUBSTANCE.get(topic, terms(topic)))
-
-
-
-def academic_quality(signal: Signal) -> int:
-    """Score research records for concrete method substance over speculative framing."""
-    if signal.kind not in ("research preprint", "research result"):
-        return 0
-    text = signal.title + " " + signal.text
-    if not signal.text.strip():
-        return -8
-    method_hits = sum(has_term(text, (term,)) for term in ACADEMIC_METHOD_TERMS)
-    fringe_hits = sum(has_term(text, (term,)) for term in ACADEMIC_FRINGE_MARKERS)
-    quality = 2 if method_hits >= 3 else 0
-    if len(signal.text.split()) < 40:
-        quality -= 4
-    if fringe_hits >= 2 and method_hits < 4:
-        quality -= 10
-    elif fringe_hits and method_hits < 2:
-        quality -= 6
-    return quality
 
 
 def plain(value: str) -> str:
@@ -437,6 +540,30 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
             "search_query": query, "start": 0, "max_results": budgets.per_query,
             "sortBy": "submittedDate", "sortOrder": "descending"}), topic, "research preprint"))
 
+    biomed_topics = [t for t in focused_topics if t in {"biomedical", "prosthetics", "biomechanics", "biorobotics", "neuroscience", "bioinformatics", "health_medicine"}]
+    if biomed_topics:
+        pm_terms = " OR ".join(f'"{t}"[Title/Abstract]' for topic in biomed_topics[:3] for t in terms(topic)[:3])
+        requests.append(Request("pubmed", "PubMed", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?" + urlencode({
+            "db": "pubmed", "term": f"({pm_terms})", "retmode": "json", "retmax": budgets.per_query,
+            "datetype": "pdat", "mindate": f"{start:%Y/%m/%d}", "maxdate": f"{end:%Y/%m/%d}", "tool": "agu",
+        }), biomed_topics[0], "research result"))
+
+    edu_topics = [t for t in topics if t in {"education", "pedagogy", "engineering_education", "learner_autonomy", "critical_thinking", "student_agency"}]
+    if edu_topics:
+        edu_terms = " OR ".join(f'"{t}"' for topic in edu_topics[:2] for t in terms(topic)[:3])
+        requests.append(Request("eric", "ERIC", "https://api.ies.ed.gov/eric/?" + urlencode({
+            "search": f"({edu_terms}) AND publicationdateyear:[{end.year - 1} TO {end.year}]",
+            "format": "json", "rows": budgets.per_query, "start": 0,
+        }), edu_topics[0], "research result"))
+
+    plos_feeds = (
+        ("PLOS ONE", "https://journals.plos.org/plosone/feed/atom", "science"),
+        ("PLOS Digital Health", "https://journals.plos.org/digitalhealth/feed/atom", "biomedical"),
+    )
+    for plos_name, plos_url, plos_topic in plos_feeds:
+        if plos_topic in interests or "science" in interests:
+            requests.append(Request("plos", plos_name, plos_url, plos_topic, "research result"))
+
     repo_catalog = {
         "computer_architecture": ("llvm/llvm-project", "torvalds/linux"),
         "risc_v": ("riscv-software-src/riscv-isa-sim",),
@@ -526,6 +653,44 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
                 Request("rss", "Google News · Kosovo opportunities", "https://news.google.com/rss/search?" + urlencode({"q": "Kosovo (scholarship OR application OR outage OR public service) when:30d", "hl": "en-US", "gl": "XK", "ceid": "XK:en"}), "local", "web search", True),
                 Request("rss", "Prishtina Insight", "https://prishtinainsight.com/feed/", "local", "journalism", True),
                 Request("rss", "Kosovo government", "https://kryeministri.rks-gov.net/en/feed/", "local", "official statement", True),
+            ))
+        else:
+            place = profile.city or profile.country_region or profile.location
+            categories = tuple(
+                category.replace("_", " ")
+                for category in profile.local_information.useful_categories[:6]
+            ) or ("civic", "education", "science", "technology", "culture", "public services")
+            query_terms = " OR ".join(f'"{term}"' if " " in term else term for term in categories)
+            primary_lang = profile.languages[0] if profile.languages else "en"
+            requests.extend((
+                Request(
+                    "rss",
+                    f"Google News · {place} local",
+                    "https://news.google.com/rss/search?" + urlencode({
+                        "q": f'"{place}" ({query_terms}) when:14d',
+                        "hl": "en-US",
+                        "gl": "US",
+                        "ceid": "US:en",
+                    }),
+                    "local",
+                    "web search",
+                    True,
+                    primary_lang,
+                ),
+                Request(
+                    "rss",
+                    f"Google News · {place} events",
+                    "https://news.google.com/rss/search?" + urlencode({
+                        "q": f'"{place}" (event OR festival OR exhibition OR lecture OR conference OR public service) when:30d',
+                        "hl": "en-US",
+                        "gl": "US",
+                        "ceid": "US:en",
+                    }),
+                    "local",
+                    "web search",
+                    True,
+                    primary_lang,
+                ),
             ))
 
     enabled = set(profile.enabled_providers) or SUPPORTED_PROVIDERS
@@ -642,7 +807,90 @@ class OpenAlexBackend:
         return result
 
 
-BACKENDS: dict[str, Backend] = {"arxiv": FeedBackend(), "rss": FeedBackend(), "github": GitHubBackend(), "openalex": OpenAlexBackend()}
+class PubMedBackend:
+    def normalize(self, data: bytes, request: Request, limit: int) -> list[Signal]:
+        root = ET.fromstring(data)
+        result: list[Signal] = []
+        for article in root.findall(".//PubmedArticle")[:limit]:
+            pmid = plain(article.findtext(".//PMID") or "")
+            node = article.find(".//Article")
+            if not pmid or node is None:
+                continue
+            title_el = node.find("ArticleTitle")
+            title = plain("".join(title_el.itertext()) if title_el is not None else "")
+            if not title:
+                continue
+            abstract = " ".join(
+                plain("".join(part.itertext())) for part in node.findall("./Abstract/AbstractText")
+            ).strip()
+            authors = "; ".join(
+                name for author in node.findall("./AuthorList/Author")
+                if (name := plain(author.findtext("CollectiveName") or " ".join(filter(None, (author.findtext("ForeName"), author.findtext("LastName"))))))
+            ) or None
+            pub_date = node.find("./Journal/JournalIssue/PubDate")
+            year_match = re.search(r"\b(19|20)\d{2}\b", plain((pub_date.findtext("Year") or pub_date.findtext("MedlineDate")) if pub_date is not None else ""))
+            published, prec = (f"{year_match.group()}-01-01", "year") if year_match else (None, "unknown")
+            journal = plain(node.findtext("./Journal/Title") or "") or "PubMed"
+            result.append(Signal(
+                f"pmid:{pmid}", title, f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/", "PubMed",
+                published, abstract, request.kind, request.topic, "en",
+                date_precision=prec, publisher_name=journal, author=authors,
+            ))
+        return result
+
+
+class EricBackend:
+    def normalize(self, data: bytes, request: Request, limit: int) -> list[Signal]:
+        payload = json.loads(data)
+        resp = payload.get("response", payload) if isinstance(payload, dict) else {}
+        docs = resp.get("docs", resp.get("records", [])) if isinstance(resp, dict) else []
+        if not isinstance(docs, list):
+            raise ValueError("ERIC response has no records list")
+        result: list[Signal] = []
+        for row in docs[:limit]:
+            if not isinstance(row, dict):
+                continue
+            rid = plain(str(row.get("id") or ""))
+            title = plain(str(row.get("title") or ""))
+            if not rid or not title:
+                continue
+            raw_years = row.get("publicationdateyear")
+            years = raw_years if isinstance(raw_years, list) else [raw_years]
+            year = next((str(y)[:4] for y in years if y and re.match(r"^(19|20)\d{2}", str(y))), None)
+            raw_authors = row.get("author")
+            authors = "; ".join(plain(str(a)) for a in (raw_authors if isinstance(raw_authors, list) else ([raw_authors] if raw_authors else [])) if a) or None
+            result.append(Signal(
+                f"eric:{rid}", title, f"https://eric.ed.gov/?id={rid}", "ERIC",
+                f"{year}-01-01" if year else None, plain(str(row.get("description") or "")),
+                request.kind, request.topic, "en", date_precision="year" if year else "unknown",
+                publisher_name="ERIC", author=authors,
+            ))
+        return result
+
+
+class PlosBackend(FeedBackend):
+    def normalize(self, data: bytes, request: Request, limit: int) -> list[Signal]:
+        rows = super().normalize(data, request, limit)
+        cleaned: list[Signal] = []
+        for sig in rows:
+            text = sig.text
+            if sig.author:
+                byline = "by " + sig.author.replace("; ", ", ")
+                if text.casefold().startswith(byline.casefold()):
+                    text = text[len(byline):].lstrip(" .:;\t")
+            cleaned.append(replace(sig, text=text, publisher_name=sig.publisher_name or request.source))
+        return cleaned
+
+
+BACKENDS: dict[str, Backend] = {
+    "arxiv": FeedBackend(),
+    "rss": FeedBackend(),
+    "github": GitHubBackend(),
+    "openalex": OpenAlexBackend(),
+    "pubmed": PubMedBackend(),
+    "eric": EricBackend(),
+    "plos": PlosBackend(),
+}
 
 
 
@@ -657,6 +905,8 @@ def request_priority(request: Request) -> int:
         return 2
     if request.backend == "arxiv":
         return 3
+    if request.backend in ("pubmed", "eric", "plos"):
+        return 5
     return 4
 
 
@@ -738,697 +988,45 @@ def normalize_snapshot(snapshot: dict) -> list[Signal]:
 def write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     temporary.replace(path)
-
-# Versioned capture path: thin-pool priority, globally bounded attempts, and
-# durable failure records.  This intentionally leaves editorial stages untouched.
-ENRICHMENT_ATTEMPT_BUDGET = 24
-
-
-
-
-def _http_url(value: object, *, relative_to: str | None = None) -> str | None:
-    if not isinstance(value, str):
-        return None
-    value = unquote(value).strip()
-    if relative_to:
-        value = urljoin(relative_to, value)
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        return None
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        return None
-    return value
-
-
-GOOGLE_NEWS_RPC_URL = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
-
-
-def _google_news_parameters(page: bytes) -> tuple[str, str, int] | None:
-    """Read the live article parameters used by Google's redirect RPC."""
-    try:
-        document = html.fromstring(page)
-    except (TypeError, ValueError):
-        return None
-    for node in document.xpath("//*[@data-n-a-id and @data-n-a-sg and @data-n-a-ts]"):
-        article_id = (node.get("data-n-a-id") or "").strip()
-        signature = (node.get("data-n-a-sg") or "").strip()
-        timestamp = (node.get("data-n-a-ts") or "").strip()
-        if not article_id or not signature:
-            continue
-        try:
-            return article_id, signature, int(timestamp)
-        except ValueError:
-            continue
-    return None
-
-
-def _google_news_rpc_payload(page: bytes) -> str | None:
-    parameters = _google_news_parameters(page)
-    if parameters is None:
-        return None
-    article_id, signature, timestamp = parameters
-    request = [
-        "garturlreq",
-        [["en-US", "US", ["FINANCE_TOP_INDICES", "WEB_TEST_1_0_0"],
-          None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
-         article_id, timestamp, signature],
-    ]
-    return json.dumps([[['Fbv4je', json.dumps(request, separators=(",", ":")), None, "generic"]]],
-                      separators=(",", ":"))
-
-
-def _google_news_rpc_urls(payload: bytes) -> list[str]:
-    """Extract publisher URLs from the nested JSON returned by batchexecute."""
-    text = payload.decode("utf-8", "ignore")
-    values: list[object] = []
-    fragments = [text, *re.split(r"\n\n+", text)]
-    for fragment in fragments:
-        fragment = re.sub(r"^\s*\)\]\}'\s*", "", fragment)
-        try:
-            values.append(json.loads(fragment))
-        except (TypeError, ValueError):
-            continue
-
-    urls: list[str] = []
-    seen: set[str] = set()
-
-    def visit(value: object) -> None:
-        if isinstance(value, list):
-            for item in value:
-                visit(item)
-        elif isinstance(value, dict):
-            for item in value.values():
-                visit(item)
-        elif isinstance(value, str):
-            nested = value.strip()
-            if nested.startswith(("[", "{")):
-                try:
-                    visit(json.loads(nested))
-                except (TypeError, ValueError):
-                    pass
-            for candidate in re.findall(r"https?://[^\s\"'<>]+", value):
-                normalized = _http_url(candidate)
-                host = (urlsplit(normalized).hostname or "").casefold() if normalized else ""
-                if normalized and host != "news.google.com" and normalized not in seen:
-                    seen.add(normalized)
-                    urls.append(normalized)
-
-    for value in values:
-        visit(value)
-    for candidate in re.findall(
-            r"https?://[A-Za-z0-9][A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*", text):
-        normalized = _http_url(candidate)
-        host = (urlsplit(normalized).hostname or "").casefold() if normalized else ""
-        if normalized and host != "news.google.com" and normalized not in seen:
-            seen.add(normalized)
-            urls.append(normalized)
-    return urls
-
-
-async def _google_news_rpc_targets(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
-                                   page: bytes, max_bytes: int) -> list[tuple[str, str]]:
-    request = _google_news_rpc_payload(page)
-    if request is None:
-        return []
-    async with semaphore, client.stream(
-            "POST", GOOGLE_NEWS_RPC_URL,
-            data={"f.req": request},
-            headers={"content-type": "application/x-www-form-urlencoded;charset=UTF-8"}) as response:
-        response.raise_for_status()
-        content_length = response.headers.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > max_bytes:
-            raise ValueError(f"response exceeded {max_bytes} bytes")
-        body = bytearray()
-        async for chunk in response.aiter_bytes():
-            body.extend(chunk)
-            if len(body) > max_bytes:
-                raise ValueError(f"response exceeded {max_bytes} bytes")
-    return [(url, "rpc") for url in _google_news_rpc_urls(bytes(body))]
-
-
-def _decoded_google_news_urls(url: str) -> list[str]:
-    """Extract publisher URLs embedded in Google News article identifiers."""
-    parts = urlsplit(url)
-    values: list[str] = []
-    query = parse_qs(parts.query)
-    for key in ("url", "u"):
-        values.extend(query.get(key, ()))
-    match = re.search(r"/(?:rss/)?articles/([^/?]+)", parts.path)
-    if match:
-        token = unquote(match.group(1))
-        try:
-            padding = "=" * (-len(token) % 4)
-            decoded = base64.urlsafe_b64decode(token + padding).decode("utf-8", "ignore")
-        except (ValueError, UnicodeError):
-            decoded = ""
-        values.extend(re.findall(r"https?://[A-Za-z0-9][A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*", decoded))
-    result: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        candidate = _http_url(value)
-        host = (urlsplit(candidate).hostname or "").casefold() if candidate else ""
-        if candidate and host != "news.google.com" and candidate not in seen:
-            seen.add(candidate)
-            result.append(candidate)
-    return result
-
-
-def _page_google_news_urls(page: bytes, base_url: str) -> list[str]:
-    """Find canonical or linked publisher URLs in a Google News response page."""
-    values: list[str] = []
-    try:
-        document = html.fromstring(page)
-    except (TypeError, ValueError):
-        document = None
-    if document is not None:
-        for node in document.xpath("//link[@href] | //meta[@content] | //a[@href]"):
-            tag = str(node.tag).casefold()
-            if tag == "link" and "canonical" not in node.get("rel", "").casefold():
-                continue
-            if tag == "meta" and node.get("property", "").casefold() not in {"og:url", "twitter:url"}:
-                continue
-            values.append(node.get("href") or node.get("content") or "")
-    values.extend(re.findall(r"https?://[^\s\"'<>\\]+", page.decode("utf-8", "ignore")))
-    result: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        candidate = _http_url(value, relative_to=base_url)
-        host = (urlsplit(candidate).hostname or "").casefold() if candidate else ""
-        if candidate and host != "news.google.com" and candidate not in seen:
-            seen.add(candidate)
-            result.append(candidate)
-    return result
-
-
-def _google_news_targets(url: str, page: bytes, headers: httpx.Headers | None = None) -> list[tuple[str, str]]:
-    candidates: list[tuple[str, str]] = []
-    if headers:
-        redirect = _http_url(headers.get("location"), relative_to=url)
-        host = (urlsplit(redirect).hostname or "").casefold() if redirect else ""
-        if redirect and host != "news.google.com":
-            candidates.append((redirect, "redirect"))
-    candidates.extend((candidate, "payload") for candidate in _decoded_google_news_urls(url))
-    candidates.extend((candidate, "page") for candidate in _page_google_news_urls(page, url))
-    result: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for candidate, method in candidates:
-        if candidate not in seen:
-            seen.add(candidate)
-            result.append((candidate, method))
-    return result
-
-
-@dataclass(frozen=True)
-class PublisherResolverBudgets:
-    requests: int = 10
-    response_bytes: int = 750_000
-    total_seconds: int = 30
-    feed_entries: int = 60
-    sitemap_documents: int = 4
-    sitemap_entries: int = 200
-    alternate_feeds: int = 4
-
-
-@dataclass
-class _PublisherResolverState:
-    budgets: PublisherResolverBudgets
-    started: float = field(default_factory=time.monotonic)
-    requests: int = 0
-    attempts: list[dict] = field(default_factory=list)
-
-
-TITLE_STOPWORDS = frozenset(
-    "a an and are as at be by for from has in into is it its of on or the this to with"
-    .split()
-)
-TITLE_STRONG_THRESHOLD = 0.78
-
-
-def _publisher_cache_key(title: str, publisher_url: str) -> str:
-    host = (urlsplit(publisher_url).hostname or "").casefold()
-    labels = host.rstrip(".").split(".")
-    publisher = ".".join(labels[-2:]) if len(labels) >= 2 else host
-    return f"{publisher}|{_normalized_title(title)}"
-
-
-def _normalized_title(value: str) -> str:
-    value = unicodedata.normalize("NFKC", value).casefold().replace("&", " and ")
-    tokens = re.findall(r"[^\W_]+", value, flags=re.UNICODE)
-    return " ".join(token for token in tokens if token not in TITLE_STOPWORDS)
-
-
-def _title_score(reference: str, candidate: str) -> tuple[float, int]:
-    left = _normalized_title(reference)
-    right = _normalized_title(candidate)
-    if not left or not right:
-        return 0.0, 0
-    left_tokens = set(left.split())
-    right_tokens = set(right.split())
-    shared = len(left_tokens & right_tokens)
-    containment = shared / max(1, min(len(left_tokens), len(right_tokens)))
-    jaccard = shared / max(1, len(left_tokens | right_tokens))
-    sequence = SequenceMatcher(None, left, right).ratio()
-    return max(sequence, containment * 0.75 + jaccard * 0.25), shared
-
-
-def _strong_title_match(reference: str, candidate: str) -> tuple[bool, float, int]:
-    score, shared = _title_score(reference, candidate)
-    needed = max(2, min(4, len(_normalized_title(reference).split())))
-    return score >= TITLE_STRONG_THRESHOLD and shared >= needed, score, shared
-
-
-def _publisher_title(signal: Signal) -> str:
-    title = signal.title.strip()
-    if signal.publisher_name:
-        suffix = " - " + signal.publisher_name.strip()
-        if title.casefold().endswith(suffix.casefold()):
-            return title[:-len(suffix)].rstrip()
-    if signal.publisher_url and " - " in title:
-        return title.rsplit(" - ", 1)[0].rstrip()
-    return title
-
-
-def _domain_root(host: str) -> str:
-    labels = host.casefold().rstrip(".").split(".")
-    return ".".join(labels[-2:]) if len(labels) >= 2 else host.casefold().rstrip(".")
-
-
-def _publisher_domain_consistent(url: str | None, publisher_url: str) -> bool:
-    candidate = _http_url(url)
-    expected = _http_url(publisher_url)
-    if not candidate or not expected:
-        return False
-    candidate_host = (urlsplit(candidate).hostname or "").casefold()
-    expected_host = (urlsplit(expected).hostname or "").casefold()
-    if not candidate_host or not expected_host:
-        return False
-    return (_domain_root(candidate_host) == _domain_root(expected_host)
-            or candidate_host == expected_host
-            or candidate_host.endswith("." + expected_host)
-            or expected_host.endswith("." + candidate_host))
-
-
-def _publisher_root(url: str) -> str | None:
-    parsed = urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return None
-    return f"{parsed.scheme}://{parsed.netloc}/"
-
-
-def _resolution_note(state: _PublisherResolverState, role: str, url: str | None,
-                     outcome: str, **details: object) -> None:
-    state.attempts.append({"role": role, "url": url, "outcome": outcome, **details})
-
-
-async def _publisher_fetch(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
-                           state: _PublisherResolverState, url: str, role: str) -> dict | None:
-    if state.requests >= state.budgets.requests:
-        _resolution_note(state, role, url, "failure", failure_category="request_budget_exhausted")
-        return None
-    remaining = state.budgets.total_seconds - (time.monotonic() - state.started)
-    if remaining <= 0:
-        _resolution_note(state, role, url, "failure", failure_category="time_budget_exhausted")
-        return None
-    state.requests += 1
-    try:
-        async with asyncio.timeout(max(0.1, remaining)):
-            async with semaphore, client.stream("GET", url) as response:
-                content_length = response.headers.get("content-length")
-                if content_length and content_length.isdigit() and int(content_length) > state.budgets.response_bytes:
-                    raise ValueError(f"response exceeded {state.budgets.response_bytes} bytes")
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > state.budgets.response_bytes:
-                        raise ValueError(f"response exceeded {state.budgets.response_bytes} bytes")
-                result = {
-                    "url": str(response.url),
-                    "status": response.status_code,
-                    "content_type": response.headers.get("content-type", ""),
-                    "headers": response.headers,
-                    "body": bytes(body),
-                }
-                _resolution_note(state, role, url, "success", status=response.status_code,
-                                 final_url=result["url"], bytes=len(body),
-                                 content_type=result["content_type"])
-                return result
-    except Exception as error:
-        category, status = _enrichment_error(error)
-        _resolution_note(state, role, url, "failure", failure_category=category,
-                         **({"status": status} if status is not None else {}))
-        return None
-
-
-def _publisher_feed_links(page: bytes, base_url: str, publisher_url: str) -> list[str]:
-    try:
-        document = html.fromstring(page)
-    except (TypeError, ValueError):
-        return []
-    result: list[str] = []
-    seen: set[str] = set()
-    feed_types = {"application/rss+xml", "application/atom+xml", "application/xml", "text/xml", "application/rdf+xml"}
-    for node in document.xpath("//link[@href and @rel]"):
-        rel = {part.casefold() for part in node.get("rel", "").split()}
-        kind = node.get("type", "").split(";", 1)[0].casefold()
-        if "alternate" not in rel or kind not in feed_types:
-            continue
-        candidate = _http_url(node.get("href"), relative_to=base_url)
-        if candidate and _publisher_domain_consistent(candidate, publisher_url) and candidate not in seen:
-            seen.add(candidate)
-            result.append(candidate)
-    return result[:4]
-
-
-def _feed_entries(data: bytes, limit: int) -> list[dict]:
-    feed = feedparser.parse(data)
-    if not feed.get("version"):
-        return []
-    return list(feed.entries[:limit])
-
-
-def _feed_matches(data: bytes, signal: Signal, publisher_url: str, limit: int) -> list[dict]:
-    matches: list[dict] = []
-    title = _publisher_title(signal)
-    for entry in _feed_entries(data, limit):
-        link = _http_url(entry.get("link"))
-        entry_title = plain(entry.get("title", ""))
-        strong, score, shared = _strong_title_match(title, entry_title)
-        if strong and link and _publisher_domain_consistent(link, publisher_url):
-            matches.append({"url": link, "score": score, "shared": shared,
-                            "title": entry_title, "method": "rss"})
-    return matches
-
-
-def _standard_feed_urls(publisher_url: str) -> list[str]:
-    root = _publisher_root(publisher_url)
-    if not root:
-        return []
-    return [urljoin(root, path) for path in ("feed", "feed.xml", "rss.xml", "atom.xml", "rss")]
-
-
-def _unique_candidates(candidates: list[dict]) -> list[dict]:
-    best: dict[str, dict] = {}
-    for candidate in candidates:
-        old = best.get(candidate["url"])
-        if old is None or candidate["score"] > old["score"]:
-            best[candidate["url"]] = candidate
-    return sorted(best.values(), key=lambda item: (-item["score"], item["url"]))
-
-
-def _choose_candidate(candidates: list[dict]) -> tuple[dict | None, str | None]:
-    ordered = _unique_candidates(candidates)
-    if not ordered:
-        return None, "no_match"
-    if len(ordered) > 1 and ordered[0]["score"] - ordered[1]["score"] < 0.04:
-        return None, "ambiguous_match"
-    return ordered[0], None
-
-
-async def _resolve_from_feeds(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
-                              state: _PublisherResolverState, signal: Signal,
-                              publisher_url: str) -> tuple[dict | None, str | None]:
-    root = _publisher_root(publisher_url)
-    if not root:
-        return None, "publisher_domain_invalid"
-    home = await _publisher_fetch(client, semaphore, state, root, "publisher-home")
-    if home is None or not 200 <= home["status"] < 300:
-        return None, None
-    direct = _feed_matches(home["body"], signal, publisher_url, state.budgets.feed_entries)
-    if direct:
-        selected, failure = _choose_candidate(direct)
-        _resolution_note(state, "feed-match", home["url"], "success" if selected else "failure",
-                         candidates=[item["url"] for item in direct],
-                         **({"failure_category": failure} if failure else {}))
-        return selected, failure
-    feed_urls = _publisher_feed_links(home["body"], home["url"], publisher_url)
-    if not feed_urls:
-        feed_urls = _standard_feed_urls(publisher_url)
-    matches: list[dict] = []
-    for feed_url in feed_urls[:state.budgets.alternate_feeds]:
-        feed = await _publisher_fetch(client, semaphore, state, feed_url, "publisher-feed")
-        if feed is None or not 200 <= feed["status"] < 300:
-            continue
-        found = _feed_matches(feed["body"], signal, publisher_url, state.budgets.feed_entries)
-        matches.extend(found)
-        _resolution_note(state, "feed-match", feed_url, "success" if found else "no-match",
-                         candidates=[item["url"] for item in found])
-        if found:
-            selected, failure = _choose_candidate(matches)
-            return selected, failure
-    return None, None
-
-
-def _xml_local_name(node: object) -> str:
-    try:
-        return etree.QName(node).localname.casefold()
-    except (TypeError, ValueError):
-        return ""
-
-
-def _sitemap_records(data: bytes) -> tuple[str, list[dict]]:
-    try:
-        root = etree.fromstring(data, parser=etree.XMLParser(resolve_entities=False, no_network=True, recover=True))
-    except (TypeError, ValueError, etree.XMLSyntaxError):
-        return "", []
-    kind = _xml_local_name(root)
-    if kind == "sitemapindex":
-        return "index", [{"url": child.text.strip()} for child in root.iter()
-                          if _xml_local_name(child) == "loc" and child.text and child.text.strip()]
-    if kind != "urlset":
-        return "", []
-    records: list[dict] = []
-    for node in root.iter():
-        if _xml_local_name(node) != "url":
-            continue
-        loc = next((child.text.strip() for child in node if _xml_local_name(child) == "loc"
-                    and child.text and child.text.strip()), None)
-        if not loc:
-            continue
-        news_title = None
-        for child in node.iter():
-            if _xml_local_name(child) == "title" and "news" in str(child.tag).casefold():
-                news_title = (child.text or "").strip()
-                break
-        records.append({"url": loc, "news_title": news_title})
-    return "urlset", records
-
-
-def _robots_sitemaps(data: bytes, base_url: str, publisher_url: str) -> list[str]:
-    result: list[str] = []
-    for line in data.decode("utf-8", "ignore").splitlines():
-        if ":" not in line or line.split(":", 1)[0].casefold().strip() != "sitemap":
-            continue
-        candidate = _http_url(line.split(":", 1)[1].strip(), relative_to=base_url)
-        if candidate and _publisher_domain_consistent(candidate, publisher_url):
-            result.append(candidate)
-    return list(dict.fromkeys(result))
-
-
-def _sitemap_slug(url: str) -> str:
-    path = urlsplit(url).path.rstrip("/")
-    return re.sub(r"[-_/]+", " ", path.rsplit("/", 1)[-1])
-
-
-def _sitemap_matches(records: list[dict], signal: Signal, publisher_url: str, limit: int) -> list[dict]:
-    matches: list[dict] = []
-    title = _publisher_title(signal)
-    for record in records[:limit]:
-        url = _http_url(record.get("url"))
-        if not url or not _publisher_domain_consistent(url, publisher_url):
-            continue
-        display = record.get("news_title") or _sitemap_slug(url)
-        strong, score, shared = _strong_title_match(title, display)
-        if strong:
-            matches.append({"url": url, "score": score, "shared": shared,
-                            "title": display, "method": "news-sitemap" if record.get("news_title") else "sitemap"})
-    return matches
-
-
-async def _resolve_from_sitemaps(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
-                                  state: _PublisherResolverState, signal: Signal,
-                                  publisher_url: str) -> tuple[dict | None, str | None]:
-    root = _publisher_root(publisher_url)
-    if not root:
-        return None, "publisher_domain_invalid"
-    robots_url = urljoin(root, "robots.txt")
-    robots = await _publisher_fetch(client, semaphore, state, robots_url, "robots")
-    sitemap_urls = _robots_sitemaps(robots["body"], robots["url"], publisher_url) if robots and 200 <= robots["status"] < 300 else []
-    if not sitemap_urls:
-        sitemap_urls = [urljoin(root, path) for path in ("sitemap.xml", "sitemap_index.xml", "sitemap-news.xml", "news-sitemap.xml")]
-    sitemap_urls.sort(key=lambda url: (0 if any(word in url.casefold() for word in ("news", "recent")) else 1, url))
-    queue = list(sitemap_urls)
-    seen: set[str] = set()
-    matches: list[dict] = []
-    documents = 0
-    while queue and documents < state.budgets.sitemap_documents:
-        sitemap_url = queue.pop(0)
-        if sitemap_url in seen:
-            continue
-        seen.add(sitemap_url)
-        document = await _publisher_fetch(client, semaphore, state, sitemap_url, "sitemap")
-        documents += 1
-        if document is None or not 200 <= document["status"] < 300:
-            continue
-        kind, records = _sitemap_records(document["body"])
-        if kind == "index":
-            children = [record["url"] for record in records
-                        if _publisher_domain_consistent(record["url"], publisher_url)]
-            children.sort(key=lambda url: (0 if any(word in url.casefold() for word in ("news", "recent")) else 1, url))
-            queue.extend(children)
-            _resolution_note(state, "sitemap-index", sitemap_url, "success", entries=len(children))
-            continue
-        found = _sitemap_matches(records, signal, publisher_url, state.budgets.sitemap_entries)
-        matches.extend(found)
-        _resolution_note(state, "sitemap-match", sitemap_url, "success" if found else "no-match",
-                         candidates=[item["url"] for item in found], entries=len(records))
-        if found:
-            selected, failure = _choose_candidate(matches)
-            return selected, failure
-    return None, None
-
-
-def _article_metadata(page: bytes, base_url: str) -> dict:
-    try:
-        document = html.fromstring(page)
-    except (TypeError, ValueError):
-        return {"canonical": None, "titles": []}
-    canonical = None
-    for node in document.xpath("//link[@href and @rel]"):
-        if "canonical" in node.get("rel", "").casefold():
-            canonical = _http_url(node.get("href"), relative_to=base_url)
-            break
-    titles: list[tuple[str, str]] = []
-    for node in document.xpath("//meta[@content]"):
-        prop = (node.get("property") or node.get("name") or "").casefold()
-        if prop in {"og:title", "twitter:title"}:
-            titles.append((prop, plain(node.get("content", ""))))
-    titles.append(("document-title", plain(" ".join(document.xpath("//title//text()")))))
-    titles.append(("h1", plain(" ".join(document.xpath("//h1//text()")))))
-    return {"canonical": canonical, "titles": [(source, title) for source, title in titles if title]}
-
-
-def _validate_article_page(page: bytes, response_url: str, candidate_url: str,
-                           signal: Signal, publisher_url: str) -> tuple[bool, dict]:
-    if not _publisher_domain_consistent(candidate_url, publisher_url):
-        return False, {"failure_category": "candidate_domain_mismatch"}
-    if not _publisher_domain_consistent(response_url, publisher_url):
-        return False, {"failure_category": "final_domain_mismatch", "final_url": response_url}
-    metadata = _article_metadata(page, response_url)
-    canonical = metadata["canonical"]
-    if canonical and not _publisher_domain_consistent(canonical, publisher_url):
-        return False, {"failure_category": "canonical_domain_mismatch", "canonical_url": canonical}
-    reference = _publisher_title(signal)
-    title_matches = [(source, _title_score(reference, title)[0], title)
-                     for source, title in metadata["titles"]]
-    title_matches.sort(key=lambda item: -item[1])
-    if not title_matches or title_matches[0][1] < TITLE_STRONG_THRESHOLD:
-        return False, {"failure_category": "article_title_mismatch", "canonical_url": canonical,
-                       "title_matches": title_matches}
-    return True, {"canonical_url": canonical, "title_source": title_matches[0][0],
-                  "title_score": title_matches[0][1], "title_matches": title_matches}
-
-
-async def _resolve_publisher_article(client: httpx.AsyncClient, semaphore: asyncio.Semaphore,
-                                     signal: Signal, cache: dict[str, str] | None = None,
-                                     budgets: PublisherResolverBudgets | None = None) -> dict:
-    budgets = budgets or PublisherResolverBudgets()
-    state = _PublisherResolverState(budgets)
-    publisher_url = signal.publisher_url
-    base = {"url": None, "method": None, "page": None, "status": None,
-            "content_type": None, "response_url": None, "canonical_url": None,
-            "failure_category": None, "attempts": state.attempts,
-            "publisher_domain": None, "cache_key": None}
-    if not publisher_url or not _http_url(publisher_url):
-        base["failure_category"] = "publisher_domain_missing"
-        return base
-    publisher_url = _http_url(publisher_url)
-    base["publisher_domain"] = urlsplit(publisher_url).hostname
-    key = _publisher_cache_key(_publisher_title(signal), publisher_url)
-    base["cache_key"] = key
-
-    async def validate_candidate(candidate_url: str, method: str) -> dict:
-        page = await _publisher_fetch(client, semaphore, state, candidate_url, "publisher-article")
-        if page is None:
-            return {"failure_category": "publisher_fetch_failed", "candidate_url": candidate_url}
-        valid, details = _validate_article_page(page["body"], page["url"], candidate_url, signal, publisher_url)
-        if not valid:
-            _resolution_note(state, "article-validation", candidate_url, "failure", **details)
-            return {"failure_category": details.get("failure_category", "article_validation_failed"),
-                    "candidate_url": candidate_url, **details}
-        _resolution_note(state, "article-validation", candidate_url, "success", **details)
-        return {"url": page["url"], "method": method, "page": page["body"],
-                "status": page["status"], "content_type": page["content_type"],
-                "response_url": page["url"], **details}
-
-    if cache and cache.get(key):
-        cached = cache[key]
-        _resolution_note(state, "cache", cached, "hit")
-        checked = await validate_candidate(cached, "cache")
-        if checked.get("url"):
-            base.update(checked, attempts=state.attempts)
-            return base
-        _resolution_note(state, "cache", cached, "failure",
-                         failure_category=checked.get("failure_category", "cache_invalid"))
-
-    selected, failure = await _resolve_from_feeds(client, semaphore, state, signal, publisher_url)
-    if failure == "ambiguous_match":
-        base["failure_category"] = "ambiguous_feed_match"
-        return base
-    if selected is None:
-        selected, failure = await _resolve_from_sitemaps(client, semaphore, state, signal, publisher_url)
-    if failure == "ambiguous_match":
-        base["failure_category"] = "ambiguous_sitemap_match"
-        return base
-    if selected is None:
-        base["failure_category"] = "no_feed_or_sitemap_match"
-        return base
-    checked = await validate_candidate(selected["url"], selected["method"])
-    if not checked.get("url"):
-        base.update(checked)
-        return base
-    base.update(checked, attempts=state.attempts)
-    if cache is not None:
-        cache[key] = checked["url"]
-    return base
-
-
-def _enrichment_error(error: Exception) -> tuple[str, int | None]:
-    if isinstance(error, httpx.HTTPStatusError):
-        return "http_status", error.response.status_code
-    if isinstance(error, httpx.HTTPError):
-        return "network", None
-    if isinstance(error, TimeoutError):
-        return "timeout", None
-    if isinstance(error, ValueError):
-        return "invalid_or_oversize_response", None
-    return "extraction_error", None
-
-
-async def capture(plan: DiscoveryPlan, path: Path, *, enrich_pages: bool = True) -> dict:
-    """Capture the bounded plan; optionally fetch linked pages for legacy use."""
+async def capture(plan: DiscoveryPlan, path: Path, *, enrich_pages: bool = False) -> dict:
+    """Capture a bounded, replayable discovery snapshot for OpenAlex, GitHub, arXiv, and RSS."""
+    del enrich_pages  # Direct linked-page extraction lives in extract.py for opted-in feeds.
     budget = plan.budgets
     semaphore = asyncio.Semaphore(budget.concurrency)
     started = time.monotonic()
-    resolver_cache: dict[str, str] = {}
-    resolver_budgets = PublisherResolverBudgets(
-        response_bytes=min(budget.response_bytes, 750_000),
-        total_seconds=min(30, max(1, budget.total_seconds)),
-    )
-    async with httpx.AsyncClient(timeout=budget.request_seconds, follow_redirects=True,
-                                max_redirects=3, headers={"User-Agent": "agu/0.1 personal morning edition"}) as client:
+    async with httpx.AsyncClient(
+        timeout=budget.request_seconds,
+        follow_redirects=True,
+        max_redirects=3,
+        headers={"User-Agent": "agu/0.1 personal morning edition"},
+    ) as client:
         async def fetch_one(request: Request) -> tuple[dict, list[Signal]]:
-            observation = {"request": asdict(request)}
+            observation: dict[str, object] = {"request": asdict(request)}
             try:
                 async with asyncio.timeout(budget.request_seconds):
-                    data, headers, status = await fetch_bytes(client, semaphore, request.url, budget.response_bytes)
+                    data, headers, status = await fetch_bytes(
+                        client, semaphore, request.url, budget.response_bytes
+                    )
+                    if request.backend == "pubmed" and "esearch.fcgi" in request.url:
+                        ids = json.loads(data).get("esearchresult", {}).get("idlist", [])
+                        if not ids:
+                            observation.update(status=status, normalized_count=0, enrichments=[])
+                            return observation, []
+                        efetch_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?" + urlencode({
+                            "db": "pubmed", "id": ",".join(str(i) for i in ids[:budget.per_query]), "retmode": "xml", "tool": "agu",
+                        })
+                        data, headers, status = await fetch_bytes(client, semaphore, efetch_url, budget.response_bytes)
                 rows = BACKENDS[request.backend].normalize(data, request, budget.per_query)
-                observation.update(status=status, content_type=headers.get("content-type", ""),
-                                   sha256=hashlib.sha256(data).hexdigest(), body=base64.b64encode(data).decode(),
-                                   normalized_count=len(rows), enrichments=[], enrichment_attempts=[],
-                                   enrichment_count=0, enrichment_attempt_count=0)
+                observation.update(
+                    status=status,
+                    content_type=headers.get("content-type", ""),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    body=base64.b64encode(data).decode(),
+                    normalized_count=len(rows),
+                    enrichments=[],
+                )
                 return observation, rows
             except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError) as error:
                 observation["error"] = safe_error(error)
@@ -1439,294 +1037,17 @@ async def capture(plan: DiscoveryPlan, path: Path, *, enrich_pages: bool = True)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
-        fetched = [task.result() if task in done else ({"request": asdict(request), "error": "total deadline"}, [])
-                   for task, request in zip(tasks, plan.requests)]
-        all_signals = [signal for _, rows in fetched for signal in rows]
-        selected = _enrichment_roster(plan, fetched, all_signals) if enrich_pages else []
-        selected_event_groups = _event_group_keys([signal for _, signal in selected])
-        for index, signal in selected:
-            observation = fetched[index][0]
-            request = plan.requests[index]
-            is_google_news = (urlsplit(signal.url).hostname or "").casefold() == "news.google.com"
-            record = {"candidate_id": signal.identity,
-                      "event_group": selected_event_groups[signal.identity],
-                      "story_id": fingerprint({"title": re.sub(r"\W+", " ", signal.title.casefold()).strip()}),
-                      "requested_url": signal.url, "requested_source": request.source,
-                      "outcome": "failure", "status": None, "canonical_url": None,
-                      "failure_category": None, "bytes_recovered": 0, "text_words": 0,
-                      "resolution": None, "steps": []}
+        fetched = [
+            task.result() if task in done else ({"request": asdict(request), "error": "total deadline"}, [])
+            for task, request in zip(tasks, plan.requests)
+        ]
 
-            def step(name: str, outcome: str, **details: object) -> None:
-                record["steps"].append({"step": name, "outcome": outcome, **details})
-
-            try:
-                if is_google_news:
-                    resolved = await _resolve_publisher_article(
-                        client, semaphore, signal, resolver_cache, resolver_budgets)
-                    record["publisher_domain"] = resolved.get("publisher_domain")
-                    record["cache_key"] = resolved.get("cache_key")
-                    record["resolver_attempts"] = list(resolved.get("attempts", []))
-                    resolution_success = bool(resolved.get("url"))
-                    step("resolve", "success" if resolution_success else "failure",
-                         role="publisher", publisher_domain=resolved.get("publisher_domain"),
-                         method=resolved.get("method"),
-                         failure_category=resolved.get("failure_category"),
-                         attempts=len(record["resolver_attempts"]))
-                    if not resolution_success:
-                        record.update(
-                            status=resolved.get("status"),
-                            canonical_url=resolved.get("canonical_url"),
-                            failure_category=resolved.get("failure_category") or "publisher_resolution_failed",
-                            resolution=resolved.get("method"),
-                        )
-                        observation["enrichment_attempts"].append(record)
-                        observation["enrichment_attempt_count"] += 1
-                        observation["enrichment_count"] = len(observation["enrichments"])
-                        continue
-                    pages = [(resolved["url"], resolved.get("method") or "publisher",
-                              resolved["page"], resolved.get("status"))]
-                else:
-                    page, _, page_status = await fetch_bytes(
-                        client, semaphore, signal.url, min(budget.response_bytes, 750_000))
-                    step("resolve", "not-needed", role="source", candidates=[signal.url])
-                    pages = [(signal.url, "original", page, page_status)]
-
-                for target, method, candidate_page, candidate_status in pages:
-                    page_text = plain(candidate_page.decode("utf-8", "ignore"))[:12_000]
-                    words = len(page_text.split())
-                    sufficient = words > len(signal.text.split()) + 20
-                    step("extract", "success" if sufficient else "insufficient",
-                         role="publisher" if is_google_news else "source",
-                         url=target, method=method, status=candidate_status,
-                         bytes=len(candidate_page), text_words=words)
-                    if not sufficient:
-                        continue
-                    record.update(outcome="success", status=candidate_status,
-                                  canonical_url=((resolved.get("canonical_url") or target)
-                                                if is_google_news else target),
-                                  bytes_recovered=len(candidate_page), text_words=words,
-                                  text_sha256=hashlib.sha256(page_text.encode()).hexdigest(),
-                                  resolution=method)
-                    observation["enrichments"].append({"identity": signal.identity, "text": page_text,
-                                                       "status": candidate_status, "source": target})
-                    break
-                else:
-                    record["failure_category"] = "extraction_insufficient"
-                    if pages:
-                        record["status"] = pages[-1][3]
-                        record["canonical_url"] = pages[-1][0]
-            except Exception as error:
-                category, status = _enrichment_error(error)
-                record.update(failure_category=category)
-                if status is not None:
-                    record["status"] = status
-                step("fetch", "failure", role="publisher" if is_google_news else "source",
-                     url=signal.url, failure_category=category,
-                     **({"status": status} if status is not None else {}))
-            observation["enrichment_attempts"].append(record)
-            observation["enrichment_attempt_count"] += 1
-            observation["enrichment_count"] = len(observation["enrichments"])
-    snapshot = {"schema": 1, "plan": asdict(plan), "captured_at": datetime.now(UTC).isoformat(),
-                "elapsed_seconds": round(time.monotonic() - started, 3),
-                "enrichment_enabled": enrich_pages,
-                "enrichment_budget": ENRICHMENT_ATTEMPT_BUDGET,
-                "enrichment_roster": [signal.identity for _, signal in selected],
-                "enrichment_event_roster": [selected_event_groups[signal.identity] for _, signal in selected],
-                "observations": [observation for observation, _ in fetched]}
+    snapshot = {
+        "schema": 1,
+        "plan": asdict(plan),
+        "captured_at": datetime.now(UTC).isoformat(),
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "observations": [observation for observation, _ in fetched],
+    }
     write_json(path, snapshot)
     return snapshot
-
-
-def _pre_enrichment_priority(signal: Signal, plan: DiscoveryPlan, all_signals: list[Signal]) -> tuple:
-    """Rank only thin, relevant candidates before any page retrieval."""
-    profile = plan.profile
-    text = f"{signal.title} {signal.text}".casefold()
-    specific = max((weight for topic, weight in profile.get("specific_interests", {}).items()
-                    if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    broad = max((weight for topic, weight in profile.get("broad_interests", {}).items()
-                 if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    technical_terms = ("architecture", "processor", "cpu", "gpu", "chip", "semiconductor", "foundry",
-                       "euv", "lithography", "wafer", "memory", "neural", "nvlink", "n4", "platform",
-                       "infrastructure", "printing", "manufacturing", "fabrication", "research", "study",
-                       "design", "system", "pulses", "inference", "accelerator")
-    technical = sum(term in text for term in technical_terms)
-    directness = 3 if "google news" not in signal.source.casefold() else 1
-    corroboration = sum(1 for other in all_signals
-                        if other.identity != signal.identity and
-                        other.title.casefold() == signal.title.casefold())
-    lure_terms = ("britannica", "how to", "driver", "stock", "shares", "gains", "finance", "gaming",
-                  "games", "benchmark", "list", "history", "overview", "million", "raises", "funding")
-    lure_penalty = sum(term in text for term in lure_terms)
-    try:
-        freshness = max(0, 30 - (datetime.fromisoformat(plan.end) -
-                                 datetime.fromisoformat(signal.published or plan.start)).days)
-    except (TypeError, ValueError):
-        freshness = 0
-    # Insufficiency is an eligibility gate, never a positive score component.
-    score = specific * 100 + broad * 15 + technical * 35 + directness * 20
-    score += corroboration * 30 + freshness - lure_penalty * 80
-    return (score, specific, technical, directness, corroboration, freshness, -lure_penalty, signal.identity)
-
-
-def _underlying_source_key(signal: Signal) -> str:
-    host = urlsplit(signal.url).hostname
-    if host and host != "news.google.com":
-        return host.casefold()
-    # A radar label is never direct source quality. The publisher suffix is
-    # retained only as a distinct-evidence key when no domain is available.
-    return signal.title.rsplit(" - ", 1)[-1].casefold().strip() if " - " in signal.title else "unknown"
-
-
-def _story_key(signal: Signal) -> str:
-    title = signal.title.casefold().replace("’", "'")
-    title = re.sub(r"\s+-\s+[^-]+$", "", title)
-    tokens = [token for token in re.findall(r"[a-z0-9]+", title)
-              if token not in {"the", "a", "an", "and", "of", "for", "with", "in", "to", "from", "on", "is", "at"}]
-    return " ".join(sorted(set(tokens)))
-
-
-# Event grouping is structural, not a list of known stories.  Reports join when
-# their titles share at least two informative event tokens, or one distinctive
-# product/event token such as a model code or hyphenated technical name.
-EVENT_GROUP_STOPWORDS = frozenset({
-    "a", "an", "and", "are", "as", "at", "by", "for", "from", "has", "in", "is", "it", "its", "of", "on", "or", "the", "to", "with",
-    "new", "first", "next", "officially", "brings", "open", "hardware", "board", "system", "systems", "report", "study",
-    "announces", "announce", "expands", "expand", "expanded", "launches", "launch", "debuts", "debut", "collaborate", "collaboration",
-    "accelerate", "accelerated", "industry", "generation", "platform", "infrastructure", "technology", "technical", "chip", "chips",
-    "cpu", "gpu", "processor", "processors", "ai", "artificial", "intelligence", "memory", "engine", "neural", "manufacturing",
-    "design", "supply", "chain", "expertise", "token", "event", "details", "accelerator", "distinct", "unveils", "3d", "printing", "additive", "inside", "what", "how", "why",
-})
-SOURCE_AGGREGATOR_HOSTS = frozenset({"news.google.com"})
-GENERIC_PUBLICATION_MARKERS = ("britannica", "wion", "yahoo", "msn", "wikipedia", "daily mail", "daily express")
-PRIMARY_PUBLISHER_MARKERS = ("newsroom", "developer", "official", "press", "global news")
-
-
-def _event_title_tokens(signal: Signal) -> set[str]:
-    title = signal.title.casefold().replace("’", "'")
-    title = re.sub(r"\s+-\s+[^-]+$", "", title)
-    return {token for token in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", title)
-            if token not in EVENT_GROUP_STOPWORDS}
-
-
-def _distinctive_event_token(token: str) -> bool:
-    if token.isdigit() or re.fullmatch(r"(?:19|20)\d{2}", token):
-        return False
-    return any(character.isdigit() for character in token) or "-" in token
-
-
-def _same_underlying_event(left: Signal, right: Signal) -> bool:
-    if _story_key(left) == _story_key(right):
-        return True
-    left_tokens = _event_title_tokens(left)
-    right_tokens = _event_title_tokens(right)
-    shared = left_tokens & right_tokens
-    distinctive = {token for token in shared if _distinctive_event_token(token)}
-    if distinctive:
-        return True
-    return len(shared) >= 2 and len(shared) / min(len(left_tokens), len(right_tokens)) >= 0.5
-
-
-def _event_groups(signals: list[Signal]) -> list[list[Signal]]:
-    groups: list[list[Signal]] = []
-    for signal in sorted(signals, key=lambda item: (item.identity, item.source, item.title)):
-        matching = [group for group in groups
-                    if any(_same_underlying_event(signal, other) for other in group)]
-        if matching:
-            merged = [signal]
-            for group in matching:
-                merged.extend(group)
-                groups.remove(group)
-            groups.append(merged)
-        else:
-            groups.append([signal])
-    return groups
-
-
-def _event_group_keys(signals: list[Signal]) -> dict[str, str]:
-    keys: dict[str, str] = {}
-    for group in _event_groups(signals):
-        canonical = min((_story_key(signal) or signal.identity) for signal in group)
-        for signal in group:
-            keys[signal.identity] = "event:" + canonical
-    return keys
-
-
-def _event_group_key(signal: Signal, peers: list[Signal] | None = None) -> str:
-    return _event_group_keys(peers or [signal])[signal.identity]
-
-
-def _publisher_label(signal: Signal) -> str | None:
-    host = (urlsplit(signal.url).hostname or "").casefold()
-    if host in SOURCE_AGGREGATOR_HOSTS:
-        if " - " in signal.title:
-            return signal.title.rsplit(" - ", 1)[-1].strip() or None
-        return None
-    return host or signal.source.strip() or None
-
-
-def _source_directness(signal: Signal) -> int:
-    """Classify the underlying publisher, not the discovery transport."""
-    publisher = _publisher_label(signal)
-    if not publisher:
-        return 0
-    label = publisher.casefold()
-    if any(marker in label for marker in GENERIC_PUBLICATION_MARKERS):
-        return 1
-    if signal.kind in ("official statement", "release notes"):
-        return 3
-    if any(marker in label for marker in PRIMARY_PUBLISHER_MARKERS):
-        return 3
-    title = re.sub(r"\s+-\s+[^-]+$", "", signal.title.casefold())
-    publisher_tokens = [token for token in re.findall(r"[a-z0-9]+", label)
-                        if token not in {"www", "com", "org", "net", "news", "blog", "developer", "global"}]
-    if any(len(token) >= 4 and token in title for token in publisher_tokens):
-        return 3
-    return 2
-
-
-def _enrichment_roster(plan: DiscoveryPlan, fetched: list[tuple[dict, list[Signal]]],
-                       all_signals: list[Signal]) -> list[tuple[int, Signal]]:
-    candidates = [(index, signal) for index, (_, rows) in enumerate(fetched)
-                  for signal in rows if plan.requests[index].backend == "rss"
-                  and not signal.enriched and len(signal.text.split()) < 80
-                  and (not plan.profile or _pre_enrichment_priority(signal, plan, all_signals)[1] > 0)]
-    group_keys = _event_group_keys([signal for _, signal in candidates])
-    representatives = {}
-    for pair in candidates:
-        key = group_keys[pair[1].identity]
-        previous = representatives.get(key)
-        if previous is None or _pre_enrichment_priority(pair[1], plan, all_signals) > _pre_enrichment_priority(previous[1], plan, all_signals):
-            representatives[key] = pair
-    candidates = sorted(representatives.values(),
-                        key=lambda pair: tuple(-value if isinstance(value, int) else value
-                                               for value in _pre_enrichment_priority(pair[1], plan, all_signals)))
-    return candidates[:min(ENRICHMENT_ATTEMPT_BUDGET, len(candidates))]
-
-
-def _pre_enrichment_priority(signal: Signal, plan: DiscoveryPlan, all_signals: list[Signal]) -> tuple:
-    profile = plan.profile
-    text = f"{signal.title} {signal.text}".casefold()
-    specific = max((weight for topic, weight in profile.get("specific_interests", {}).items()
-                    if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    broad = max((weight for topic, weight in profile.get("broad_interests", {}).items()
-                 if weight and profile_topic_matches(text, topic, signal.title)), default=0)
-    technical_terms = ("architecture", "processor", "cpu", "gpu", "chip", "semiconductor", "foundry",
-                       "euv", "lithography", "wafer", "memory", "neural", "nvlink", "n4", "platform",
-                       "infrastructure", "printing", "manufacturing", "fabrication", "research", "study",
-                       "design", "system", "pulses", "inference", "accelerator")
-    technical = sum(term in text for term in technical_terms)
-    directness = _source_directness(signal)
-    event = _story_key(signal)
-    corroboration = len({_underlying_source_key(other) for other in all_signals
-                          if _story_key(other) == event}) - 1
-    lure_terms = ("britannica", "how to", "driver", "stock", "shares", "gains", "finance", "gaming",
-                  "games", "benchmark", "list", "history", "overview", "million", "raises", "funding")
-    lure_penalty = sum(term in text for term in lure_terms)
-    try:
-        freshness = max(0, 30 - (datetime.fromisoformat(plan.end) -
-                                 datetime.fromisoformat(signal.published or plan.start)).days)
-    except (TypeError, ValueError):
-        freshness = 0
-    score = specific * 100 + broad * 15 + technical * 35 + directness * 20
-    score += max(0, corroboration) * 30 + freshness - lure_penalty * 100
-    return (score, specific, technical, directness, max(0, corroboration), freshness, -lure_penalty, signal.identity)

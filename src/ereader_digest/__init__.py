@@ -1,6 +1,5 @@
-"""agu: finite, personalized morning editions; legacy import name retained."""
+"""agu: finite, personalized, multilingual morning editions for e-readers."""
 
-from .config import load_config
-from .pipeline import run
+from .unified import AguConfig, build_edition, load_agu_config, replay_edition
 
-__all__ = ["load_config", "run"]
+__all__ = ["AguConfig", "build_edition", "load_agu_config", "replay_edition"]

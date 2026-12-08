@@ -4,7 +4,7 @@ from pathlib import Path
 from lxml import html
 
 from ereader_digest.extract import clean_to_xhtml
-from ereader_digest.presentation import morning_item
+from ereader_digest.story_render import morning_item
 from test_epub import sample_item
 
 
@@ -35,7 +35,7 @@ def test_real_intro_is_plain_but_heading_and_small_emphasis_survive():
 
 
 def test_code_omission_keeps_one_note_and_does_not_mutate_extracted_content():
-    raw = (Path(__file__).parent/'fixtures/raspberry-pi.html').read_text()
+    raw = (Path(__file__).parent/'fixtures/raspberry-pi.html').read_text(encoding="utf-8")
     original, body = present(raw + '<figure><pre><code>first()</code></pre><pre><code>second()</code></pre><figcaption>Listing</figcaption></figure>')
     assert '<pre><code>' in original.body_xhtml
     assert not body.findall('.//pre') and not body.findall('.//figure')
@@ -64,3 +64,60 @@ def test_trailing_website_invitation_is_removed_without_deleting_article_prose()
     _, body = present('<p>The programme will explore the Moon. For additional information on the missions, visit:</p>'
                       '<p><a href="https://example.test/mission">https://example.test/mission</a></p>')
     assert body.text_content().strip() == 'The programme will explore the Moon.'
+
+
+def test_lists_are_preserved_with_clean_typography_and_bold():
+    raw = (
+        '<p>Key developments:</p>'
+        '<ul>'
+        '<li><strong>Open labs:</strong> Hardware for robotics and EMG sensors . </li>'
+        '<li><strong>Grants:</strong> Additional funding for applied engineering.</li>'
+        '</ul>'
+        '<ol>'
+        '<li>First panelist</li><li>Second panelist</li><li>Third panelist</li>'
+        '</ol>'
+    )
+    _, body = present(raw)
+    assert len(body.findall('.//ul/li')) == 2
+    assert len(body.findall('.//ol/li')) == 3
+    assert [el.text for el in body.findall('.//strong')] == ['Open labs:', 'Grants:']
+    assert body.findall('.//ul/li')[0].text_content().strip() == 'Open labs: Hardware for robotics and EMG sensors.'
+
+
+def test_leading_and_trailing_br_tags_are_stripped():
+    _, body = present('<br/><br/><p>Clean newspaper opening paragraph.</p><br/>')
+    assert [child.tag for child in body] == ['p']
+    assert body[0].text == 'Clean newspaper opening paragraph.'
+
+
+def test_prose_typography_normalizes_spacing_spans_nested_emphasis_and_punctuation():
+    raw = (
+        '<p>KEDS ka njoftuar më 01.12.2026\xa0 se konsumi u rrit për 24 % krahasuar me vitin paraprak. </p>'
+        '<p><span>“ Ndërkaq , në kohë piku ( 1348MW ) arriti nivel të lartë . ” </span></p>'
+        '<p>William Gibson’s novel <em><em>Neuromancer </em></em>gave us cyberspace.</p>'
+        '<p><strong>“</strong>Somewhere around junior year, <code>a  +  b</code> worked.</p>'
+        '<p>„Hallo“ und guten Morgen.</p>'
+    )
+    _, body = present(raw)
+    assert not body.findall('.//span')
+    paragraphs = body.findall('p')
+    assert paragraphs[0].text == 'KEDS ka njoftuar më 01.12.2026 se konsumi u rrit për 24% krahasuar me vitin paraprak.'
+    assert paragraphs[1].text == '“Ndërkaq, në kohë piku (1348MW) arriti nivel të lartë.”'
+    ems = paragraphs[2].findall('.//em')
+    assert len(ems) == 1 and ems[0].text == 'Neuromancer'
+    assert paragraphs[2].text_content() == 'William Gibson’s novel Neuromancer gave us cyberspace.'
+    assert not paragraphs[3].findall('.//strong')
+    assert paragraphs[3].text.startswith('“Somewhere')
+    assert paragraphs[3].find('code').text == 'a  +  b'
+    assert paragraphs[4].text == '„Hallo“ und guten Morgen.'
+
+
+def test_duplicate_leading_headline_from_extracted_page_is_removed():
+    item = replace(
+        sample_item(),
+        title="Parents’ DNA Helps Detect Disease in Embryos",
+        body_xhtml="<h3>Parents’ DNA Helps Detect Disease in Embryos</h3><p>First paragraph.</p>",
+    )
+    presented = morning_item(item)
+    assert "<h3>" not in presented.body_xhtml
+    assert "<p>First paragraph.</p>" in presented.body_xhtml

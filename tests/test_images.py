@@ -7,7 +7,13 @@ import pytest
 from PIL import Image
 
 from ereader_digest import images
-from ereader_digest.images import embed_article_images, prepare_image, select_feed_image, select_image
+from ereader_digest.images import (
+    embed_article_images,
+    embed_selected_feed_images,
+    prepare_image,
+    select_feed_image,
+    select_image,
+)
 from ereader_digest.models import ArticleImage, FeedConfig
 from test_epub import _publication, sample_item
 
@@ -196,3 +202,53 @@ def test_fetch_failure_redirects_and_duplicates_do_not_break_the_edition(tmp_pat
     assert all(item.image is None for item in result[1:])
     assert all(item.body_xhtml == items[i].body_xhtml for i,item in enumerate(result))
     assert requests == ['/photo.jpg','/same-bytes.jpg','/redirect.jpg','/huge.jpg','/corrupt.jpg','/timeout.jpg']
+
+
+def test_webp_transcodes_to_epub_core_formats_and_rejects_animated_webp():
+    webp_rgb = image_bytes(format='WEBP', size=(900, 600))
+    result = prepare_image(candidate('https://example.test/photo.webp'), webp_rgb, 'image/webp')
+    assert result.media_type == 'image/jpeg'
+    assert (result.width, result.height) == (900, 600)
+    with Image.open(BytesIO(result.data)) as img:
+        assert img.format == 'JPEG'
+
+    rgba_buf = BytesIO()
+    with Image.new('RGBA', (400, 300), (10, 20, 30, 0)) as img:
+        img.save(rgba_buf, format='WEBP')
+    rgba_result = prepare_image(candidate('https://example.test/alpha.webp'), rgba_buf.getvalue(), 'image/webp')
+    assert rgba_result.media_type == 'image/png'
+    with Image.open(BytesIO(rgba_result.data)) as img:
+        assert img.format == 'PNG' and img.getpixel((0, 0))[3] == 0
+
+    anim_buf = BytesIO()
+    with Image.new('RGB', (400, 300), 'red') as first, Image.new('RGB', (400, 300), 'blue') as second:
+        first.save(anim_buf, format='WEBP', save_all=True, append_images=[second], duration=100)
+    with pytest.raises(ValueError):
+        prepare_image(candidate('https://example.test/anim.webp'), anim_buf.getvalue(), 'image/webp')
+
+
+def test_embed_selected_feed_images_fetches_og_image_webp_for_full_feed_item(tmp_path, monkeypatch):
+    webp_data = image_bytes(format='WEBP', size=(800, 500))
+
+    def response(request):
+        if request.url.path == '/story':
+            html_page = (
+                '<html><head>'
+                '<meta property="og:image" content="https://example.test/hero.webp"/>'
+                '<meta property="og:image:alt" content="Hero photo"/>'
+                '</head><body><p>Body</p></body></html>'
+            )
+            return httpx.Response(200, text=html_page, headers={'content-type': 'text/html'})
+        if request.url.path == '/hero.webp':
+            return httpx.Response(200, content=webp_data, headers={'content-type': 'image/webp'})
+        return httpx.Response(404)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: real_client(transport=httpx.MockTransport(response), **kwargs))
+    item = replace(sample_item(), key='k1', canonical_url='https://example.test/story', image=None)
+    feeds = {'source': FeedConfig('source', 'Source', 'https://example.test/feed')}
+    embedded = asyncio.run(embed_selected_feed_images((item,), feeds, _publication(tmp_path)))
+    assert 'k1' in embedded
+    assert embedded['k1'].media_type == 'image/jpeg'
+    assert embedded['k1'].width == 800 and embedded['k1'].height == 500
+    assert embedded['k1'].caption == 'Hero photo'
