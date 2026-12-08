@@ -7,6 +7,7 @@ Zero cloud services, zero external assets, zero hardcoded personal profiles.
 """
 from __future__ import annotations
 
+import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 from importlib import resources
@@ -181,8 +182,18 @@ KAGI_CATEGORIES: tuple[tuple[str, str], ...] = (
 )
 
 
+_FONT_ASSETS: tuple[str, ...] = (
+    "inter-latin-wght-normal.woff2",
+    "inter-latin-ext-wght-normal.woff2",
+)
+
+
 def _read_asset_text(name: str) -> str:
     return resources.files("ereader_digest").joinpath("assets", "setup", name).read_text(encoding="utf-8")
+
+
+def _read_asset_bytes(name: str) -> bytes:
+    return resources.files("ereader_digest").joinpath("assets", "setup", name).read_bytes()
 
 
 def blank_form_state() -> dict[str, Any]:
@@ -757,19 +768,14 @@ def _safe_json_for_script(data: dict[str, Any]) -> str:
 def _render_setup_html(bootstrap: dict[str, Any], *, inline_assets: bool = False) -> bytes:
     template = _read_asset_text("index.html")
     if inline_assets:
-        css_block = (
-            "<style>\n"
-            + _read_asset_text("basecoat.min.css")
-            + "\n"
-            + _read_asset_text("setup.css")
-            + "\n</style>"
-        )
+        css_text = _read_asset_text("setup.css")
+        for font_name in _FONT_ASSETS:
+            font_b64 = base64.b64encode(_read_asset_bytes(font_name)).decode("ascii")
+            css_text = css_text.replace(f"/assets/{font_name}", f"data:font/woff2;base64,{font_b64}")
+        css_block = "<style>\n" + css_text + "\n</style>"
         js_block = "<script>\n" + _read_asset_text("setup.js") + "\n</script>"
     else:
-        css_block = (
-            '<link rel="stylesheet" href="/assets/basecoat.min.css"/>\n'
-            '<link rel="stylesheet" href="/assets/setup.css"/>'
-        )
+        css_block = '<link rel="stylesheet" href="/assets/setup.css"/>'
         js_block = '<script src="/assets/setup.js" defer></script>'
     rendered = (
         template
@@ -796,9 +802,9 @@ def make_setup_server(
     _validate_loopback(host)
     target = Path(config_path).resolve()
     csrf_token = secrets.token_hex(16)
-    basecoat_bytes = _read_asset_text("basecoat.min.css").encode("utf-8")
-    css_bytes = _read_asset_text("setup.css").encode("utf-8")
-    js_bytes = _read_asset_text("setup.js").encode("utf-8")
+    css_bytes = _read_asset_bytes("setup.css")
+    js_bytes = _read_asset_bytes("setup.js")
+    font_bytes = {f"/assets/{name}": _read_asset_bytes(name) for name in _FONT_ASSETS}
 
     class SetupServer(ThreadingHTTPServer):
         allow_reuse_address = True
@@ -822,7 +828,7 @@ def make_setup_server(
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'",
             )
             self.end_headers()
             if body:
@@ -887,14 +893,14 @@ def make_setup_server(
                 }
                 self._send(200, _render_setup_html(bootstrap), "text/html; charset=utf-8")
                 return
-            if path == "/assets/basecoat.min.css":
-                self._send(200, basecoat_bytes, "text/css; charset=utf-8")
-                return
             if path == "/assets/setup.css":
                 self._send(200, css_bytes, "text/css; charset=utf-8")
                 return
             if path == "/assets/setup.js":
                 self._send(200, js_bytes, "application/javascript; charset=utf-8")
+                return
+            if path in font_bytes:
+                self._send(200, font_bytes[path], "font/woff2")
                 return
             if path == "/api/state":
                 state, exists = load_form_state(target, fresh=fresh)

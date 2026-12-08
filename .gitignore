@@ -46,3 +46,6 @@ secrets.*
 .DS_Store
 /docs.zip
 /review/
+setup-ui/node_modules/
+setup-ui/dist/
+.hallmark/
