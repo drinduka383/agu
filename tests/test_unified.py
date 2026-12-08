@@ -614,7 +614,7 @@ def test_opml_import_feed_add_doctor_and_setup_pi_offline(tmp_path: Path, capsys
   <body>
     <outline text="Local">
       <outline type="rss" text="KOHA" xmlUrl="https://www.koha.net/rss" />
-      <outline type="rss" text="Duplicate LWN" xmlUrl="https://lwn.net/headlines/rss?utm_source=opml" />
+      <outline type="rss" text="Duplicate BBC" xmlUrl="https://feeds.bbci.co.uk/news/world/rss.xml?utm_source=opml" />
       <outline type="rss" text="Unsafe Local" xmlUrl="http://127.0.0.1/secret.xml" />
       <outline type="rss" text="Unsafe File" xmlUrl="file:///etc/passwd" />
     </outline>
