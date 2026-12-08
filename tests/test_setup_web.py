@@ -122,13 +122,6 @@ def test_setup_server_security_opml_and_save_end_to_end(tmp_path: Path) -> None:
             assert "agu-bootstrap" in html_page
             assert "default-src 'self'" in resp.headers.get("Content-Security-Policy", "")
 
-        # GET /api/cover-preview.png renders a real PNG directly from cover.py
-        with urlrequest.urlopen(url + "api/cover-preview.png?style=aperture&title=Morning&mins=11", timeout=10) as resp:
-            assert resp.status == 200
-            assert resp.headers.get("Content-Type") == "image/png"
-            png_bytes = resp.read()
-            assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-
         # GET /api/state returns schema + initial state
         status, api_state = _http_json(url + "api/state")
         assert status == 200

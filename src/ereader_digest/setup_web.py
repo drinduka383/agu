@@ -1,4 +1,4 @@
-"""Local-only Swiss-functionalist setup studio (`agu setup` / `agu init --web`) for agu.toml.
+"""Local-only settings studio (`agu setup` / `agu init --web`) for agu.toml.
 
 Binds strictly to loopback (127.0.0.1 / localhost), requires a per-session CSRF token
 and same-origin header on every POST, validates every rendered configuration through
@@ -7,9 +7,6 @@ Zero cloud services, zero external assets, zero hardcoded personal profiles.
 """
 from __future__ import annotations
 
-import base64
-from datetime import date
-from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
@@ -22,10 +19,9 @@ import tempfile
 import threading
 import tomllib
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 import webbrowser
 
-from .cover import CoverInfo, render_cover_png
 from .feeds_manage import parse_opml_bytes, slugify_feed_id
 from .http_client import validate_public_url
 from .reading_time import normalize_language_tag
@@ -40,7 +36,20 @@ _BARE_TOML_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 _FEED_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 _MAX_BODY_BYTES = 1_000_000
 
-BROAD_INTERESTS: tuple[tuple[str, str], ...] = (
+BROAD_INTEREST_KEYS: frozenset[str] = frozenset({
+    "world_affairs",
+    "science",
+    "culture_arts",
+    "business_economy",
+    "health_medicine",
+    "environment_climate",
+    "education",
+    "philosophy",
+    "technology",
+    "architecture",
+})
+
+TOPIC_SUGGESTIONS: tuple[tuple[str, str], ...] = (
     ("world_affairs", "World Affairs"),
     ("science", "Science"),
     ("culture_arts", "Culture & Arts"),
@@ -49,43 +58,17 @@ BROAD_INTERESTS: tuple[tuple[str, str], ...] = (
     ("environment_climate", "Climate & Environment"),
     ("education", "Education"),
     ("philosophy", "Philosophy"),
+    ("psychology", "Psychology"),
+    ("architecture", "Architecture"),
+    ("design", "Design"),
+    ("craftsmanship", "Craftsmanship"),
     ("technology", "Technology"),
-    ("architecture", "Architecture & Design"),
-)
-
-SPECIFIC_INTEREST_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
-    ("Culture, Design & Ideas", (
-        ("architecture", "Architecture"),
-        ("design", "Industrial Design"),
-        ("craftsmanship", "Craftsmanship"),
-        ("philosophy", "Philosophy"),
-        ("psychology", "Psychology"),
-        ("cognitive_science", "Cognitive Science"),
-        ("religious_philosophy", "Philosophy of Religion"),
-        ("mindfulness", "Contemplative Practice"),
-    )),
-    ("Science, Health & Learning", (
-        ("unusual_science", "Unusual Science"),
-        ("neuroscience", "Neuroscience"),
-        ("biomedical", "Medicine & Biology"),
-        ("bioinformatics", "Bioinformatics"),
-        ("biomechanics", "Biomechanics"),
-        ("pedagogy", "Teaching & Pedagogy"),
-    )),
-    ("Technology & Computing", (
-        ("artificial_intelligence", "AI & Models"),
-        ("open_source", "Open Source"),
-        ("software_projects", "Software Craft"),
-        ("interfaces", "Human Interfaces"),
-        ("semiconductors", "Semiconductors"),
-    )),
-    ("Engineering & Making", (
-        ("robotics", "Robotics"),
-        ("biorobotics", "Biorobotics"),
-        ("mechatronics", "Mechatronics"),
-        ("prosthetics", "Prosthetics"),
-        ("physical_computing", "Physical Computing"),
-    )),
+    ("artificial_intelligence", "AI & Models"),
+    ("open_source", "Open Source"),
+    ("unusual_science", "Unusual Science"),
+    ("neuroscience", "Neuroscience"),
+    ("pedagogy", "Teaching & Pedagogy"),
+    ("robotics", "Robotics"),
 )
 
 LANGUAGE_CHOICES: tuple[tuple[str, str], ...] = (
@@ -119,15 +102,6 @@ LOCAL_CATEGORY_LABELS: dict[str, str] = {
     "local_economy": "Local economy & jobs",
 }
 
-EXCLUSION_SUGGESTIONS: tuple[str, ...] = (
-    "celebrity gossip",
-    "crime",
-    "sports betting",
-    "influencers",
-    "clickbait",
-    "reality tv",
-)
-
 STARTER_FEEDS: tuple[dict[str, Any], ...] = (
     {
         "id": "bbc-world",
@@ -139,7 +113,6 @@ STARTER_FEEDS: tuple[dict[str, Any], ...] = (
         "priority": 2,
         "extract_linked_pages": False,
         "trusted_image_hosts": [],
-        "blurb": "International reporting",
     },
     {
         "id": "quanta",
@@ -151,7 +124,6 @@ STARTER_FEEDS: tuple[dict[str, Any], ...] = (
         "priority": 2,
         "extract_linked_pages": False,
         "trusted_image_hosts": [],
-        "blurb": "Mathematics, physics, and biology",
     },
     {
         "id": "guardian-culture",
@@ -163,7 +135,6 @@ STARTER_FEEDS: tuple[dict[str, Any], ...] = (
         "priority": 1,
         "extract_linked_pages": False,
         "trusted_image_hosts": [],
-        "blurb": "Books, film, music, and exhibitions",
     },
     {
         "id": "aeon",
@@ -175,7 +146,6 @@ STARTER_FEEDS: tuple[dict[str, Any], ...] = (
         "priority": 1,
         "extract_linked_pages": False,
         "trusted_image_hosts": [],
-        "blurb": "Long-form philosophy, history, and society",
     },
     {
         "id": "lwn",
@@ -187,18 +157,17 @@ STARTER_FEEDS: tuple[dict[str, Any], ...] = (
         "priority": 1,
         "extract_linked_pages": False,
         "trusted_image_hosts": [],
-        "blurb": "Free software and Linux journalism",
     },
 )
 
 LOCAL_USEFUL_CATEGORIES: tuple[str, ...] = tuple(_LOCAL_USEFUL_CATEGORY_TERMS.keys())
 RESEARCH_SOURCES: tuple[tuple[str, str], ...] = (
-    ("openalex", "OpenAlex (all fields)"),
-    ("pubmed", "PubMed (medicine)"),
-    ("eric", "ERIC (education)"),
-    ("plos", "PLOS (science)"),
-    ("arxiv", "arXiv (physics & CS)"),
-    ("github", "GitHub (software releases)"),
+    ("openalex", "OpenAlex"),
+    ("pubmed", "PubMed"),
+    ("eric", "ERIC"),
+    ("plos", "PLOS"),
+    ("arxiv", "arXiv"),
+    ("github", "GitHub"),
 )
 RESEARCH_SOURCE_IDS: tuple[str, ...] = tuple(code for code, _ in RESEARCH_SOURCES)
 KAGI_CATEGORIES: tuple[tuple[str, str], ...] = (
@@ -209,37 +178,6 @@ KAGI_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("ai", "AI"),
     ("linux", "Linux"),
 )
-
-
-@lru_cache(maxsize=24)
-def _cached_preview_cover_png(
-    style: str,
-    title: str,
-    reading_minutes: int,
-    langs_key: str,
-    issue_date: str,
-) -> bytes:
-    """Render an authentic 3:4 portrait PNG cover directly via cover.py."""
-    clean_style = "broadsheet" if style == "broadsheet" else "aperture"
-    clean_title = (title or "agu").strip()[:40] or "agu"
-    langs = tuple(code for code in langs_key.split(",") if code) or ("en",)
-    info = CoverInfo(
-        issue_date=issue_date,
-        title=clean_title,
-        reading_minutes=max(1, min(120, reading_minutes)),
-        story_count=max(4, min(14, round(reading_minutes * 0.8))),
-        languages=langs,
-        lead_headline="Morning Edition",
-        sections=(("World", 4), ("Science", 4), ("Culture", 3)),
-    )
-    return render_cover_png(info, 440, 594, style=clean_style)
-
-
-def _initial_cover_data_uris(title: str, reading_minutes: int, languages: list[str]) -> dict[str, str]:
-    today = date.today().isoformat()
-    langs_key = ",".join(languages[:3]) if languages else "en"
-    raw = _cached_preview_cover_png("aperture", title, reading_minutes, langs_key, today)
-    return {"aperture": "data:image/png;base64," + base64.b64encode(raw).decode("ascii")}
 
 
 def blank_form_state() -> dict[str, Any]:
@@ -310,10 +248,7 @@ def default_form_state() -> dict[str, Any]:
         "science": 2,
         "culture_arts": 2,
     }
-    state["feeds"] = [
-        {k: v for k, v in feed.items() if k != "blurb"}
-        for feed in STARTER_FEEDS[:2]
-    ]
+    state["feeds"] = [dict(feed) for feed in STARTER_FEEDS[:2]]
     return state
 
 
@@ -797,17 +732,13 @@ def save_agu_toml(target: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 def _schema_payload() -> dict[str, Any]:
     return {
-        "broad_interests": [{"key": k, "label": label} for k, label in BROAD_INTERESTS],
-        "specific_groups": [
-            {"group": group, "topics": [{"key": k, "label": label} for k, label in items]}
-            for group, items in SPECIFIC_INTEREST_GROUPS
-        ],
+        "broad_keys": sorted(BROAD_INTEREST_KEYS),
+        "topics": [{"key": k, "label": label} for k, label in TOPIC_SUGGESTIONS],
         "languages": [{"code": code, "label": label} for code, label in LANGUAGE_CHOICES],
-        "local_useful_categories": [
+        "local_categories": [
             {"key": key, "label": LOCAL_CATEGORY_LABELS.get(key, key.replace("_", " ").title())}
             for key in LOCAL_USEFUL_CATEGORIES
         ],
-        "exclusions": list(EXCLUSION_SUGGESTIONS),
         "research_sources": [{"id": code, "label": label} for code, label in RESEARCH_SOURCES],
         "kagi_categories": [{"id": code, "label": label} for code, label in KAGI_CATEGORIES],
         "starter_feeds": [dict(f) for f in STARTER_FEEDS],
@@ -825,23 +756,19 @@ def _render_setup_html(bootstrap: dict[str, Any]) -> bytes:
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>agu — Setup</title>
+<title>agu — Settings</title>
 <style>
 :root {{
   --bg: #ffffff;
-  --surface: #f7f7f7;
-  --surface-hover: #efefef;
+  --surface: #f6f6f6;
+  --surface-2: #ededed;
   --ink: #0a0a0a;
-  --ink-2: #525252;
-  --muted: #8a8a8a;
-  --rule: #e5e5e5;
-  --rule-strong: #c4c4c4;
-  --ok-ink: #166534;
-  --ok-bg: #f0fdf4;
-  --ok-rule: #bbf7d0;
-  --err-ink: #b91c1c;
-  --err-bg: #fef2f2;
-  --err-rule: #fecaca;
+  --muted: #666666;
+  --subtle: #8f8f8f;
+  --line: #e8e8e8;
+  --line-strong: #d0d0d0;
+  --ok: #15803d;
+  --err: #b91c1c;
   --font: "Inter", "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }}
@@ -852,388 +779,147 @@ body {{
   color: var(--ink);
   font-family: var(--font);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }}
-header.topbar {{
-  background: var(--bg);
-  border-bottom: 1px solid var(--ink);
-  position: sticky;
-  top: 0;
-  z-index: 20;
-}}
-.topbar-inner {{
-  max-width: 1120px;
+.page {{
+  max-width: 680px;
   margin: 0 auto;
-  padding: 0 24px;
-  min-height: 56px;
+  padding: 40px 24px 32px;
+}}
+header.head {{
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 16px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--ink);
+  margin-bottom: 32px;
 }}
-.brand-wrap {{
+.head-left {{
   display: flex;
   align-items: baseline;
   gap: 12px;
-  padding: 12px 0;
 }}
 .brand {{
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.04em;
   margin: 0;
-  line-height: 1;
 }}
-.mode-tag {{
+.file-label {{
   font-size: 12px;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}}
-nav.steps {{
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0;
-  align-self: stretch;
-}}
-nav.steps button {{
-  border: none;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  padding: 16px 14px 14px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: color 0.12s, border-color 0.12s;
-}}
-nav.steps button:hover {{ color: var(--ink); }}
-nav.steps button.active {{
-  color: var(--ink);
-  font-weight: 600;
-  border-bottom-color: var(--ink);
-}}
-nav.steps button .num {{
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-}}
-nav.steps button.done:not(.active) {{ color: var(--ink-2); }}
-
-main.shell {{
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 36px 24px 64px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 292px;
-  gap: 56px;
-  align-items: start;
-}}
-@media (max-width: 880px) {{
-  main.shell {{ grid-template-columns: 1fr; gap: 36px; padding: 24px 16px 48px; }}
+  font-family: var(--mono);
 }}
 
-.wizard-col {{ min-width: 0; }}
-.step-kicker {{
+section.group {{
+  margin-bottom: 34px;
+}}
+h2.group-title {{
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  margin: 0 0 8px;
+  color: var(--subtle);
+  margin: 0 0 6px;
 }}
-.step-title {{
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
-  margin: 0 0 28px;
+.rows {{
+  border-top: 1px solid var(--line);
 }}
-.block {{
-  padding-top: 22px;
-  margin-top: 22px;
-  border-top: 1px solid var(--rule);
+.row {{
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
 }}
-.block.first {{
-  padding-top: 0;
-  margin-top: 0;
-  border-top: none;
-}}
-.block-title {{
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-2);
-  margin: 0 0 12px;
-}}
-
-/* Structural grids */
-.grid-3 {{
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}}
-.grid-2 {{
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}}
-.row-2 {{
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  align-items: end;
-}}
-.row-3 {{
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  align-items: end;
-}}
-@media (max-width: 600px) {{
-  .grid-3, .grid-2, .row-2, .row-3 {{ grid-template-columns: 1fr; }}
-}}
-
-/* Choice cards — sharp Swiss blocks */
-.choice-card {{
-  border: 1px solid var(--rule-strong);
-  border-radius: 2px;
-  background: var(--bg);
-  padding: 14px;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
-  color: var(--ink);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  transition: background 0.1s, border-color 0.1s;
-}}
-.choice-card:hover {{
-  background: var(--surface);
-  border-color: var(--ink);
-}}
-.choice-card.selected {{
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
-}}
-.choice-card strong {{
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}}
-.choice-card .meta {{
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.85;
-}}
-.choice-card .desc {{
-  font-size: 12px;
-  color: var(--ink-2);
-  line-height: 1.4;
-}}
-.choice-card.selected .desc {{ color: #d4d4d4; }}
-
-/* Compact square chips */
-.chips {{
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}}
-.chip {{
-  border: 1px solid var(--rule-strong);
-  border-radius: 2px;
-  background: var(--bg);
-  color: var(--ink);
-  padding: 6px 11px;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: background 0.1s, border-color 0.1s;
-}}
-.chip:hover {{ border-color: var(--ink); background: var(--surface); }}
-.chip.selected {{
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
-}}
-.chip.core {{
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
-  font-weight: 600;
-}}
-
-/* Topic tiles — monochrome functionalist */
-.topic-grid {{
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}}
-@media (max-width: 600px) {{
-  .topic-grid {{ grid-template-columns: 1fr; }}
-}}
-.topic-tile {{
-  border: 1px solid var(--rule);
-  border-radius: 2px;
-  display: flex;
-  align-items: stretch;
-  background: var(--bg);
-  transition: border-color 0.1s, background 0.1s;
-}}
-.topic-tile:hover {{ border-color: var(--rule-strong); }}
-.topic-tile.on {{
-  border-color: var(--ink);
-  background: var(--surface);
-}}
-.topic-tile.core {{
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--bg);
-}}
-.topic-main {{
-  border: none;
-  background: transparent;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  flex: 1;
-  padding: 9px 11px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}}
-.topic-mark {{
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--rule-strong);
-  border-radius: 1px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  flex-shrink: 0;
-}}
-.topic-tile.on .topic-mark {{
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
-}}
-.topic-tile.core .topic-mark {{
-  background: var(--bg);
-  border-color: var(--bg);
-  color: var(--ink);
-}}
-.core-btn {{
-  border: none;
-  border-left: 1px solid var(--rule);
-  background: transparent;
-  color: var(--muted);
-  padding: 0 10px;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  cursor: pointer;
-}}
-.core-btn:hover {{ color: var(--ink); background: var(--surface-hover); }}
-.topic-tile.on .core-btn {{ border-left-color: var(--rule-strong); color: var(--ink-2); }}
-.topic-tile.core .core-btn {{
-  border-left-color: #333333;
-  color: var(--bg);
-  background: transparent;
-}}
-.topic-tile.core .core-btn:hover {{ background: #222222; }}
-
-/* Inputs */
-label.field {{
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
-}}
-label.field span.sub {{
-  font-weight: 400;
-  color: var(--muted);
-  font-size: 11px;
-  margin-top: -4px;
-}}
-input[type="text"], input[type="number"], input[type="url"], select {{
-  font: inherit;
-  font-size: 13px;
-  font-weight: 400;
-  padding: 9px 10px;
-  border: 1px solid var(--rule-strong);
-  border-radius: 2px;
-  background: var(--bg);
-  color: var(--ink);
-  width: 100%;
-}}
-input:focus, select:focus {{
-  outline: 1.5px solid var(--ink);
-  outline-offset: -1px;
-  border-color: var(--ink);
-}}
-.inline-bar {{
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}}
-.inline-bar input {{ flex: 1; }}
-
-/* Switches & source panels */
-.panel {{
-  border: 1px solid var(--rule);
-  border-radius: 2px;
-  padding: 16px;
-  margin-bottom: 12px;
-  background: var(--bg);
-}}
-.panel.active {{
-  border-color: var(--ink);
-}}
-.toggle-row {{
+.row-main {{
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  cursor: pointer;
+  gap: 24px;
 }}
-.toggle-row strong {{ display: block; font-size: 14px; font-weight: 600; }}
-.toggle-row span {{ display: block; font-size: 12px; color: var(--ink-2); margin-top: 2px; }}
+.row-copy {{
+  min-width: 0;
+  flex: 1;
+}}
+.row-label {{
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  margin: 0;
+}}
+.row-desc {{
+  font-size: 13px;
+  color: var(--muted);
+  margin: 2px 0 0;
+  line-height: 1.4;
+}}
+.row-ctrl {{
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}}
+.row-sub {{
+  margin-top: 12px;
+}}
+.row-indent {{
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+@media (max-width: 580px) {{
+  .page {{ padding: 24px 16px 120px; }}
+  .row-main {{ flex-direction: column; align-items: stretch; gap: 10px; }}
+  .row-ctrl {{ justify-content: flex-start; }}
+}}
+
+/* Sleek segmented control */
+.seg {{
+  display: inline-flex;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 2px;
+  gap: 2px;
+}}
+.seg button {{
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}}
+.seg button:hover {{ color: var(--ink); }}
+.seg button.active {{
+  background: var(--ink);
+  color: var(--bg);
+}}
+
+/* Sleek monochrome switch */
 .switch {{
   position: relative;
-  width: 38px;
+  display: inline-block;
+  width: 36px;
   height: 20px;
+  cursor: pointer;
   flex-shrink: 0;
 }}
 .switch input {{ opacity: 0; width: 0; height: 0; position: absolute; }}
 .switch .track {{
   position: absolute;
   inset: 0;
-  border-radius: 2px;
+  border-radius: 999px;
   background: #d4d4d4;
-  transition: background 0.12s;
+  transition: background 0.14s;
 }}
 .switch .track::after {{
   content: "";
@@ -1242,234 +928,207 @@ input:focus, select:focus {{
   left: 2px;
   width: 16px;
   height: 16px;
-  border-radius: 1px;
-  background: #fff;
-  transition: transform 0.12s;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.14s;
 }}
 .switch input:checked + .track {{ background: var(--ink); }}
-.switch input:checked + .track::after {{ transform: translateX(18px); }}
-.panel-body {{
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--rule);
-}}
+.switch input:checked + .track::after {{ transform: translateX(16px); }}
 
-/* Feed rows */
-.feed-item {{
-  border-top: 1px solid var(--rule);
-  padding: 10px 0;
-}}
-.feed-item:last-of-type {{ border-bottom: 1px solid var(--rule); }}
-.feed-summary {{
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}}
-.feed-info strong {{ font-size: 13px; display: block; font-weight: 600; }}
-.feed-info small {{ color: var(--muted); font-size: 12px; word-break: break-all; }}
-.feed-actions {{ display: flex; gap: 6px; flex-shrink: 0; }}
-.feed-details {{ margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rule); }}
-
-/* Cover selection cards (true 3:4 portrait thumbnails!) */
-.cover-card {{
-  border: 1px solid var(--rule-strong);
-  border-radius: 2px;
-  background: var(--bg);
-  padding: 10px;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
-  color: var(--ink);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}}
-.cover-card:hover {{ border-color: var(--ink); background: var(--surface); }}
-.cover-card.selected {{
-  border-color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--ink);
-  background: var(--surface);
-}}
-.cover-box {{
-  width: 100%;
-  aspect-ratio: 3 / 4;
-  border: 1px solid var(--rule);
-  background: #ffffff;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}}
-.cover-box img {{
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}}
-.cover-box.text-only {{
-  padding: 16px;
-  text-align: center;
-  justify-content: center;
-  align-items: center;
-}}
-.cover-box.text-only .t-name {{
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-  color: var(--ink);
-}}
-.cover-card strong {{ font-size: 13px; font-weight: 600; }}
-.cover-card span.desc {{ font-size: 12px; color: var(--ink-2); }}
-
-/* Buttons & Footer */
-.btn {{
-  border: 1px solid var(--ink);
-  border-radius: 2px;
-  background: var(--bg);
-  color: var(--ink);
-  padding: 8px 14px;
+/* Inputs & selects */
+input[type="text"], input[type="number"], input[type="url"], select {{
   font: inherit;
   font-size: 13px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 6px 10px;
+  min-width: 0;
+}}
+input:focus, select:focus {{
+  outline: 1.5px solid var(--ink);
+  outline-offset: -1px;
+  border-color: var(--ink);
+}}
+.input-sm {{ width: 190px; }}
+.input-num {{ width: 78px; font-variant-numeric: tabular-nums; }}
+
+/* Selected tags — only what the user chose */
+.tags {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}}
+.tag {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
   font-weight: 500;
+  padding: 4px 8px;
+}}
+.tag.core {{
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+}}
+.tag button {{
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0.7;
+  line-height: 1;
+}}
+.tag button:hover {{ opacity: 1; }}
+.tag .tag-label {{
+  cursor: pointer;
+}}
+
+/* Quiet buttons & links */
+.btn {{
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 11px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   gap: 6px;
   white-space: nowrap;
-  transition: background 0.1s, color 0.1s;
 }}
-.btn:hover:not(:disabled) {{ background: var(--surface-hover); }}
+.btn:hover:not(:disabled) {{ background: var(--surface); border-color: var(--ink); }}
 .btn.primary {{
   background: var(--ink);
+  border-color: var(--ink);
   color: var(--bg);
   font-weight: 600;
+  padding: 7px 14px;
 }}
 .btn.primary:hover:not(:disabled) {{ background: #262626; }}
-.btn.ghost {{
-  border-color: var(--rule-strong);
-  color: var(--ink-2);
+.btn.text {{
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 6px;
 }}
-.btn.ghost:hover:not(:disabled) {{ border-color: var(--ink); color: var(--ink); }}
-.btn.sm {{ padding: 5px 10px; font-size: 12px; }}
+.btn.text:hover:not(:disabled) {{ color: var(--ink); background: var(--surface); }}
 .btn:disabled {{ opacity: 0.35; cursor: not-allowed; }}
 
-.step-footer {{
-  margin-top: 32px;
-  padding-top: 18px;
-  border-top: 1px solid var(--ink);
+.inline-add {{
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}}
+.inline-add input[type="text"],
+.inline-add input[type="url"] {{
+  flex: 1;
+  min-width: 180px;
 }}
 
-/* Right-hand Swiss Edition Specification + Real Cover */
-.preview-pane {{
-  position: sticky;
-  top: 80px;
-}}
-.cover-stage {{
-  width: 100%;
-  aspect-ratio: 440 / 594;
-  border: 1px solid var(--ink);
-  background: #ffffff;
-  overflow: hidden;
-  margin-bottom: 18px;
+/* Disclosure picker (hidden until user asks) */
+.picker-box {{
+  margin-top: 10px;
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  gap: 6px;
 }}
-.cover-stage img {{
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+.pick-btn {{
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 9px;
+  cursor: pointer;
+}}
+.pick-btn:hover {{ border-color: var(--ink); }}
+
+/* Compact feed list */
+.feed-list {{
+  margin-bottom: 10px;
+  border-top: 1px solid var(--line);
+}}
+.feed-row {{
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}}
+.feed-head {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.feed-meta {{
+  min-width: 0;
+}}
+.feed-meta strong {{
+  font-size: 13px;
+  font-weight: 500;
   display: block;
 }}
-.cover-stage.text-only {{
-  padding: 24px 20px;
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-}}
-.cover-stage.text-only .t-name {{
-  font-size: 46px;
-  font-weight: 700;
-  letter-spacing: -0.045em;
-  color: var(--ink);
-}}
-
-.spec-list {{
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--ink);
+.feed-meta span {{
   font-size: 12px;
+  color: var(--muted);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }}
-.spec-list li {{
+.feed-edit {{
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}}
+.mini-field {{
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--rule);
-}}
-.spec-list .k {{
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  flex-direction: column;
+  gap: 4px;
   font-size: 11px;
-  flex-shrink: 0;
-}}
-.spec-list .v {{
-  color: var(--ink);
   font-weight: 500;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}}
-
-.status-box {{
-  margin-top: 14px;
-  padding: 9px 11px;
-  border-radius: 2px;
-  font-size: 12px;
-  border: 1px solid var(--rule);
-  background: var(--surface);
-  color: var(--ink-2);
-}}
-.status-box.ok {{ background: var(--ok-bg); border-color: var(--ok-rule); color: var(--ok-ink); }}
-.status-box.err {{ background: var(--err-bg); border-color: var(--err-rule); color: var(--err-ink); }}
-
-details.drawer {{
-  margin-top: 14px;
-  border-top: 1px solid var(--rule);
-  padding-top: 10px;
-}}
-details.drawer summary, details.subtle-details summary {{
-  cursor: pointer;
-  font-size: 12px;
   color: var(--muted);
-  user-select: none;
 }}
-details.subtle-details {{ margin-top: 12px; }}
-details.drawer pre {{
-  margin: 10px 0 0;
-  padding: 10px;
-  background: #0a0a0a;
-  color: #f5f5f5;
-  font-family: var(--mono);
-  font-size: 11px;
-  line-height: 1.45;
-  max-height: 260px;
-  overflow: auto;
-  white-space: pre;
+.grid-2 {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }}
-.saved-card {{
-  margin-top: 18px;
-  padding: 16px;
-  border: 1px solid var(--ok-rule);
-  background: var(--ok-bg);
-  color: var(--ok-ink);
+.grid-3 {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}}
+@media (max-width: 560px) {{
+  .grid-2, .grid-3, .feed-edit {{ grid-template-columns: 1fr; }}
+  .input-sm {{ width: 100%; }}
+}}
+
+.saved-box {{
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface);
   font-size: 13px;
 }}
 .cmd-row {{
@@ -1482,64 +1141,88 @@ details.drawer pre {{
   flex: 1;
   font-family: var(--mono);
   font-size: 12px;
-  background: #ffffff;
-  color: var(--ink);
-  border: 1px solid var(--ok-rule);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
   padding: 6px 8px;
   overflow-x: auto;
 }}
-.group-sub {{
+.toml-box {{
+  margin-top: 16px;
+  background: #0a0a0a;
+  color: #f4f4f4;
+  font-family: var(--mono);
   font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-  margin: 16px 0 8px;
+  line-height: 1.45;
+  padding: 12px;
+  border-radius: 4px;
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre;
 }}
-.check-line {{
-  display: inline-flex;
+
+/* Sticky bottom bar */
+footer.bar {{
+  position: sticky;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  border-top: 1px solid var(--line);
+  z-index: 20;
+}}
+.bar-inner {{
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.bar-status {{
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.bar-status.ok {{ color: var(--ok); }}
+.bar-status.err {{ color: var(--err); }}
+.bar-actions {{
+  display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
-  cursor: pointer;
-  margin-right: 18px;
-  margin-top: 10px;
+  flex-shrink: 0;
 }}
-input[type="checkbox"] {{
-  accent-color: var(--ink);
-}}
+input[type="checkbox"] {{ accent-color: var(--ink); }}
 </style>
 </head>
 <body>
-<header class="topbar">
-  <div class="topbar-inner">
-    <div class="brand-wrap">
+<div class="page">
+  <header class="head">
+    <div class="head-left">
       <h1 class="brand">agu</h1>
-      <span class="mode-tag" id="mode-tag"></span>
+      <span class="file-label" id="file-label"></span>
     </div>
-    <nav class="steps" id="step-nav" aria-label="Setup steps"></nav>
+    <button type="button" class="btn text" id="stop-btn">Stop server</button>
+  </header>
+
+  <div id="settings-root"></div>
+  <div id="saved-slot"></div>
+  <pre class="toml-box" id="toml-box" style="display:none;"></pre>
+</div>
+
+<footer class="bar">
+  <div class="bar-inner">
+    <span class="bar-status" id="bar-status">Checking...</span>
+    <div class="bar-actions">
+      <button type="button" class="btn text" id="toml-toggle">View TOML</button>
+      <button type="button" class="btn" id="download-btn" disabled>Download</button>
+      <button type="button" class="btn primary" id="save-btn" disabled>Save</button>
+    </div>
   </div>
-</header>
-
-<main class="shell">
-  <section class="wizard-col" aria-live="polite">
-    <div id="step-body"></div>
-    <div class="step-footer">
-      <button type="button" class="btn ghost" id="prev-btn">← Back</button>
-      <button type="button" class="btn primary" id="next-btn">Continue →</button>
-    </div>
-  </section>
-
-  <aside class="preview-pane">
-    <div class="cover-stage" id="cover-stage"></div>
-    <ul class="spec-list" id="summary-list"></ul>
-    <div class="status-box" id="status-box">Ready.</div>
-    <details class="drawer">
-      <summary>Inspect agu.toml</summary>
-      <pre id="toml-preview"></pre>
-    </details>
-  </aside>
-</main>
+</footer>
 
 <script type="application/json" id="agu-bootstrap">{bootstrap_json}</script>
 <script>
@@ -1548,51 +1231,26 @@ input[type="checkbox"] {{
   const csrf = boot.csrf;
   const schema = boot.schema;
   const state = boot.state;
-  const initialCovers = boot.covers || {{}};
-  let currentStep = Number(boot.initial_step || 0);
-  let lastValidToml = "";
-  let isConfigValid = false;
-  let validationError = "";
+
+  const broadKeySet = new Set(schema.broad_keys || []);
+  const topicLabels = new Map(schema.topics.map((t) => [t.key, t.label]));
+  const langLabels = new Map(schema.languages.map((l) => [l.code, l.label]));
+  const localCatLabels = new Map(schema.local_categories.map((c) => [c.key, c.label]));
+  const resLabels = new Map(schema.research_sources.map((s) => [s.id, s.label]));
+  const kagiLabels = new Map(schema.kagi_categories.map((c) => [c.id, c.label]));
+
+  let isValid = false;
+  let lastError = "";
+  let lastToml = "";
   let savedResult = null;
   let validateTimer = null;
-  let coverTimer = null;
-  let liveCoverKey = "";
-  const expandedFeeds = new Set();
 
-  const STEPS = [
-    {{ id: "rhythm", label: "Rhythm" }},
-    {{ id: "interests", label: "Interests" }},
-    {{ id: "local", label: "Local" }},
-    {{ id: "sources", label: "Sources" }},
-    {{ id: "finish", label: "Finish" }},
-  ];
-
-  const PACE_PRESETS = [
-    {{ name: "Brief", range: "6–9 min", desc: "Quick scan", min: 6, target: 8, max: 9 }},
-    {{ name: "Classic", range: "8–14 min", desc: "Balanced morning paper", min: 8, target: 11, max: 14 }},
-    {{ name: "Unrushed", range: "12–20 min", desc: "Deeper read", min: 12, target: 16, max: 20 }},
-  ];
-
-  const LOCAL_MODES = [
-    {{ policy: "none", appetite: 0, title: "Off", desc: "Topics & feeds only" }},
-    {{ policy: "utility_only", appetite: 2, title: "Practical & civic", desc: "Transit, power, schools, public events" }},
-    {{ policy: "ordinary", appetite: 3, title: "Full local", desc: "Everyday local journalism + civic info" }},
-    {{ policy: "exception_only", appetite: 1, title: "Major only", desc: "Quiet unless something major happens" }},
-  ];
-
-  const WORLD_LEVELS = [
-    {{ v: 0, label: "Off" }},
-    {{ v: 1, label: "Light" }},
-    {{ v: 2, label: "Regular" }},
-    {{ v: 3, label: "Core" }},
-  ];
-
-  const langLabelMap = new Map(schema.languages.map((l) => [l.code, l.label]));
-  const topicLabelMap = new Map();
-  for (const b of schema.broad_interests) topicLabelMap.set(b.key, b.label);
-  for (const g of schema.specific_groups) {{
-    for (const t of g.topics) topicLabelMap.set(t.key, t.label);
-  }}
+  // UI disclosure states (everything collapsed by default so screen stays clean)
+  let showCustomPace = false;
+  let showTopicSuggestions = false;
+  let showStarterFeeds = false;
+  let showToml = false;
+  const editingFeeds = new Set();
 
   if (!boot.exists && state.edition.timezone === "UTC") {{
     try {{
@@ -1602,9 +1260,7 @@ input[type="checkbox"] {{
   }}
 
   const $ = (id) => document.getElementById(id);
-  $("mode-tag").textContent = boot.fresh
-    ? "Fresh · " + boot.target_name
-    : (boot.exists ? "Editing · " + boot.target_name : boot.target_name);
+  $("file-label").textContent = (boot.fresh ? "fresh · " : "") + boot.target_name;
 
   function el(tag, attrs, ...children) {{
     const node = document.createElement(tag);
@@ -1616,506 +1272,432 @@ input[type="checkbox"] {{
         else if (v !== null && v !== undefined && v !== false) node.setAttribute(k, v === true ? "" : String(v));
       }}
     }}
-    for (const child of children) {{
-      if (child === null || child === undefined || child === false) continue;
-      node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    for (const c of children) {{
+      if (c === null || c === undefined || c === false) continue;
+      node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
     }}
     return node;
   }}
 
   function prettyTopic(key) {{
-    return topicLabelMap.get(key) || key.replace(/_/g, " ").replace(/\\b\\w/g, (c) => c.toUpperCase());
+    return topicLabels.get(key) || key.replace(/_/g, " ").replace(/\\b\\w/g, (c) => c.toUpperCase());
   }}
 
-  function activeSourceCount() {{
-    return state.feeds.filter((f) => (f.url || "").trim()).length
-      + (state.providers.kagi.enabled ? 1 : 0)
-      + (state.providers.research.enabled ? 1 : 0);
+  function allTopics() {{
+    const out = [];
+    for (const [k, w] of Object.entries(state.profile.broad_interests || {{}})) out.push({{ key: k, weight: Number(w), bucket: "broad" }});
+    for (const [k, w] of Object.entries(state.profile.specific_interests || {{}})) out.push({{ key: k, weight: Number(w), bucket: "specific" }});
+    return out;
   }}
 
-  function interestCount() {{
-    return Object.keys(state.profile.broad_interests || {{}}).length
-      + Object.keys(state.profile.specific_interests || {{}}).length;
+  function addTopic(raw) {{
+    const key = raw.trim().toLowerCase().replace(/\\s+/g, "_");
+    if (!key || key === "world") return;
+    if (broadKeySet.has(key)) {{
+      delete state.profile.specific_interests[key];
+      state.profile.broad_interests[key] = state.profile.broad_interests[key] || 2;
+    }} else {{
+      delete state.profile.broad_interests[key];
+      state.profile.specific_interests[key] = state.profile.specific_interests[key] || 2;
+    }}
+    render();
+    scheduleValidate();
   }}
 
-  function coverUrl(style) {{
-    const t = encodeURIComponent((state.edition.title || "agu").trim() || "agu");
-    const m = encodeURIComponent(String(state.edition.target_minutes || 11));
-    const l = encodeURIComponent((state.edition.languages || ["en"]).slice(0, 3).join(","));
-    return "/api/cover-preview.png?style=" + encodeURIComponent(style) + "&title=" + t + "&mins=" + m + "&langs=" + l;
+  function toggleTopicCore(item) {{
+    const map = item.bucket === "broad" ? state.profile.broad_interests : state.profile.specific_interests;
+    map[item.key] = item.weight === 3 ? 2 : 3;
+    render();
+    scheduleValidate();
   }}
 
-  function coverSrcFor(style) {{
-    const isInitial = ((state.edition.title || "agu").trim() === (boot.initial_title || "agu"))
-      && Number(state.edition.target_minutes) === Number(boot.initial_minutes || 11)
-      && (state.edition.languages || ["en"]).slice(0, 3).join(",") === (boot.initial_langs || "en");
-    if (isInitial && initialCovers[style]) return initialCovers[style];
-    return coverUrl(style);
+  function removeTopic(item) {{
+    const map = item.bucket === "broad" ? state.profile.broad_interests : state.profile.specific_interests;
+    delete map[item.key];
+    render();
+    scheduleValidate();
   }}
 
-  function renderNav() {{
-    const nav = $("step-nav");
-    nav.textContent = "";
-    STEPS.forEach((step, idx) => {{
-      const cls = idx === currentStep ? "active" : (idx < currentStep ? "done" : "");
-      nav.appendChild(el("button", {{
+  function makeSwitch(checked, onChange) {{
+    const inp = el("input", {{ type: "checkbox", checked }});
+    inp.addEventListener("change", () => {{ onChange(inp.checked); render(); scheduleValidate(); }});
+    return el("label", {{ class: "switch" }}, inp, el("span", {{ class: "track" }}));
+  }}
+
+  function makeRow(label, desc, ctrl, sub) {{
+    return el("div", {{ class: "row" }},
+      el("div", {{ class: "row-main" }},
+        el("div", {{ class: "row-copy" }},
+          el("p", {{ class: "row-label", text: label }}),
+          desc ? el("p", {{ class: "row-desc", text: desc }}) : null
+        ),
+        ctrl ? el("div", {{ class: "row-ctrl" }}, ctrl) : null
+      ),
+      sub ? el("div", {{ class: "row-sub" }}, sub) : null
+    );
+  }}
+
+  function makeSeg(options, current, onPick) {{
+    const wrap = el("div", {{ class: "seg" }});
+    for (const opt of options) {{
+      wrap.appendChild(el("button", {{
         type: "button",
-        class: cls,
-        onclick: () => {{ currentStep = idx; renderAll(); window.scrollTo({{ top: 0, behavior: "smooth" }}); }},
-      }},
-        el("span", {{ class: "num", text: "0" + (idx + 1) }}),
-        step.label
+        class: opt.value === current ? "active" : "",
+        text: opt.label,
+        onclick: () => {{ onPick(opt.value); render(); scheduleValidate(); }},
+      }}));
+    }}
+    return wrap;
+  }}
+
+  function renderReading() {{
+    const presets = [
+      {{ value: "brief", label: "Brief 7m", min: 6, target: 7, max: 9 }},
+      {{ value: "classic", label: "Classic 11m", min: 8, target: 11, max: 14 }},
+      {{ value: "long", label: "Long 16m", min: 12, target: 16, max: 20 }},
+    ];
+    const matched = presets.find((p) =>
+      state.edition.minimum_minutes === p.min
+      && state.edition.target_minutes === p.target
+      && state.edition.maximum_minutes === p.max
+    );
+    const paceSeg = makeSeg(presets, matched ? matched.value : "", (val) => {{
+      const p = presets.find((x) => x.value === val);
+      if (!p) return;
+      state.edition.minimum_minutes = p.min;
+      state.edition.target_minutes = p.target;
+      state.edition.maximum_minutes = p.max;
+      showCustomPace = false;
+    }});
+    const customBtn = el("button", {{
+      type: "button",
+      class: "btn text",
+      text: showCustomPace ? "Hide" : "Custom",
+      onclick: () => {{ showCustomPace = !showCustomPace; render(); }},
+    }});
+    const customSub = showCustomPace ? el("div", {{ class: "grid-3" }},
+      miniNum("Min (minutes)", state.edition.minimum_minutes, 1, 120, (v) => {{ state.edition.minimum_minutes = v; }}),
+      miniNum("Target (minutes)", state.edition.target_minutes, 1, 120, (v) => {{ state.edition.target_minutes = v; }}),
+      miniNum("Max (minutes)", state.edition.maximum_minutes, 1, 120, (v) => {{ state.edition.maximum_minutes = v; }})
+    ) : null;
+
+    // Languages: show only selected + clean Add dropdown
+    const langs = state.edition.languages || ["en"];
+    const langTags = el("div", {{ class: "tags" }});
+    langs.forEach((code, idx) => {{
+      langTags.appendChild(el("span", {{ class: "tag" }},
+        langLabels.get(code) || code,
+        langs.length > 1 ? el("button", {{
+          type: "button",
+          text: "×",
+          title: "Remove",
+          onclick: () => {{
+            state.edition.languages.splice(idx, 1);
+            state.edition.language = state.edition.languages[0];
+            render();
+            scheduleValidate();
+          }},
+        }}) : null
       ));
     }});
-
-    $("prev-btn").style.visibility = currentStep === 0 ? "hidden" : "visible";
-    const nextBtn = $("next-btn");
-    if (currentStep === STEPS.length - 1) {{
-      nextBtn.textContent = savedResult ? "Save again" : "Save " + boot.target_name;
-      nextBtn.disabled = !isConfigValid;
-    }} else {{
-      nextBtn.textContent = "Continue →";
-      nextBtn.disabled = false;
+    const langSelect = el("select", {{
+      onchange: (e) => {{
+        const code = e.target.value;
+        if (code && !state.edition.languages.includes(code)) {{
+          state.edition.languages.push(code);
+          render();
+          scheduleValidate();
+        }}
+        e.target.value = "";
+      }},
+    }}, el("option", {{ value: "", text: "+ Add language" }}));
+    for (const l of schema.languages) {{
+      if (!langs.includes(l.code)) langSelect.appendChild(el("option", {{ value: l.code, text: l.label }}));
     }}
+    const customLangIn = el("input", {{ type: "text", placeholder: "Or type code (sv, pl, ar)...", style: "max-width:190px;" }});
+    customLangIn.addEventListener("keydown", (e) => {{
+      if (e.key === "Enter") {{
+        e.preventDefault();
+        const c = customLangIn.value.trim();
+        if (c && !state.edition.languages.includes(c)) {{
+          state.edition.languages.push(c);
+          customLangIn.value = "";
+          render();
+          scheduleValidate();
+        }}
+      }}
+    }});
+
+    const titleIn = el("input", {{
+      type: "text",
+      class: "input-sm",
+      value: state.edition.title || "agu",
+      placeholder: "agu",
+      oninput: (e) => {{ state.edition.title = e.target.value; scheduleValidate(); }},
+    }});
+    const tzIn = el("input", {{
+      type: "text",
+      class: "input-sm",
+      value: state.edition.timezone || "UTC",
+      placeholder: "Europe/Berlin",
+      oninput: (e) => {{ state.edition.timezone = e.target.value; scheduleValidate(); }},
+    }});
+
+    return el("section", {{ class: "group" }},
+      el("h2", {{ class: "group-title", text: "Reading" }}),
+      el("div", {{ class: "rows" }},
+        makeRow(
+          "Reading length",
+          "Target time for each morning edition. No filler is ever added to reach it.",
+          el("div", {{ class: "row-ctrl" }}, paceSeg, customBtn),
+          customSub
+        ),
+        makeRow(
+          "Languages",
+          "Articles remain in their original language with matching e-reader hyphenation.",
+          null,
+          el("div", null, langTags, el("div", {{ class: "inline-add" }}, langSelect, customLangIn))
+        ),
+        makeRow("Edition title", "Shown on your cover and title page.", titleIn),
+        makeRow("Timezone", "Sets your daily issue date and freshness window.", tzIn)
+      )
+    );
   }}
 
-  function renderCoverStage() {{
-    const stage = $("cover-stage");
-    const style = state.edition.cover_style || "aperture";
-    const title = (state.edition.title || "agu").trim() || "agu";
-    const mins = "~" + state.edition.target_minutes + " min";
-    const key = style + "|" + title + "|" + state.edition.target_minutes + "|" + (state.edition.languages || []).join(",");
-    if (key === liveCoverKey && stage.childNodes.length) return;
-    liveCoverKey = key;
-
-    stage.textContent = "";
-    if (style === "none") {{
-      stage.className = "cover-stage text-only";
-      stage.append(el("div", {{ class: "t-name", text: title }}));
-      return;
+  function renderInterests() {{
+    const chosen = allTopics();
+    const tagsEl = chosen.length ? el("div", {{ class: "tags" }}) : null;
+    if (tagsEl) {{
+      for (const item of chosen) {{
+        tagsEl.appendChild(el("span", {{ class: "tag" + (item.weight === 3 ? " core" : "") }},
+          el("span", {{
+            class: "tag-label",
+            text: (item.weight === 3 ? "Core · " : "") + prettyTopic(item.key),
+            title: "Click to toggle Core priority",
+            onclick: () => toggleTopicCore(item),
+          }}),
+          el("button", {{ type: "button", text: "×", title: "Remove", onclick: () => removeTopic(item) }})
+        ));
+      }}
     }}
-    stage.className = "cover-stage";
-    const img = el("img", {{ alt: "agu poster cover" }});
-    img.src = coverSrcFor("aperture");
-    img.onerror = () => {{ if (initialCovers.aperture) img.src = initialCovers.aperture; }};
-    stage.appendChild(img);
+
+    const topicIn = el("input", {{ type: "text", placeholder: "Type any topic and press Enter (e.g. architecture, cinema, biology)" }});
+    const doAddTopic = () => {{ addTopic(topicIn.value); topicIn.value = ""; }};
+    topicIn.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); doAddTopic(); }} }});
+
+    const chosenKeys = new Set(chosen.map((x) => x.key));
+    const remaining = schema.topics.filter((t) => !chosenKeys.has(t.key));
+    const picker = (showTopicSuggestions && remaining.length) ? el("div", {{ class: "picker-box" }},
+      ...remaining.map((t) => el("button", {{
+        type: "button",
+        class: "pick-btn",
+        text: "+ " + t.label,
+        onclick: () => addTopic(t.key),
+      }}))
+    ) : null;
+
+    const worldSeg = makeSeg([
+      {{ value: 0, label: "Off" }},
+      {{ value: 1, label: "Light" }},
+      {{ value: 2, label: "Regular" }},
+      {{ value: 3, label: "Core" }},
+    ], Number(state.profile.world_news_appetite || 0), (v) => {{ state.profile.world_news_appetite = v; }});
+
+    const exList = state.profile.exclusions || [];
+    const exTags = exList.length ? el("div", {{ class: "tags" }},
+      ...exList.map((term, idx) => el("span", {{ class: "tag" }},
+        term,
+        el("button", {{
+          type: "button",
+          text: "×",
+          onclick: () => {{ state.profile.exclusions.splice(idx, 1); render(); scheduleValidate(); }},
+        }})
+      ))
+    ) : null;
+    const exIn = el("input", {{ type: "text", placeholder: "Add a word or phrase to block and press Enter" }});
+    const doAddEx = () => {{
+      const v = exIn.value.trim();
+      if (!v) return;
+      if (!state.profile.exclusions.includes(v)) state.profile.exclusions.push(v);
+      exIn.value = "";
+      render();
+      scheduleValidate();
+    }};
+    exIn.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); doAddEx(); }} }});
+
+    return el("section", {{ class: "group" }},
+      el("h2", {{ class: "group-title", text: "Interests" }}),
+      el("div", {{ class: "rows" }},
+        makeRow(
+          "Topics",
+          "Add subjects you care about. Click any added tag to mark it as Core priority.",
+          null,
+          el("div", null,
+            tagsEl,
+            el("div", {{ class: "inline-add" }},
+              topicIn,
+              el("button", {{ type: "button", class: "btn", text: "Add", onclick: doAddTopic }}),
+              el("button", {{
+                type: "button",
+                class: "btn text",
+                text: showTopicSuggestions ? "Hide suggestions" : "Suggestions",
+                onclick: () => {{ showTopicSuggestions = !showTopicSuggestions; render(); }},
+              }})
+            ),
+            picker
+          )
+        ),
+        makeRow("World news", "Include major international developments alongside your topics.", worldSeg),
+        makeRow(
+          "Exclusions",
+          "Never include stories matching these words or phrases.",
+          null,
+          el("div", null, exTags, el("div", {{ class: "inline-add" }}, exIn, el("button", {{ type: "button", class: "btn", text: "Block", onclick: doAddEx }})))
+        )
+      )
+    );
   }}
 
-  function renderPreview() {{
-    clearTimeout(coverTimer);
-    coverTimer = setTimeout(renderCoverStage, 120);
-
-    const list = $("summary-list");
-    list.textContent = "";
-    const langs = (state.edition.languages || ["en"]).map((c) => langLabelMap.get(c) || c).join(", ");
-    const loc = state.profile.local_information.policy === "none"
-      ? "Off"
-      : ([state.profile.city, state.profile.country_region].filter(Boolean).join(", ") || "On");
-
-    const allInterests = [
-      ...Object.entries(state.profile.specific_interests || {{}}),
-      ...Object.entries(state.profile.broad_interests || {{}}),
-    ].sort((a, b) => b[1] - a[1]);
-    const topicText = allInterests.length
-      ? allInterests.slice(0, 3).map(([k]) => prettyTopic(k)).join(", ")
-        + (allInterests.length > 3 ? " +" + (allInterests.length - 3) : "")
-      : "None yet";
-
-    const srcParts = [];
-    const feedN = state.feeds.filter((f) => (f.url || "").trim()).length;
-    if (feedN) srcParts.push(feedN + " feed" + (feedN === 1 ? "" : "s"));
-    if (state.providers.kagi.enabled) srcParts.push("Kagi");
-    if (state.providers.research.enabled) srcParts.push("Research");
-    const srcText = srcParts.length ? srcParts.join(" · ") : "None yet";
+  function renderLocal() {{
+    const policy = state.profile.local_information.policy || "none";
+    const policySelect = el("select", {{
+      onchange: (e) => {{
+        const p = e.target.value;
+        state.profile.local_information.policy = p;
+        state.profile.local_information.appetite = p === "none" ? 0 : (p === "ordinary" ? 3 : (p === "utility_only" ? 2 : 1));
+        render();
+        scheduleValidate();
+      }},
+    }},
+      el("option", {{ value: "none", text: "Off", selected: policy === "none" }}),
+      el("option", {{ value: "utility_only", text: "Practical & civic", selected: policy === "utility_only" }}),
+      el("option", {{ value: "ordinary", text: "Full local news", selected: policy === "ordinary" }}),
+      el("option", {{ value: "exception_only", text: "Major stories only", selected: policy === "exception_only" }})
+    );
 
     const rows = [
-      ["Pace", state.edition.minimum_minutes + "–" + state.edition.maximum_minutes + " min"],
-      ["Languages", langs],
-      ["Topics", topicText],
-      ["Local", loc],
-      ["Sources", srcText],
-      ["Kobo", state.kobo.enabled ? "Auto · keep " + state.kobo.keep_latest : "Manual"],
+      makeRow("Local news", "Include civic updates or everyday reporting from where you live.", policySelect),
     ];
-    for (const [k, v] of rows) {{
-      list.appendChild(el("li", null, el("span", {{ class: "k", text: k }}), el("span", {{ class: "v", text: v }})));
-    }}
 
-    const box = $("status-box");
-    if (savedResult) {{
-      box.className = "status-box ok";
-      box.textContent = "Saved to " + savedResult.path;
-    }} else if (isConfigValid) {{
-      box.className = "status-box ok";
-      box.textContent = "Valid configuration — ready to save.";
-    }} else if (activeSourceCount() === 0 && currentStep < 3) {{
-      box.className = "status-box";
-      box.textContent = "Add at least one source on Step 04 to finish.";
-    }} else {{
-      box.className = "status-box err";
-      box.textContent = validationError || "Add at least one source on Step 04.";
-    }}
-  }}
-
-  function renderStep1(root) {{
-    root.append(
-      el("p", {{ class: "step-kicker", text: "01 / 05" }}),
-      el("h2", {{ class: "step-title", text: "Reading rhythm" }})
-    );
-
-    const paceBlock = el("div", {{ class: "block first" }}, el("h3", {{ class: "block-title", text: "Length" }}));
-    const grid = el("div", {{ class: "grid-3" }});
-    for (const p of PACE_PRESETS) {{
-      const selected = state.edition.minimum_minutes === p.min
-        && state.edition.target_minutes === p.target
-        && state.edition.maximum_minutes === p.max;
-      grid.appendChild(el("button", {{
-        type: "button",
-        class: "choice-card" + (selected ? " selected" : ""),
-        onclick: () => {{
-          state.edition.minimum_minutes = p.min;
-          state.edition.target_minutes = p.target;
-          state.edition.maximum_minutes = p.max;
-          renderAll();
+    if (policy !== "none") {{
+      const cityIn = el("input", {{
+        type: "text",
+        placeholder: "City (e.g. Lisbon)",
+        value: state.profile.city || "",
+        oninput: (e) => {{ state.profile.city = e.target.value; scheduleValidate(); }},
+      }});
+      const countryIn = el("input", {{
+        type: "text",
+        placeholder: "Country or region",
+        value: state.profile.country_region === "World" ? "" : state.profile.country_region,
+        oninput: (e) => {{ state.profile.country_region = e.target.value.trim() || "World"; scheduleValidate(); }},
+      }});
+      const nearbyIn = el("input", {{
+        type: "text",
+        class: "input-sm",
+        placeholder: "e.g. Iberia, Balkans",
+        value: (state.profile.nearby_regions || []).join(", "),
+        oninput: (e) => {{
+          state.profile.nearby_regions = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
           scheduleValidate();
         }},
-      }},
-        el("strong", {{ text: p.name }}),
-        el("span", {{ class: "meta", text: p.range }}),
-        el("span", {{ class: "desc", text: p.desc }})
-      ));
-    }}
-    paceBlock.appendChild(grid);
-    paceBlock.appendChild(el("details", {{ class: "subtle-details" }},
-      el("summary", {{ text: "Custom minutes & lookback" }}),
-      el("div", {{ class: "row-3", style: "margin-top:12px;" }},
-        makeNum("Minimum (min)", state.edition.minimum_minutes, 1, 120, (v) => {{ state.edition.minimum_minutes = v; }}),
-        makeNum("Target (min)", state.edition.target_minutes, 1, 120, (v) => {{ state.edition.target_minutes = v; }}),
-        makeNum("Maximum (min)", state.edition.maximum_minutes, 1, 120, (v) => {{ state.edition.maximum_minutes = v; }})
-      ),
-      el("div", {{ class: "row-2", style: "margin-top:12px;" }},
-        makeNum("Lookback window (hours)", state.edition.lookback_hours, 6, 720, (v) => {{ state.edition.lookback_hours = v; }}),
-        makeNum("Max stories per feed", state.edition.max_per_feed, 1, 25, (v) => {{ state.edition.max_per_feed = v; }})
-      )
-    ));
-    root.appendChild(paceBlock);
+      }});
 
-    const langBlock = el("div", {{ class: "block" }}, el("h3", {{ class: "block-title", text: "Languages" }}));
-    const chips = el("div", {{ class: "chips" }});
-    const selectedLangs = new Set(state.edition.languages || ["en"]);
-    const allCodes = [...schema.languages.map((l) => l.code)];
-    for (const c of selectedLangs) {{ if (!allCodes.includes(c)) allCodes.push(c); }}
-    for (const code of allCodes) {{
-      const active = selectedLangs.has(code);
-      chips.appendChild(el("button", {{
-        type: "button",
-        class: "chip" + (active ? " selected" : ""),
-        onclick: () => {{
-          if (active && selectedLangs.size > 1) selectedLangs.delete(code);
-          else selectedLangs.add(code);
-          state.edition.languages = [...selectedLangs];
-          state.edition.language = state.edition.languages[0];
-          renderAll();
-          scheduleValidate();
-        }},
-      }}, langLabelMap.get(code) || code));
-    }}
-    langBlock.appendChild(chips);
-    const langInput = el("input", {{ type: "text", placeholder: "Other language code (e.g. sv, pl, ar, zh-Hans)" }});
-    const addLang = () => {{
-      const code = langInput.value.trim();
-      if (!code) return;
-      if (!state.edition.languages.includes(code)) state.edition.languages.push(code);
-      langInput.value = "";
-      renderAll();
-      scheduleValidate();
-    }};
-    langInput.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); addLang(); }} }});
-    langBlock.appendChild(el("div", {{ class: "inline-bar" }}, langInput, el("button", {{ type: "button", class: "btn sm", text: "Add", onclick: addLang }})));
-    root.appendChild(langBlock);
-
-    root.appendChild(el("div", {{ class: "block row-2" }},
-      makeText("Edition title", state.edition.title, "agu", (v) => {{ state.edition.title = v; }}, "Printed on cover & title page"),
-      makeText("Timezone", state.edition.timezone, "Europe/Berlin", (v) => {{ state.edition.timezone = v; }}, "Auto-detected from browser")
-    ));
-  }}
-
-  function renderStep2(root) {{
-    root.append(
-      el("p", {{ class: "step-kicker", text: "02 / 05" }}),
-      el("h2", {{ class: "step-title", text: "Interests" }})
-    );
-
-    const broadBlock = el("div", {{ class: "block first" }}, el("h3", {{ class: "block-title", text: "Broad subjects" }}));
-    const broadGrid = el("div", {{ class: "topic-grid" }});
-    const broadList = [...schema.broad_interests];
-    const knownBroad = new Set(broadList.map((x) => x.key));
-    for (const k of Object.keys(state.profile.broad_interests || {{}})) {{
-      if (!knownBroad.has(k)) broadList.push({{ key: k, label: prettyTopic(k) }});
-    }}
-    for (const item of broadList) {{
-      const w = Number(state.profile.broad_interests[item.key] || 0);
-      broadGrid.appendChild(makeTopicTile(item.label, w, (nextW) => {{
-        if (nextW === 0) delete state.profile.broad_interests[item.key];
-        else state.profile.broad_interests[item.key] = nextW;
-        renderAll();
-        scheduleValidate();
-      }}));
-    }}
-    broadBlock.appendChild(broadGrid);
-    root.appendChild(broadBlock);
-
-    const specBlock = el("div", {{ class: "block" }}, el("h3", {{ class: "block-title", text: "Specific topics" }}));
-    const activeSpec = Object.entries(state.profile.specific_interests || {{}});
-    if (activeSpec.length) {{
-      const chosenGrid = el("div", {{ class: "topic-grid", style: "margin-bottom:12px;" }});
-      for (const [key, w] of activeSpec) {{
-        chosenGrid.appendChild(makeTopicTile(prettyTopic(key), Number(w), (nextW) => {{
-          if (nextW === 0) delete state.profile.specific_interests[key];
-          else state.profile.specific_interests[key] = nextW;
-          renderAll();
-          scheduleValidate();
-        }}));
-      }}
-      specBlock.appendChild(chosenGrid);
-    }}
-
-    const customInput = el("input", {{ type: "text", placeholder: "Add any topic (e.g. cinema, jazz, urban transit, astronomy, cooking)" }});
-    const addCustom = () => {{
-      const clean = customInput.value.trim().toLowerCase().replace(/\\s+/g, "_");
-      if (!clean) return;
-      state.profile.specific_interests[clean] = 2;
-      customInput.value = "";
-      renderAll();
-      scheduleValidate();
-    }};
-    customInput.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); addCustom(); }} }});
-    specBlock.appendChild(el("div", {{ class: "inline-bar" }}, customInput, el("button", {{ type: "button", class: "btn sm", text: "Add", onclick: addCustom }})));
-
-    for (const grp of schema.specific_groups) {{
-      specBlock.appendChild(el("div", {{ class: "group-sub", text: grp.group }}));
-      const pRow = el("div", {{ class: "chips" }});
-      for (const t of grp.topics) {{
-        const w = Number(state.profile.specific_interests[t.key] || 0);
-        const cls = w > 0 ? "chip selected" : "chip";
-        pRow.appendChild(el("button", {{
-          type: "button",
-          class: cls,
-          onclick: () => {{
-            if (w === 0) state.profile.specific_interests[t.key] = 2;
-            else delete state.profile.specific_interests[t.key];
-            renderAll();
+      const selectedCats = state.profile.local_information.useful_categories || [];
+      const catTags = selectedCats.length ? el("div", {{ class: "tags" }},
+        ...selectedCats.map((k, idx) => el("span", {{ class: "tag" }},
+          localCatLabels.get(k) || k,
+          el("button", {{
+            type: "button",
+            text: "×",
+            onclick: () => {{ state.profile.local_information.useful_categories.splice(idx, 1); render(); scheduleValidate(); }},
+          }})
+        ))
+      ) : null;
+      const catSelect = el("select", {{
+        onchange: (e) => {{
+          const k = e.target.value;
+          if (k && !state.profile.local_information.useful_categories.includes(k)) {{
+            state.profile.local_information.useful_categories.push(k);
+            render();
             scheduleValidate();
-          }},
-        }}, (w === 3 ? "● " : (w > 0 ? "✓ " : "+ ")) + t.label));
-      }}
-      specBlock.appendChild(pRow);
-    }}
-    root.appendChild(specBlock);
-
-    const worldBlock = el("div", {{ class: "block" }}, el("h3", {{ class: "block-title", text: "World news" }}));
-    const wRow = el("div", {{ class: "chips" }});
-    for (const opt of WORLD_LEVELS) {{
-      wRow.appendChild(el("button", {{
-        type: "button",
-        class: "chip" + (state.profile.world_news_appetite === opt.v ? " selected" : ""),
-        text: opt.label,
-        onclick: () => {{ state.profile.world_news_appetite = opt.v; renderAll(); scheduleValidate(); }},
-      }}));
-    }}
-    worldBlock.appendChild(wRow);
-    root.appendChild(worldBlock);
-
-    const exBlock = el("div", {{ class: "block" }}, el("h3", {{ class: "block-title", text: "Exclusions" }}));
-    const exSet = new Set(state.profile.exclusions || []);
-    const exAll = [...new Set([...schema.exclusions, ...exSet])];
-    const exRow = el("div", {{ class: "chips" }});
-    for (const term of exAll) {{
-      const on = exSet.has(term);
-      exRow.appendChild(el("button", {{
-        type: "button",
-        class: "chip" + (on ? " selected" : ""),
-        text: (on ? "× " : "+ ") + term,
-        onclick: () => {{
-          if (on) exSet.delete(term);
-          else exSet.add(term);
-          state.profile.exclusions = [...exSet];
-          renderAll();
-          scheduleValidate();
-        }},
-      }}));
-    }}
-    exBlock.appendChild(exRow);
-    const exInput = el("input", {{ type: "text", placeholder: "Block another word or phrase" }});
-    const addEx = () => {{
-      const val = exInput.value.trim();
-      if (!val) return;
-      if (!state.profile.exclusions.includes(val)) state.profile.exclusions.push(val);
-      exInput.value = "";
-      renderAll();
-      scheduleValidate();
-    }};
-    exInput.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); addEx(); }} }});
-    exBlock.appendChild(el("div", {{ class: "inline-bar" }}, exInput, el("button", {{ type: "button", class: "btn sm", text: "Block", onclick: addEx }})));
-    root.appendChild(exBlock);
-  }}
-
-  function renderStep3(root) {{
-    root.append(
-      el("p", {{ class: "step-kicker", text: "03 / 05" }}),
-      el("h2", {{ class: "step-title", text: "Local news" }})
-    );
-
-    const modeBlock = el("div", {{ class: "block first" }});
-    const grid = el("div", {{ class: "grid-2" }});
-    const curPolicy = state.profile.local_information.policy || "none";
-    for (const m of LOCAL_MODES) {{
-      const selected = curPolicy === m.policy;
-      grid.appendChild(el("button", {{
-        type: "button",
-        class: "choice-card" + (selected ? " selected" : ""),
-        onclick: () => {{
-          state.profile.local_information.policy = m.policy;
-          state.profile.local_information.appetite = m.appetite;
-          renderAll();
-          scheduleValidate();
-        }},
-      }},
-        el("strong", {{ text: m.title }}),
-        el("span", {{ class: "desc", text: m.desc }})
-      ));
-    }}
-    modeBlock.appendChild(grid);
-    root.appendChild(modeBlock);
-
-    if (curPolicy !== "none") {{
-      root.appendChild(el("div", {{ class: "block row-2" }},
-        makeText("City", state.profile.city || "", "e.g. Lisbon, Kyoto, Prishtina", (v) => {{ state.profile.city = v; }}),
-        makeText("Country or region", state.profile.country_region === "World" ? "" : state.profile.country_region, "e.g. Portugal, Japan, Kosovo", (v) => {{ state.profile.country_region = v.trim() || "World"; }})
-      ));
-
-      root.appendChild(el("div", {{ class: "block" }},
-        makeText("Nearby regions", (state.profile.nearby_regions || []).join(", "), "e.g. Iberia, Balkans, Kansai", (v) => {{
-          state.profile.nearby_regions = v.split(",").map((s) => s.trim()).filter(Boolean);
-        }}, "Optional, comma-separated")
-      ));
-
-      const catBlock = el("div", {{ class: "block" }}, el("h3", {{ class: "block-title", text: "Local categories" }}));
-      const selectedCats = new Set(state.profile.local_information.useful_categories || []);
-      const catRow = el("div", {{ class: "chips" }});
-      for (const cat of schema.local_useful_categories) {{
-        const on = selectedCats.has(cat.key);
-        catRow.appendChild(el("button", {{
-          type: "button",
-          class: "chip" + (on ? " selected" : ""),
-          text: (on ? "✓ " : "+ ") + cat.label,
-          onclick: () => {{
-            if (on) selectedCats.delete(cat.key);
-            else selectedCats.add(cat.key);
-            state.profile.local_information.useful_categories = [...selectedCats];
-            renderAll();
-            scheduleValidate();
-          }},
-        }}));
-      }}
-      catBlock.appendChild(catRow);
-      root.appendChild(catBlock);
-    }}
-  }}
-
-  function renderStep4(root) {{
-    root.append(
-      el("p", {{ class: "step-kicker", text: "04 / 05" }}),
-      el("h2", {{ class: "step-title", text: "Sources" }})
-    );
-
-    const feedPanel = el("div", {{ class: "panel" + (state.feeds.length ? " active" : "") }});
-    feedPanel.appendChild(el("h3", {{ class: "block-title", style: "margin-bottom:10px;", text: "Direct websites & RSS feeds" }}));
-
-    const existingUrls = new Set(state.feeds.map((f) => (f.url || "").trim().toLowerCase()));
-    const starterRow = el("div", {{ class: "chips", style: "margin-bottom:14px;" }});
-    for (const sf of schema.starter_feeds) {{
-      const added = existingUrls.has(sf.url.toLowerCase());
-      starterRow.appendChild(el("button", {{
-        type: "button",
-        class: "chip" + (added ? " selected" : ""),
-        title: sf.blurb,
-        text: (added ? "✓ " : "+ ") + sf.name,
-        onclick: () => {{
-          if (added) {{
-            state.feeds = state.feeds.filter((f) => (f.url || "").trim().toLowerCase() !== sf.url.toLowerCase());
-          }} else {{
-            const copy = Object.assign({{}}, sf);
-            delete copy.blurb;
-            state.feeds.push(copy);
           }}
-          renderAll();
-          scheduleValidate();
+          e.target.value = "";
         }},
-      }}));
-    }}
-    feedPanel.appendChild(starterRow);
+      }}, el("option", {{ value: "", text: "+ Add local category" }}));
+      for (const c of schema.local_categories) {{
+        if (!selectedCats.includes(c.key)) catSelect.appendChild(el("option", {{ value: c.key, text: c.label }}));
+      }}
 
-    if (state.feeds.length) {{
+      rows.push(
+        makeRow("Location", "City and country used to recognize local stories.", null, el("div", {{ class: "grid-2" }}, cityIn, countryIn)),
+        makeRow("Nearby regions", "Optional surrounding region, comma-separated.", nearbyIn),
+        makeRow("Useful local categories", "Civic topics to prioritize when local news is active.", null, el("div", null, catTags, catSelect))
+      );
+    }}
+
+    return el("section", {{ class: "group" }},
+      el("h2", {{ class: "group-title", text: "Local" }}),
+      el("div", {{ class: "rows" }}, ...rows)
+    );
+  }}
+
+  function renderSources() {{
+    const feedList = state.feeds.length ? el("div", {{ class: "feed-list" }}) : null;
+    if (feedList) {{
       state.feeds.forEach((feed, idx) => {{
-        const key = (feed.url || "") + "#" + idx;
-        const isOpen = expandedFeeds.has(key);
-        const item = el("div", {{ class: "feed-item" }});
-        item.appendChild(el("div", {{ class: "feed-summary" }},
-          el("div", {{ class: "feed-info" }},
-            el("strong", {{ text: feed.name || "Untitled feed" }}),
-            el("small", {{ text: (feed.section ? feed.section + " · " : "") + (feed.url || "No URL") }})
-          ),
-          el("div", {{ class: "feed-actions" }},
-            el("button", {{
-              type: "button",
-              class: "btn sm ghost",
-              text: isOpen ? "Hide" : "Options",
-              onclick: () => {{
-                if (isOpen) expandedFeeds.delete(key);
-                else expandedFeeds.add(key);
-                renderAll();
-              }},
-            }}),
-            el("button", {{
-              type: "button",
-              class: "btn sm ghost",
-              text: "Remove",
-              onclick: () => {{
-                state.feeds.splice(idx, 1);
-                renderAll();
-                scheduleValidate();
-              }},
-            }})
+        const editKey = idx + ":" + (feed.url || "");
+        const open = editingFeeds.has(editKey);
+        const row = el("div", {{ class: "feed-row" }},
+          el("div", {{ class: "feed-head" }},
+            el("div", {{ class: "feed-meta" }},
+              el("strong", {{ text: feed.name || "Untitled feed" }}),
+              el("span", {{ text: (feed.section ? feed.section + " · " : "") + (feed.url || "") }})
+            ),
+            el("div", {{ class: "row-ctrl" }},
+              el("button", {{
+                type: "button",
+                class: "btn text",
+                text: open ? "Done" : "Edit",
+                onclick: () => {{
+                  if (open) editingFeeds.delete(editKey);
+                  else editingFeeds.add(editKey);
+                  render();
+                }},
+              }}),
+              el("button", {{
+                type: "button",
+                class: "btn text",
+                text: "Remove",
+                onclick: () => {{ state.feeds.splice(idx, 1); render(); scheduleValidate(); }},
+              }})
+            )
           )
-        ));
-        if (isOpen) {{
-          item.appendChild(el("div", {{ class: "feed-details" }},
-            el("div", {{ class: "row-2" }},
-              makeText("Name", feed.name || "", "Publication", (v) => {{ feed.name = v; }}),
-              makeText("Feed URL", feed.url || "", "https://example.org/rss.xml", (v) => {{ feed.url = v; }})
-            ),
-            el("div", {{ class: "row-3", style: "margin-top:10px;" }},
-              makeText("Section", feed.section || "", "World, Culture, Local", (v) => {{ feed.section = v; }}),
-              makeText("Language", feed.language || "", "en", (v) => {{ feed.language = v; }}),
-              makeNum("Priority (0–3)", feed.priority ?? 1, 0, 3, (v) => {{ feed.priority = v; }})
-            ),
-            makeCheck("Fetch full article page (for teaser-only feeds)", Boolean(feed.extract_linked_pages), (checked) => {{
-              feed.extract_linked_pages = checked;
-            }})
+        );
+        if (open) {{
+          const extBox = el("input", {{ type: "checkbox", checked: Boolean(feed.extract_linked_pages) }});
+          extBox.addEventListener("change", () => {{ feed.extract_linked_pages = extBox.checked; scheduleValidate(); }});
+          row.appendChild(el("div", {{ class: "feed-edit" }},
+            miniText("Name", feed.name || "", (v) => {{ feed.name = v; }}),
+            miniText("Section", feed.section || "", (v) => {{ feed.section = v; }}),
+            miniText("Language", feed.language || "", (v) => {{ feed.language = v; }}),
+            miniNum("Priority (0–3)", feed.priority ?? 1, 0, 3, (v) => {{ feed.priority = v; }}),
+            el("label", {{ style: "grid-column:1 / -1;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);" }},
+              extBox, "Fetch full linked article page (for teaser-only feeds)"
+            )
           ));
         }}
-        feedPanel.appendChild(item);
+        feedList.appendChild(row);
       }});
     }}
 
-    const urlIn = el("input", {{ type: "url", placeholder: "Paste any RSS or Atom URL (https://...)" }});
-    const nameIn = el("input", {{ type: "text", placeholder: "Publication name (optional)" }});
+    const urlIn = el("input", {{ type: "url", placeholder: "Paste an RSS or Atom feed URL..." }});
     const doAddFeed = () => {{
       const u = urlIn.value.trim();
       if (!u) return;
       state.feeds.push({{
         id: "",
-        name: nameIn.value.trim() || u.replace(/^https?:\\/\\//, "").split("/")[0],
+        name: u.replace(/^https?:\\/\\//, "").split("/")[0].replace(/^www\\./, ""),
         url: u,
         language: state.edition.language || "en",
         section: "",
@@ -2124,23 +1706,22 @@ input[type="checkbox"] {{
         extract_linked_pages: false,
         trusted_image_hosts: [],
       }});
-      nameIn.value = "";
       urlIn.value = "";
-      renderAll();
+      render();
       scheduleValidate();
     }};
     urlIn.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); doAddFeed(); }} }});
 
-    const opmlInput = el("input", {{ type: "file", accept: ".opml,.xml,text/xml,application/xml", style: "display:none;" }});
-    opmlInput.addEventListener("change", async (event) => {{
-      const file = event.target.files && event.target.files[0];
+    const opmlIn = el("input", {{ type: "file", accept: ".opml,.xml,text/xml,application/xml", style: "display:none;" }});
+    opmlIn.addEventListener("change", async (e) => {{
+      const file = e.target.files && e.target.files[0];
       if (!file) return;
       const text = await file.text();
-      event.target.value = "";
+      e.target.value = "";
       const res = await postJson("/api/parse-opml", {{ opml: text, default_language: state.edition.language || "" }});
       if (!res.ok) {{
-        validationError = "OPML import failed: " + res.error;
-        renderPreview();
+        lastError = res.error || "OPML import failed.";
+        renderStatus();
         return;
       }}
       const seen = new Set(state.feeds.map((f) => (f.url || "").trim().toLowerCase()));
@@ -2150,270 +1731,278 @@ input[type="checkbox"] {{
         seen.add(k);
         state.feeds.push(f);
       }}
-      renderAll();
+      render();
       scheduleValidate();
     }});
 
-    feedPanel.append(
-      el("div", {{ class: "row-2", style: "margin-top:14px;" }}, urlIn, nameIn),
-      el("div", {{ style: "display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;" }},
-        el("button", {{ type: "button", class: "btn sm", text: "+ Add feed", onclick: doAddFeed }}),
-        el("label", {{ class: "btn sm ghost", style: "cursor:pointer;" }}, "Import OPML", opmlInput)
-      )
-    );
-    root.appendChild(feedPanel);
+    const existingUrls = new Set(state.feeds.map((f) => (f.url || "").trim().toLowerCase()));
+    const availStarters = schema.starter_feeds.filter((f) => !existingUrls.has(f.url.toLowerCase()));
+    const starterPicker = (showStarterFeeds && availStarters.length) ? el("div", {{ class: "picker-box" }},
+      ...availStarters.map((sf) => el("button", {{
+        type: "button",
+        class: "pick-btn",
+        text: "+ " + sf.name,
+        onclick: () => {{ state.feeds.push(Object.assign({{}}, sf)); render(); scheduleValidate(); }},
+      }}))
+    ) : null;
 
-    const kagiOn = Boolean(state.providers.kagi.enabled);
-    const kagiPanel = makeTogglePanel(
-      "Kagi News briefs",
-      "Curated multi-source daily summaries (optional, noncommercial).",
-      kagiOn,
-      (on) => {{ state.providers.kagi.enabled = on; renderAll(); scheduleValidate(); }}
-    );
-    if (kagiOn) {{
-      const kBody = el("div", {{ class: "panel-body" }});
-      const kSet = new Set(state.providers.kagi.categories || []);
-      const kRow = el("div", {{ class: "chips" }});
+    // Kagi News sub-row (only visible when enabled)
+    let kagiSub = null;
+    if (state.providers.kagi.enabled) {{
+      const cats = state.providers.kagi.categories || [];
+      const kTags = el("div", {{ class: "tags" }},
+        ...cats.map((c, idx) => el("span", {{ class: "tag" }},
+          kagiLabels.get(c) || c,
+          cats.length > 1 ? el("button", {{
+            type: "button",
+            text: "×",
+            onclick: () => {{ state.providers.kagi.categories.splice(idx, 1); render(); scheduleValidate(); }},
+          }}) : null
+        ))
+      );
+      const kSelect = el("select", {{
+        onchange: (e) => {{
+          const c = e.target.value;
+          if (c && !state.providers.kagi.categories.includes(c)) {{
+            state.providers.kagi.categories.push(c);
+            render();
+            scheduleValidate();
+          }}
+          e.target.value = "";
+        }},
+      }}, el("option", {{ value: "", text: "+ Add category" }}));
       for (const c of schema.kagi_categories) {{
-        const on = kSet.has(c.id);
-        kRow.appendChild(el("button", {{
-          type: "button",
-          class: "chip" + (on ? " selected" : ""),
-          text: (on ? "✓ " : "+ ") + c.label,
-          onclick: () => {{
-            if (on && kSet.size > 1) kSet.delete(c.id);
-            else kSet.add(c.id);
-            state.providers.kagi.categories = [...kSet];
-            renderAll();
-            scheduleValidate();
-          }},
-        }}));
+        if (!cats.includes(c.id)) kSelect.appendChild(el("option", {{ value: c.id, text: c.label }}));
       }}
-      const extras = (state.providers.kagi.categories || []).filter((c) => !schema.kagi_categories.some((x) => x.id === c));
-      for (const custom of extras) {{
-        kRow.appendChild(el("button", {{
-          type: "button",
-          class: "chip selected",
-          text: "× " + custom,
-          onclick: () => {{
-            state.providers.kagi.categories = state.providers.kagi.categories.filter((x) => x !== custom);
-            renderAll();
+      const kCustom = el("input", {{ type: "text", placeholder: "Or custom feed (e.g. kosovo, japan)...", style: "max-width:220px;" }});
+      kCustom.addEventListener("keydown", (e) => {{
+        if (e.key === "Enter") {{
+          e.preventDefault();
+          const v = kCustom.value.trim().toLowerCase();
+          if (v && !state.providers.kagi.categories.includes(v)) {{
+            state.providers.kagi.categories.push(v);
+            kCustom.value = "";
+            render();
             scheduleValidate();
-          }},
-        }}));
-      }}
-      const extraCat = el("input", {{ type: "text", placeholder: "Other Kagi feed (e.g. kosovo, japan, sports, art)" }});
-      const addKCat = () => {{
-        const val = extraCat.value.trim().toLowerCase();
-        if (!val) return;
-        if (!state.providers.kagi.categories.includes(val)) state.providers.kagi.categories.push(val);
-        extraCat.value = "";
-        renderAll();
-        scheduleValidate();
-      }};
-      extraCat.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); addKCat(); }} }});
-      kBody.append(kRow, el("div", {{ class: "inline-bar" }}, extraCat, el("button", {{ type: "button", class: "btn sm", text: "Add", onclick: addKCat }})));
-      kagiPanel.appendChild(kBody);
+          }}
+        }}
+      }});
+      kagiSub = el("div", {{ class: "row-indent" }}, kTags, el("div", {{ class: "inline-add" }}, kSelect, kCustom));
     }}
-    root.appendChild(kagiPanel);
 
-    const resOn = Boolean(state.providers.research.enabled);
-    const resPanel = makeTogglePanel(
-      "Research & publications",
-      "Academic abstracts and releases matched to your interests.",
-      resOn,
-      (on) => {{ state.providers.research.enabled = on; renderAll(); scheduleValidate(); }}
-    );
-    if (resOn) {{
-      const rBody = el("div", {{ class: "panel-body" }});
-      const rSet = new Set(state.providers.research.sources || []);
-      const rRow = el("div", {{ class: "chips" }});
-      for (const s of schema.research_sources) {{
-        const on = rSet.has(s.id);
-        rRow.appendChild(el("button", {{
-          type: "button",
-          class: "chip" + (on ? " selected" : ""),
-          text: (on ? "✓ " : "+ ") + s.label,
-          onclick: () => {{
-            if (on && rSet.size > 1) rSet.delete(s.id);
-            else rSet.add(s.id);
-            state.providers.research.sources = [...rSet];
-            renderAll();
+    // Research sub-row (only visible when enabled)
+    let resSub = null;
+    if (state.providers.research.enabled) {{
+      const srcs = state.providers.research.sources || [];
+      const rTags = el("div", {{ class: "tags" }},
+        ...srcs.map((s, idx) => el("span", {{ class: "tag" }},
+          resLabels.get(s) || s,
+          srcs.length > 1 ? el("button", {{
+            type: "button",
+            text: "×",
+            onclick: () => {{ state.providers.research.sources.splice(idx, 1); render(); scheduleValidate(); }},
+          }}) : null
+        ))
+      );
+      const rSelect = el("select", {{
+        onchange: (e) => {{
+          const s = e.target.value;
+          if (s && !state.providers.research.sources.includes(s)) {{
+            state.providers.research.sources.push(s);
+            render();
             scheduleValidate();
-          }},
-        }}));
+          }}
+          e.target.value = "";
+        }},
+      }}, el("option", {{ value: "", text: "+ Add archive" }}));
+      for (const s of schema.research_sources) {{
+        if (!srcs.includes(s.id)) rSelect.appendChild(el("option", {{ value: s.id, text: s.label }}));
       }}
-      rBody.append(
-        rRow,
-        el("div", {{ style: "max-width:200px;margin-top:12px;" }},
-          makeNum("Recency window (days)", state.providers.research.window_days || 14, 1, 90, (v) => {{ state.providers.research.window_days = v; }})
+      const winIn = el("input", {{
+        type: "number",
+        class: "input-num",
+        min: "1",
+        max: "90",
+        value: String(state.providers.research.window_days || 14),
+        oninput: (e) => {{ state.providers.research.window_days = Number(e.target.value); scheduleValidate(); }},
+      }});
+      resSub = el("div", {{ class: "row-indent" }},
+        rTags,
+        el("div", {{ class: "inline-add" }},
+          rSelect,
+          el("span", {{ style: "font-size:12px;color:var(--muted);margin-left:auto;", text: "Lookback days" }}),
+          winIn
         )
       );
-      resPanel.appendChild(rBody);
     }}
-    root.appendChild(resPanel);
-  }}
 
-  function renderStep5(root) {{
-    root.append(
-      el("p", {{ class: "step-kicker", text: "05 / 05" }}),
-      el("h2", {{ class: "step-title", text: "Cover & delivery" }})
-    );
-
-    const coverBlock = el("div", {{ class: "block first" }}, el("h3", {{ class: "block-title", text: "Cover" }}));
-    const cGrid = el("div", {{ class: "grid-2" }});
-    const activeCover = (state.edition.cover_style === "none") ? "none" : "aperture";
-    const coverDefs = [
-      {{ id: "aperture", name: "Poster" }},
-      {{ id: "none", name: "Minimal" }},
-    ];
-    for (const c of coverDefs) {{
-      const selected = activeCover === c.id;
-      let box;
-      if (c.id === "none") {{
-        box = el("div", {{ class: "cover-box text-only" }},
-          el("div", {{ class: "t-name", text: (state.edition.title || "agu").trim() || "agu" }})
-        );
-      }} else {{
-        const img = el("img", {{ alt: "agu poster cover" }});
-        img.src = coverSrcFor("aperture");
-        img.onerror = () => {{ if (initialCovers.aperture) img.src = initialCovers.aperture; }};
-        box = el("div", {{ class: "cover-box" }}, img);
-      }}
-      cGrid.appendChild(el("button", {{
-        type: "button",
-        class: "cover-card" + (selected ? " selected" : ""),
-        onclick: () => {{ state.edition.cover_style = c.id; liveCoverKey = ""; renderAll(); scheduleValidate(); }},
-      }}, box, el("strong", {{ text: c.name }})));
-    }}
-    coverBlock.append(
-      cGrid,
-      el("div", {{ style: "margin-top:8px;" }},
-        makeCheck("Embed article photos", Boolean(state.edition.fetch_images), (v) => {{ state.edition.fetch_images = v; }}),
-        makeCheck("Convert photos to grayscale", Boolean(state.edition.grayscale_images), (v) => {{ state.edition.grayscale_images = v; }})
+    return el("section", {{ class: "group" }},
+      el("h2", {{ class: "group-title", text: "Sources" }}),
+      el("div", {{ class: "rows" }},
+        makeRow(
+          "Websites & RSS feeds",
+          "Direct feeds stay fresh right up to morning build time in their original voice.",
+          null,
+          el("div", null,
+            feedList,
+            el("div", {{ class: "inline-add" }},
+              urlIn,
+              el("button", {{ type: "button", class: "btn", text: "Add", onclick: doAddFeed }}),
+              el("label", {{ class: "btn", style: "cursor:pointer;" }}, "Import OPML", opmlIn),
+              availStarters.length ? el("button", {{
+                type: "button",
+                class: "btn text",
+                text: showStarterFeeds ? "Hide examples" : "Examples",
+                onclick: () => {{ showStarterFeeds = !showStarterFeeds; render(); }},
+              }}) : null
+            ),
+            starterPicker
+          )
+        ),
+        makeRow(
+          "Kagi News briefs",
+          "Optional curated multi-source daily summaries. Noncommercial.",
+          makeSwitch(Boolean(state.providers.kagi.enabled), (on) => {{ state.providers.kagi.enabled = on; }}),
+          kagiSub
+        ),
+        makeRow(
+          "Research & publications",
+          "Optional academic abstracts and open-source releases matched to your topics.",
+          makeSwitch(Boolean(state.providers.research.enabled), (on) => {{ state.providers.research.enabled = on; }}),
+          resSub
+        )
       )
     );
-    root.appendChild(coverBlock);
+  }}
 
-    const koboBlock = el("div", {{ class: "block" }});
-    const koboOn = Boolean(state.kobo.enabled);
-    const koboPanel = makeTogglePanel(
-      "Auto-publish to Kobo Sync",
-      "Deliver each build to your Kobo shelf and rotate old unpinned issues.",
-      koboOn,
-      (on) => {{ state.kobo.enabled = on; renderAll(); scheduleValidate(); }}
-    );
-    if (koboOn) {{
-      koboPanel.appendChild(el("div", {{ class: "panel-body row-2" }},
-        makeText("Kobo store folder", state.kobo.state_dir || "var/kobo", "var/kobo", (v) => {{ state.kobo.state_dir = v; }}),
-        makeNum("Keep latest unpinned issues", state.kobo.keep_latest || 14, 1, 365, (v) => {{ state.kobo.keep_latest = v; }}, "Saved collections stay forever")
+  function renderDelivery() {{
+    const basicCover = state.edition.cover_style === "none";
+    const rows = [
+      makeRow(
+        "Basic cover",
+        'Use a plain centered "agu" title page in Inter instead of the morning poster cover.',
+        makeSwitch(basicCover, (on) => {{ state.edition.cover_style = on ? "none" : "aperture"; }})
+      ),
+      makeRow(
+        "Article photos",
+        "Embed selected images from stories inside your EPUB.",
+        makeSwitch(Boolean(state.edition.fetch_images), (on) => {{ state.edition.fetch_images = on; }})
+      ),
+    ];
+
+    if (state.edition.fetch_images) {{
+      rows.push(makeRow(
+        "Grayscale photos",
+        "Convert embedded story photos to monochrome for crisp e-ink rendering.",
+        makeSwitch(Boolean(state.edition.grayscale_images), (on) => {{ state.edition.grayscale_images = on; }})
       ));
     }}
-    koboBlock.appendChild(koboPanel);
-    root.appendChild(koboBlock);
 
-    root.appendChild(el("div", {{ style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;" }},
-      el("button", {{
-        type: "button",
-        class: "btn sm ghost",
-        text: "Download .toml copy",
-        disabled: !lastValidToml,
-        onclick: () => {{
-          if (!lastValidToml) return;
-          const blob = new Blob([lastValidToml], {{ type: "application/toml;charset=utf-8" }});
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = boot.target_name || "agu.toml";
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-        }},
-      }}),
-      el("button", {{
-        type: "button",
-        class: "btn sm ghost",
-        text: "Stop server",
-        onclick: async () => {{
-          await postJson("/api/shutdown", {{}});
-          $("status-box").className = "status-box ok";
-          $("status-box").textContent = "Server stopped. You can close this tab.";
-        }},
-      }})
+    let koboSub = null;
+    if (state.kobo.enabled) {{
+      koboSub = el("div", {{ class: "row-indent grid-2" }},
+        miniText("Kobo store folder", state.kobo.state_dir || "var/kobo", (v) => {{ state.kobo.state_dir = v; }}),
+        miniNum("Keep latest unpinned issues", state.kobo.keep_latest || 14, 1, 365, (v) => {{ state.kobo.keep_latest = v; }})
+      );
+    }}
+    rows.push(makeRow(
+      "Auto-publish to Kobo Sync",
+      "Deliver each morning build to your Kobo shelf and prune old unpinned issues. Editions in Kobo Collections stay forever.",
+      makeSwitch(Boolean(state.kobo.enabled), (on) => {{ state.kobo.enabled = on; }}),
+      koboSub
     ));
 
-    if (savedResult) {{
-      const card = el("div", {{ class: "saved-card" }},
-        el("strong", {{ text: "Saved to " + savedResult.path }})
-      );
-      for (const cmd of [
-        "agu doctor --config " + savedResult.path,
-        "agu build --config " + savedResult.path,
-      ]) {{
-        const copyBtn = el("button", {{
-          type: "button",
-          class: "btn sm",
-          text: "Copy",
-          onclick: async () => {{
-            try {{
-              await navigator.clipboard.writeText(cmd);
-              copyBtn.textContent = "Copied";
-              setTimeout(() => {{ copyBtn.textContent = "Copy"; }}, 1400);
-            }} catch (_) {{}}
-          }},
-        }});
-        card.appendChild(el("div", {{ class: "cmd-row" }}, el("code", {{ text: cmd }}), copyBtn));
-      }}
-      root.appendChild(card);
-    }}
-  }}
-
-  function makeTopicTile(label, weight, onChange) {{
-    const cls = weight === 3 ? "topic-tile core" : (weight > 0 ? "topic-tile on" : "topic-tile");
-    return el("div", {{ class: cls }},
-      el("button", {{
-        type: "button",
-        class: "topic-main",
-        onclick: () => onChange(weight > 0 ? 0 : 2),
-      }},
-        el("span", {{ class: "topic-mark", text: weight > 0 ? "✓" : "" }}),
-        label
-      ),
-      el("button", {{
-        type: "button",
-        class: "core-btn",
-        text: weight === 3 ? "Core" : "Top",
-        title: "Pin as top priority",
-        onclick: () => onChange(weight === 3 ? 2 : 3),
-      }})
+    return el("section", {{ class: "group" }},
+      el("h2", {{ class: "group-title", text: "Delivery" }}),
+      el("div", {{ class: "rows" }}, ...rows)
     );
   }}
 
-  function makeTogglePanel(title, desc, checked, onChange) {{
-    const panel = el("div", {{ class: "panel" + (checked ? " active" : "") }});
-    const inp = el("input", {{ type: "checkbox", checked }});
-    inp.addEventListener("change", () => onChange(inp.checked));
-    panel.appendChild(el("label", {{ class: "toggle-row" }},
-      el("div", null, el("strong", {{ text: title }}), el("span", {{ text: desc }})),
-      el("span", {{ class: "switch" }}, inp, el("span", {{ class: "track" }}))
-    ));
-    return panel;
+  function miniText(label, value, onChange) {{
+    const inp = el("input", {{
+      type: "text",
+      value: value || "",
+      oninput: (e) => {{ onChange(e.target.value); scheduleValidate(); }},
+    }});
+    return el("label", {{ class: "mini-field" }}, label, inp);
   }}
 
-  function makeText(label, value, placeholder, onChange, hint) {{
-    const inp = el("input", {{ type: "text", value: value || "", placeholder: placeholder || "" }});
-    inp.addEventListener("input", () => {{ onChange(inp.value); renderPreview(); scheduleValidate(); }});
-    return el("label", {{ class: "field" }}, label, hint ? el("span", {{ class: "sub", text: hint }}) : null, inp);
+  function miniNum(label, value, min, max, onChange) {{
+    const inp = el("input", {{
+      type: "number",
+      value: String(value),
+      min: String(min),
+      max: String(max),
+      oninput: (e) => {{ onChange(Number(e.target.value)); scheduleValidate(); }},
+    }});
+    return el("label", {{ class: "mini-field" }}, label, inp);
   }}
 
-  function makeNum(label, value, min, max, onChange, hint) {{
-    const inp = el("input", {{ type: "number", value: String(value), min: String(min), max: String(max) }});
-    inp.addEventListener("input", () => {{ onChange(Number(inp.value)); renderPreview(); scheduleValidate(); }});
-    return el("label", {{ class: "field" }}, label, hint ? el("span", {{ class: "sub", text: hint }}) : null, inp);
+  function renderSaved() {{
+    const slot = $("saved-slot");
+    slot.textContent = "";
+    if (!savedResult) return;
+    const box = el("div", {{ class: "saved-box" }},
+      el("strong", {{ text: "Saved to " + savedResult.path }})
+    );
+    for (const cmd of [
+      "agu doctor --config " + savedResult.path,
+      "agu build --config " + savedResult.path,
+    ]) {{
+      const copyBtn = el("button", {{
+        type: "button",
+        class: "btn",
+        text: "Copy",
+        onclick: async () => {{
+          try {{
+            await navigator.clipboard.writeText(cmd);
+            copyBtn.textContent = "Copied";
+            setTimeout(() => {{ copyBtn.textContent = "Copy"; }}, 1400);
+          }} catch (_) {{}}
+        }},
+      }});
+      box.appendChild(el("div", {{ class: "cmd-row" }}, el("code", {{ text: cmd }}), copyBtn));
+    }}
+    slot.appendChild(box);
   }}
 
-  function makeCheck(label, checked, onChange) {{
-    const inp = el("input", {{ type: "checkbox", checked }});
-    inp.addEventListener("change", () => {{ onChange(inp.checked); renderPreview(); scheduleValidate(); }});
-    return el("label", {{ class: "check-line" }}, inp, label);
+  function renderStatus() {{
+    const bar = $("bar-status");
+    const hasSource = state.feeds.some((f) => (f.url || "").trim())
+      || state.providers.kagi.enabled
+      || state.providers.research.enabled;
+    if (savedResult) {{
+      bar.className = "bar-status ok";
+      bar.textContent = "Saved to " + boot.target_name;
+    }} else if (isValid) {{
+      bar.className = "bar-status ok";
+      bar.textContent = "Valid · ready to save";
+    }} else if (!hasSource) {{
+      bar.className = "bar-status";
+      bar.textContent = "Add a feed or turn on a source to save.";
+    }} else {{
+      bar.className = "bar-status err";
+      bar.textContent = lastError || "Check your settings.";
+    }}
+    $("save-btn").disabled = !isValid;
+    $("download-btn").disabled = !lastToml;
+    $("toml-box").textContent = lastToml;
+    $("toml-box").style.display = showToml ? "block" : "none";
+    $("toml-toggle").textContent = showToml ? "Hide TOML" : "View TOML";
+  }}
+
+  function render() {{
+    const root = $("settings-root");
+    root.textContent = "";
+    root.append(
+      renderReading(),
+      renderInterests(),
+      renderLocal(),
+      renderSources(),
+      renderDelivery()
+    );
+    renderSaved();
+    renderStatus();
   }}
 
   async function postJson(path, payload) {{
@@ -2432,71 +2021,63 @@ input[type="checkbox"] {{
   function scheduleValidate() {{
     savedResult = null;
     clearTimeout(validateTimer);
-    validateTimer = setTimeout(runValidate, 160);
+    validateTimer = setTimeout(runValidate, 150);
   }}
 
   async function runValidate() {{
     const res = await postJson("/api/validate", state);
     if (res.ok) {{
-      isConfigValid = true;
-      validationError = "";
-      lastValidToml = res.toml;
-      $("toml-preview").textContent = res.toml;
+      isValid = true;
+      lastError = "";
+      lastToml = res.toml;
     }} else {{
-      isConfigValid = false;
-      validationError = res.error || "Check your settings.";
-      if (res.toml) $("toml-preview").textContent = res.toml;
+      isValid = false;
+      lastError = res.error || "Invalid configuration";
+      if (res.toml) lastToml = res.toml;
     }}
-    renderNav();
-    renderPreview();
+    renderStatus();
   }}
 
-  async function doSave() {{
+  $("save-btn").addEventListener("click", async () => {{
     const res = await postJson("/api/save", state);
     if (!res.ok) {{
-      isConfigValid = false;
-      validationError = res.error || "Save failed.";
-      renderPreview();
+      isValid = false;
+      lastError = res.error || "Save failed.";
+      renderStatus();
       return;
     }}
     savedResult = res;
-    isConfigValid = true;
-    lastValidToml = res.toml;
-    $("toml-preview").textContent = res.toml;
-    renderAll();
-  }}
-
-  function renderStep() {{
-    const body = $("step-body");
-    body.textContent = "";
-    if (currentStep === 0) renderStep1(body);
-    else if (currentStep === 1) renderStep2(body);
-    else if (currentStep === 2) renderStep3(body);
-    else if (currentStep === 3) renderStep4(body);
-    else renderStep5(body);
-  }}
-
-  function renderAll() {{
-    renderStep();
-    renderNav();
-    renderPreview();
-  }}
-
-  $("prev-btn").addEventListener("click", () => {{
-    if (currentStep > 0) {{ currentStep--; renderAll(); window.scrollTo({{ top: 0, behavior: "smooth" }}); }}
-  }});
-  $("next-btn").addEventListener("click", () => {{
-    if (currentStep < STEPS.length - 1) {{
-      currentStep++;
-      renderAll();
-      window.scrollTo({{ top: 0, behavior: "smooth" }});
-    }} else {{
-      doSave();
-    }}
+    isValid = true;
+    lastToml = res.toml;
+    renderSaved();
+    renderStatus();
   }});
 
-  renderAll();
-  renderCoverStage();
+  $("download-btn").addEventListener("click", () => {{
+    if (!lastToml) return;
+    const blob = new Blob([lastToml], {{ type: "application/toml;charset=utf-8" }});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = boot.target_name || "agu.toml";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }});
+
+  $("toml-toggle").addEventListener("click", () => {{
+    showToml = !showToml;
+    renderStatus();
+    if (showToml) $("toml-box").scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+  }});
+
+  $("stop-btn").addEventListener("click", async () => {{
+    await postJson("/api/shutdown", {{}});
+    $("bar-status").className = "bar-status ok";
+    $("bar-status").textContent = "Server stopped. You can close this tab.";
+    $("save-btn").disabled = true;
+    $("stop-btn").disabled = true;
+  }});
+
+  render();
   runValidate();
 }})();
 </script>
@@ -2544,7 +2125,7 @@ def make_setup_server(
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+                "default-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
             )
             self.end_headers()
             if body:
@@ -2595,12 +2176,9 @@ def make_setup_server(
             return True
 
         def do_GET(self) -> None:
-            parsed = urlsplit(self.path)
-            path = parsed.path
+            path = urlsplit(self.path).path
             if path in {"/", "/index.html"}:
                 state, exists = load_form_state(target, fresh=fresh)
-                ed = state["edition"]
-                covers = _initial_cover_data_uris(ed["title"], int(ed["target_minutes"]), list(ed["languages"]))
                 bootstrap = {
                     "csrf": csrf_token,
                     "target_path": str(target),
@@ -2609,24 +2187,8 @@ def make_setup_server(
                     "fresh": fresh,
                     "state": state,
                     "schema": _schema_payload(),
-                    "covers": covers,
-                    "initial_title": ed["title"],
-                    "initial_minutes": int(ed["target_minutes"]),
-                    "initial_langs": ",".join(list(ed["languages"])[:3]),
                 }
                 self._send(200, _render_setup_html(bootstrap), "text/html; charset=utf-8")
-                return
-            if path == "/api/cover-preview.png":
-                qs = parse_qs(parsed.query)
-                style = (qs.get("style", ["aperture"])[0] or "aperture").strip().lower()
-                title = (qs.get("title", ["agu"])[0] or "agu").strip()[:40]
-                try:
-                    mins = max(1, min(120, int(qs.get("mins", ["11"])[0])))
-                except ValueError:
-                    mins = 11
-                langs_key = (qs.get("langs", ["en"])[0] or "en").strip()[:24]
-                png = _cached_preview_cover_png(style, title, mins, langs_key, date.today().isoformat())
-                self._send(200, png, "image/png")
                 return
             if path == "/api/state":
                 state, exists = load_form_state(target, fresh=fresh)
@@ -2732,10 +2294,10 @@ def run_setup_wizard(
     open_browser: bool = True,
     fresh: bool = False,
 ) -> int:
-    """Launch the localhost Setup Studio, open browser, and serve until stopped."""
+    """Launch the localhost settings page, open browser, and serve until stopped."""
     server, url, _ = make_setup_server(config_path, host=host, port=port, fresh=fresh)
-    mode = "fresh from-zero mode" if fresh else "setup mode"
-    print(f"agu setup studio ({mode}) listening at {url} (loopback only; Ctrl-C or Stop server to exit)", flush=True)
+    mode = "fresh" if fresh else "settings"
+    print(f"agu setup ({mode}) listening at {url} (loopback only; Ctrl-C or Stop server to exit)", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:
