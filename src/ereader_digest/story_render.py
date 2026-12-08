@@ -1,6 +1,7 @@
 """Clean, overfit-free structured Story rendering, math formatting, and profile relevance."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import lru_cache
 import hashlib
@@ -9,7 +10,10 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from lxml import etree, html as lxml_html
+
 from .discovery import Signal, TextIndex, has_term_indexed, profile_topic_matches, terms as profile_terms
+from .extract import estimate_reading_minutes
 from .models import (
     Item,
     PresentationOption,
@@ -73,13 +77,20 @@ _SOURCE_LABELS = {
 _LATEX_SPECIAL_RE = re.compile(r"[\\$]")
 _POINT_LABEL_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9 .%/-]{1,36}):\s+(.+)$", re.S)
 _ABSTRACT_PROVIDERS = frozenset({"arxiv", "pubmed", "openalex", "eric", "plos"})
-_WS_RE = re.compile(r"[ \t]+")
+_WS_RE = re.compile(r"[ \t\r\n]+")
 _PUNCT_BEFORE_RE = re.compile(r" +([,;:!?%])")
 _DOT_BEFORE_RE = re.compile(r" +(\.)(?!\d|\.\.)")
 _OPEN_BRACKET_RE = re.compile(r"([(\[{«]) +")
 _CLOSE_BRACKET_RE = re.compile(r" +([)\]}»])")
 _CURLY_QUOTE_RE = re.compile(r"“ +([^”]+?) *”")
 _TRAILING_MATH_OP = frozenset("+-*/,;:")
+_EMPHASIS = frozenset({"strong", "b", "em", "i"})
+_STRONG_GROUP = frozenset({"strong", "b"})
+_ITALIC_GROUP = frozenset({"em", "i"})
+_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+_PROSE_BLOCKS = _HEADINGS | {"p", "li", "blockquote"}
+_CODE_NOTE = "This article includes a code example in the original source."
+_WORD_CHAR_RE = re.compile(r"[\w\d]", re.UNICODE)
 
 
 @lru_cache(maxsize=512)
@@ -314,35 +325,38 @@ def _plos_attribution(story: Story) -> str:
     return ""
 
 
+def _clean_prose_text(value: str) -> str:
+    """Fix deterministic whitespace and punctuation spacing defects without altering wording."""
+    text = _ZERO_WIDTH_RE.sub("", value)
+    text = _WEIRD_SPACE_RE.sub(" ", text)
+    text = _WS_RE.sub(" ", text)
+    text = _PUNCT_BEFORE_RE.sub(r"\1", text)
+    text = _DOT_BEFORE_RE.sub(r"\1", text)
+    text = _OPEN_BRACKET_RE.sub(r"\1", text)
+    text = _CLOSE_BRACKET_RE.sub(r"\1", text)
+    return _CURLY_QUOTE_RE.sub(lambda m: f"“{m.group(1).strip()}”", text)
+
+
 def _clean_block_string(raw: str) -> str:
-    cleaned = _ZERO_WIDTH_RE.sub("", raw)
-    cleaned = _WEIRD_SPACE_RE.sub(" ", cleaned)
-    cleaned = _DANGLING_CITATION_RE.sub("", cleaned)
-    cleaned = _WS_RE.sub(" ", cleaned)
-    cleaned = _PUNCT_BEFORE_RE.sub(r"\1", cleaned)
-    cleaned = _DOT_BEFORE_RE.sub(r"\1", cleaned)
-    cleaned = _OPEN_BRACKET_RE.sub(r"\1", cleaned)
-    cleaned = _CLOSE_BRACKET_RE.sub(r"\1", cleaned)
-    cleaned = _CURLY_QUOTE_RE.sub(lambda m: f"“{m.group(1).strip()}”", cleaned)
-    return cleaned.strip()
+    return _clean_prose_text(_DANGLING_CITATION_RE.sub("", raw)).strip()
 
 
-def _render_block_text(block: StoryContentBlock, sources: dict[str, Item]) -> str:
+def _validate_citations(block: StoryContentBlock, sources: dict[str, Item]) -> None:
     for citation in block.citations:
         item = sources.get(citation.source_item_key)
         if item is None or not item.canonical_url:
             raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
+
+
+def _render_block_text(block: StoryContentBlock, sources: dict[str, Item]) -> str:
+    _validate_citations(block, sources)
     return _latex_inline_xhtml(_clean_block_string(block.text))
 
 
 def _render_point_xhtml(block: StoryContentBlock, sources: dict[str, Item]) -> str:
-    for citation in block.citations:
-        item = sources.get(citation.source_item_key)
-        if item is None or not item.canonical_url:
-            raise ValueError(f"citation refers to missing source Item: {citation.source_item_key}")
+    _validate_citations(block, sources)
     cleaned = _clean_block_string(block.text)
-    match = _POINT_LABEL_RE.match(cleaned)
-    if match:
+    if match := _POINT_LABEL_RE.match(cleaned):
         label, rest = match.group(1).strip(), match.group(2).strip()
         if label.casefold() not in {"http", "https"} and len(label.split()) <= 4:
             return f"<strong>{_latex_inline_xhtml(label)}:</strong> {_latex_inline_xhtml(rest)}"
@@ -605,12 +619,15 @@ def _date_display(value: str | None, precision: str) -> str | None:
 
 def story_from_signal(signal: Signal, captured_at: datetime) -> Story:
     """Convert a discovery Signal into a canonical Story."""
-    from .kaagu.adapter import canonical_source_url
+    from .kagi import canonical_source_url
 
     source = signal.source.casefold()
     provider = (
         "arxiv" if "arxiv" in source else
         "openalex" if "openalex" in source else
+        "pubmed" if "pubmed" in source else
+        "eric" if source == "eric" else
+        "plos" if "plos" in source else
         "github" if ("github" in source or signal.kind == "release notes") else
         "rss"
     )
@@ -674,3 +691,164 @@ def story_from_signal(signal: Signal, captured_at: datetime) -> Story:
         provenance=(provenance,),
         language=signal.language,
     )
+
+
+def _inside_code(node: lxml_html.HtmlElement) -> bool:
+    return any(anc.tag in {"pre", "code", "kbd", "samp"} for anc in (node, *node.iterancestors()))
+
+
+def _normalize_prose_typography(tree: lxml_html.HtmlElement) -> None:
+    """Remove HTML paste artifacts: empty spans, doubled emphasis, stray spaces, punctuation gaps."""
+    for node in reversed(list(tree.iterdescendants())):
+        if node.getparent() is None or _inside_code(node):
+            continue
+        if node.tag == "span" and not node.attrib:
+            node.drop_tag()
+        elif node.tag in _EMPHASIS:
+            group = _STRONG_GROUP if node.tag in _STRONG_GROUP else _ITALIC_GROUP
+            if any(anc.tag in group for anc in node.iterancestors()) or (
+                not len(node) and not _WORD_CHAR_RE.search(node.text or "")
+            ):
+                node.drop_tag()
+
+    for node in list(tree.iter(*_EMPHASIS)):
+        parent = node.getparent()
+        if parent is None or _inside_code(node):
+            continue
+        if node.text and node.text[0].isspace():
+            stripped = node.text.lstrip()
+            if stripped != node.text:
+                node.text = stripped
+                prev = node.getprevious()
+                if prev is not None:
+                    prev.tail = (prev.tail or "") + " "
+                else:
+                    parent.text = (parent.text or "") + " "
+        if len(node) and node[-1].tail and node[-1].tail[-1].isspace():
+            node[-1].tail = node[-1].tail.rstrip()
+            node.tail = " " + (node.tail or "")
+        elif not len(node) and node.text and node.text[-1].isspace():
+            node.text = node.text.rstrip()
+            node.tail = " " + (node.tail or "")
+
+    for block in tree.iter(*_PROSE_BLOCKS):
+        if _inside_code(block):
+            continue
+        if block.text:
+            block.text = _clean_prose_text(block.text)
+        for child in block.iterdescendants():
+            if child.tag in _PROSE_BLOCKS:
+                continue
+            if child.text and not _inside_code(child):
+                child.text = _clean_prose_text(child.text)
+            parent = child.getparent()
+            if child.tail and (parent is None or not _inside_code(parent)):
+                child.tail = _clean_prose_text(child.tail)
+
+        prev_space = bool(block.text and block.text.endswith(" "))
+        for child in block:
+            if child.tag in _PROSE_BLOCKS or _inside_code(child):
+                prev_space = False
+                continue
+            if prev_space and child.text and child.text.startswith(" "):
+                child.text = child.text.lstrip(" ")
+            if child.text_content().endswith(" ") and child.tail and child.tail.startswith(" "):
+                child.tail = child.tail.lstrip(" ")
+            prev_space = bool(child.tail and child.tail.endswith(" "))
+
+        if not any(child.tag in _PROSE_BLOCKS for child in block):
+            if block.text:
+                block.text = block.text.lstrip()
+            if len(block):
+                if block[-1].tail:
+                    block[-1].tail = block[-1].tail.rstrip()
+            elif block.text:
+                block.text = block.text.rstrip()
+
+
+def morning_item(item: Item) -> Item:
+    """Normalize direct-feed article XHTML for calm morning e-ink reading."""
+    tree = lxml_html.fragment_fromstring(item.body_xhtml, create_parent="div")
+    for paragraph in tree.iter("p", "li"):
+        emphasis = [n for n in paragraph.iterdescendants() if n.tag in _EMPHASIS]
+        outer = [n for n in emphasis if not any(p in emphasis for p in n.iterancestors())]
+        words = len(paragraph.text_content().split())
+        if words >= 24 and sum(len(n.text_content().split()) for n in outer) > words * 0.6:
+            for node in emphasis:
+                node.drop_tag()
+    for node in list(tree.iter(*_EMPHASIS)):
+        if len(node.text_content().split()) >= 24 and not any(p.tag in _HEADINGS for p in node.iterancestors()):
+            node.drop_tag()
+
+    noted = False
+    for code in list(tree.iter("pre")):
+        if code.getparent() is None:
+            continue
+        figure = next((p for p in code.iterancestors() if p.tag == "figure"), None)
+        only_code = figure is not None and not "".join(
+            figure.xpath(".//text()[not(ancestor::pre or ancestor::figcaption)]")
+        ).strip()
+        target = figure if only_code else code
+        if target.getparent() is None:
+            continue
+        prev = target.getprevious()
+        if (prev is not None and prev.tag == "p" and len(prev.text_content().split()) <= 60
+                and re.match(r"(?:the following code|here is (?:a |the )?code example)\b", prev.text_content(), re.I)):
+            prev.drop_tree()
+        if not noted:
+            note = lxml_html.Element("p", {"class": "code-note"})
+            note.text = _CODE_NOTE
+            target.addprevious(note)
+            noted = True
+        target.drop_tree()
+
+    if len(tree) >= 2 and tree[-1].tag == tree[-2].tag == "p":
+        last, prev = tree[-1], tree[-2]
+        links = last.findall("a")
+        prompt = re.search(r"For (?:more|additional) information\b[^.!?]*, visit:\s*$", prev.text or "", re.I)
+        if len(links) == 1 and last.text_content().strip() == links[0].get("href") and prompt and not len(prev):
+            prev.text = (prev.text or "")[:prompt.start()].rstrip()
+            last.drop_tree()
+
+    for link in list(tree.iter("a")):
+        label = " ".join(link.text_content().split())
+        parent = link.getparent()
+        href = link.get("href", "")
+        heading = any(p.tag in _HEADINGS for p in link.iterancestors())
+        standalone = parent.tag in {"p", "div"} | _HEADINGS and parent.text_content().strip() == label
+        if label.lower() in {"#", "¶", "permalink"}:
+            link.drop_tree()
+        elif standalone and label.lower() in {"back to top", "read more", "continue reading", "next", "previous"}:
+            parent.drop_tree()
+        elif not heading and (
+            (href.startswith("mailto:") and "@" in label)
+            or (re.search(r"\b(?:form|register|registration|rsvp)\b", label, re.I)
+                and re.search(r"\b(?:register|registration|rsvp)\b", parent.text_content(), re.I))
+        ):
+            continue
+        else:
+            if label.lower() in {"here", "this link"}:
+                link.clear(keep_tail=True)
+                link.text = "in the original source"
+            link.drop_tag()
+
+    _normalize_prose_typography(tree)
+    for node in reversed(list(tree.iterdescendants())):
+        if node.tag not in {"br", "hr"} and not node.text_content().strip() and not len(node):
+            node.drop_tree()
+    while len(tree) and tree[0].tag == "br" and not (tree.text or "").strip():
+        tail = tree[0].tail or ""
+        tree.remove(tree[0])
+        tree.text = (tree.text or "") + tail
+    while len(tree) and tree[-1].tag == "br" and not (tree[-1].tail or "").strip():
+        tree.remove(tree[-1])
+    norm_title = " ".join(item.title.split()).casefold()
+    if norm_title and len(tree):
+        for lead_idx in range(min(2, len(tree))):
+            node = tree[lead_idx]
+            if node.tag in _HEADINGS and " ".join(node.text_content().split()).casefold() == norm_title:
+                node.drop_tree()
+                break
+    body = html.escape(tree.text or "") + "".join(etree.tostring(n, encoding="unicode", method="xml") for n in tree)
+    caption = html.escape(item.image.caption) if item.image and item.image.data else ""
+    return replace(item, body_xhtml=body, estimated_reading_minutes=estimate_reading_minutes(body + " " + caption))

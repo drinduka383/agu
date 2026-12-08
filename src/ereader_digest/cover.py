@@ -1,17 +1,8 @@
-"""Editorial e-ink cover generation for agu (Kobo Sync & preview).
+"""Editorial e-ink poster cover generation for agu (EPUB & Kobo Sync).
 
-Primary style (``aperture``):
-    Flat matte monochrome upper field overlaid with full 15 m NASA SRTM
-    topographic contours of the Prishtina basin (75 m index ridges emphasized
-    for 16-level e-ink contrast), full-width oversized ``agu`` poster
-    wordmark, optically centered ``Morning Edition`` / ``No. XXX`` lockup, and
-    an unruled pure-white Japanese *obi* band with balanced Swiss-poster
-    typography and an upright date column (zero gradients).
-
-Alternate / fallback style (``broadsheet``):
-    Asymmetric Swiss-Japanese editorial serif broadsheet with a double-ruled
-    *daisen* title cartouche, 1-bit dithered newsprint toner mist, and a
-    calibrated right-hand issue index column.
+Renders the ``aperture`` poster cover: flat matte monochrome upper field with
+15 m NASA SRTM topographic contours, oversized ``agu`` wordmark, optically
+centered ``Morning Edition`` / ``No. XXX`` lockup, and a pure-white *obi* band.
 """
 from __future__ import annotations
 
@@ -29,7 +20,7 @@ import zipfile
 
 from PIL import Image, ImageDraw, ImageFont
 
-COVER_STYLES = ("aperture", "broadsheet")
+COVER_STYLES = ("aperture",)
 
 _MONTHS_FULL = (
     "January", "February", "March", "April", "May", "June",
@@ -131,48 +122,6 @@ _SANS_REGULAR_CANDIDATES = (
     "C:/Windows/Fonts/arial.ttf",
     "C:/Windows/Fonts/segoeui.ttf",
 )
-_MONO_BOLD_CANDIDATES = (
-    "/usr/share/fonts/truetype/ibm-plex/IBMPlexMono-SemiBold.ttf",
-    "/usr/share/fonts/truetype/ibm-plex/IBMPlexMono-Medium.ttf",
-    "/usr/share/fonts/opentype/ibm-plex/IBMPlexMono-SemiBold.otf",
-    "/usr/share/fonts/opentype/ibm-plex/IBMPlexMono-Medium.otf",
-    "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-SemiBold.ttf",
-    "/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-    "/System/Library/Fonts/Menlo.ttc",
-    "C:/Windows/Fonts/consolab.ttf",
-    "C:/Windows/Fonts/CascadiaMono.ttf",
-)
-_MONO_REGULAR_CANDIDATES = (
-    "/usr/share/fonts/truetype/ibm-plex/IBMPlexMono-Regular.ttf",
-    "/usr/share/fonts/opentype/ibm-plex/IBMPlexMono-Regular.otf",
-    "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    "/System/Library/Fonts/Menlo.ttc",
-    "C:/Windows/Fonts/consola.ttf",
-    "C:/Windows/Fonts/CascadiaMono.ttf",
-)
-_SERIF_BOLD_CANDIDATES = (
-    "/usr/share/fonts/truetype/ibm-plex/IBMPlexSerif-Bold.ttf",
-    "/usr/share/fonts/opentype/ibm-plex/IBMPlexSerif-Bold.otf",
-    "/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-    "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
-    "C:/Windows/Fonts/georgiab.ttf",
-    "C:/Windows/Fonts/timesbd.ttf",
-)
-_SERIF_REGULAR_CANDIDATES = (
-    "/usr/share/fonts/truetype/ibm-plex/IBMPlexSerif-Regular.ttf",
-    "/usr/share/fonts/opentype/ibm-plex/IBMPlexSerif-Regular.otf",
-    "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-    "/System/Library/Fonts/Supplemental/Georgia.ttf",
-    "C:/Windows/Fonts/georgia.ttf",
-    "C:/Windows/Fonts/times.ttf",
-)
 
 _MINUTES_RE = re.compile(r"~?\s*(\d+)\s*min\b", re.IGNORECASE)
 
@@ -201,13 +150,6 @@ def format_display_date(iso_date: str) -> str:
     if parsed is None:
         return iso_date
     return f"{parsed.day} {_MONTHS_FULL[parsed.month - 1]} {parsed.year}"
-
-
-def _format_weekday(iso_date: str) -> str:
-    parsed = _parse_iso_date(iso_date)
-    if parsed is None:
-        return "EDITION"
-    return _WEEKDAYS_UPPER[parsed.weekday()]
 
 
 def _day_of_year(iso_date: str) -> int | None:
@@ -374,39 +316,6 @@ def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont
         except OSError:
             pass
     return ImageFont.load_default()
-
-
-def _text_width(font: ImageFont.FreeTypeFont | ImageFont.ImageFont, text: str, tracking: float = 0.0) -> float:
-    if not text:
-        return 0.0
-    if tracking == 0.0:
-        return float(font.getlength(text))
-    total = sum(float(font.getlength(ch)) for ch in text)
-    return total + tracking * max(0, len(text) - 1)
-
-
-def _draw_tracked_text(
-    draw: ImageDraw.ImageDraw,
-    xy: tuple[float, float],
-    text: str,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    fill: int,
-    *,
-    tracking: float = 0.0,
-    anchor_right: bool = False,
-) -> float:
-    x, y = xy
-    width = _text_width(font, text, tracking)
-    if anchor_right:
-        x -= width
-    if tracking == 0.0:
-        draw.text((x, y), text, fill=fill, font=font)
-        return width
-    cursor = x
-    for ch in text:
-        draw.text((cursor, y), ch, fill=fill, font=font)
-        cursor += float(font.getlength(ch)) + tracking
-    return width
 
 
 def _wrap_lines(
@@ -844,123 +753,6 @@ def _render_aperture(info: CoverInfo, w: int, h: int) -> Image.Image:
     return canvas
 
 
-def _render_broadsheet(info: CoverInfo, w: int, h: int) -> Image.Image:
-    """Render serif + 1-bit dithered newsprint toner fallback (Pin 2 / Pin 6 balance)."""
-    u = min(float(w), float(h) * 0.75)
-    canvas = Image.new("L", (w, h), 248)
-
-    pad_x = max(8, round(w * 0.056))
-    pad_y = max(8, round(h * 0.045))
-    right_col_w = round(w * 0.29)
-    split_x = w - pad_x - right_col_w
-    left_w = split_x - pad_x - max(8, round(w * 0.036))
-
-    # 1. Tactile 1-bit Floyd-Steinberg newsprint toner mist in lower-middle left field
-    # Render at coarse newsprint dot pitch (target ~2px toner dots at 300 PPI) so it stays
-    # visibly printed and tactile on high-DPI e-ink instead of blending into flat gray.
-    mist_x0 = pad_x
-    mist_x1 = max(mist_x0 + 16, split_x - max(8, round(w * 0.036)))
-    mist_y0 = round(h * 0.36)
-    mist_y1 = round(h * 0.78)
-    mw = mist_x1 - mist_x0
-    mh = max(8, mist_y1 - mist_y0)
-    dot_scale = max(1, round(u / 320.0))
-    dw = max(8, mw // dot_scale)
-    dh = max(8, mh // dot_scale)
-
-    ramp = bytearray(dh)
-    for y in range(dh):
-        t = y / float(max(1, dh - 1))
-        density = min(0.84, (t ** 2.6) * 0.82)
-        ramp[y] = max(20, min(255, int(round(255 - density * 231))))
-    mist = Image.frombytes("L", (1, dh), bytes(ramp)).resize((dw, dh), Image.Resampling.NEAREST)
-    dithered_1bit = mist.convert("1", dither=Image.Dither.FLOYDSTEINBERG).convert("L")
-    toner = dithered_1bit.point(lambda v: 24 if v < 128 else 248)
-    if dot_scale > 1:
-        toner = toner.resize((mw, mh), Image.Resampling.NEAREST)
-    canvas.paste(toner, (mist_x0, mist_y0))
-
-    draw = ImageDraw.Draw(canvas)
-    hair = max(1, round(u * 0.0028))
-
-    # 2. Double-ruled serif daisen title cartouche (Pin 2 / Pin 6)
-    box_w = max(60, min(left_w, round(w * 0.42)))
-    box_h = max(46, round(h * 0.21))
-    bx0, by0 = pad_x, pad_y
-    bx1, by1 = bx0 + box_w, by0 + box_h
-    draw.rectangle([bx0, by0, bx1, by1], fill=252, outline=20, width=max(1, round(u * 0.0045)))
-    inset = max(3, round(u * 0.013))
-    draw.rectangle([bx0 + inset, by0 + inset, bx1 - inset, by1 - inset], outline=96, width=hair)
-
-    word_size = max(18, round(u * 0.145))
-    serif_bold = _load_font(_SERIF_BOLD_CANDIDATES, word_size)
-    sub_size = max(7, round(u * 0.028))
-    mono_reg = _load_font(_MONO_REGULAR_CANDIDATES, sub_size)
-
-    inner_x = bx0 + inset + max(6, round(u * 0.032))
-    inner_y = by0 + inset + max(5, round(u * 0.028))
-    draw.text((inner_x, inner_y), "agu", fill=18, font=serif_bold)
-    rule_y = by1 - inset - max(14, round(sub_size * 2.15))
-    draw.line([inner_x, rule_y, bx1 - inset - max(6, round(u * 0.032)), rule_y], fill=135, width=hair)
-    _draw_tracked_text(draw, (inner_x, rule_y + max(3, round(sub_size * 0.48))), "MORNING ED.", mono_reg, 72, tracking=sub_size * 0.08)
-
-    # 3. Bottom-left date & edition meta
-    foot_y = round(h * 0.835)
-    draw.line([pad_x, foot_y, mist_x1, foot_y], fill=24, width=max(1, round(u * 0.0035)))
-    day_size = max(10, round(u * 0.052))
-    serif_day = _load_font(_SERIF_BOLD_CANDIDATES, day_size)
-    draw.text((pad_x, foot_y + max(6, round(u * 0.025))), format_display_date(info.issue_date), fill=18, font=serif_day)
-
-    meta_parts = [_format_weekday(info.issue_date)]
-    if info.reading_minutes:
-        meta_parts.append(f"~{info.reading_minutes} MIN")
-    if len(info.languages) > 1:
-        meta_parts.append(" / ".join(lang.upper() for lang in info.languages[:2]))
-    meta_size = max(7, round(u * 0.026))
-    mono_meta = _load_font(_MONO_REGULAR_CANDIDATES, meta_size)
-    _draw_tracked_text(
-        draw,
-        (pad_x, foot_y + max(6, round(u * 0.025)) + round(day_size * 1.45)),
-        " · ".join(meta_parts),
-        mono_meta,
-        74,
-        tracking=meta_size * 0.07,
-    )
-
-    # 4. Calibrated right-hand index column (Pin 2 asymmetric balance)
-    draw.line([split_x, pad_y, split_x, h - pad_y], fill=40, width=hair)
-    rx = split_x + max(7, round(w * 0.03))
-    r_max_w = max(28.0, float(w - pad_x - rx))
-    _draw_tracked_text(draw, (rx, pad_y), f"INDEX · {info.story_count:02d}", mono_meta, 86, tracking=meta_size * 0.08)
-    top_sep_y = pad_y + round(meta_size * 1.9)
-    draw.line([rx, top_sep_y, w - pad_x, top_sep_y], fill=150, width=hair)
-
-    items = list(info.sections[:5])
-    if not items and info.lead_headline:
-        items = [("Morning", info.reading_minutes or 10)]
-    sec_font = _load_font(_SANS_BOLD_CANDIDATES, max(8, round(u * 0.031)))
-    num_font = _load_font(_MONO_REGULAR_CANDIDATES, max(7, round(u * 0.024)))
-    if items:
-        avail_top = top_sep_y + round(h * 0.06)
-        avail_bot = h - pad_y - round(meta_size * 2.5)
-        step = max(round(u * 0.085), (avail_bot - avail_top) // max(1, len(items)))
-        iy = avail_top + max(0, (avail_bot - avail_top - step * len(items)) // 2)
-        for idx, (sec_name, mins) in enumerate(items, start=1):
-            _draw_tracked_text(draw, (rx, iy), f"{idx:02d} · {mins}M", num_font, 102, tracking=0.5)
-            short_sec = _wrap_lines(sec_name, sec_font, r_max_w, 1)
-            if short_sec:
-                draw.text((rx, iy + round(meta_size * 1.3)), short_sec[0], fill=20, font=sec_font)
-            iy += step
-
-    bot_sep_y = h - pad_y - round(meta_size * 2.0)
-    draw.line([rx, bot_sep_y, w - pad_x, bot_sep_y], fill=150, width=hair)
-    doy = _day_of_year(info.issue_date)
-    issue_tag = f"NO. {doy:03d}" if doy is not None else "AGU"
-    _draw_tracked_text(draw, (rx, bot_sep_y + max(4, round(meta_size * 0.55))), issue_tag, mono_meta, 56, tracking=meta_size * 0.08)
-
-    return canvas
-
-
 def _render_cover_image(
     info: CoverInfo,
     width: int,
@@ -968,17 +760,9 @@ def _render_cover_image(
     *,
     style: str = "aperture",
 ) -> Image.Image:
+    del style
     w = max(80, min(1600, int(width)))
     h = max(100, min(2000, int(height)))
-    chosen = (style or "aperture").strip().lower()
-    if chosen not in COVER_STYLES:
-        chosen = "aperture"
-    # Automatic serif broadsheet fallback if no TrueType sans-serif font exists
-    if chosen == "aperture" and _find_font_path(_SANS_BOLD_CANDIDATES) is None and _find_font_path(_SERIF_BOLD_CANDIDATES) is not None:
-        chosen = "broadsheet"
-
-    if chosen == "broadsheet":
-        return _render_broadsheet(info, w, h).convert("L")
     return _render_aperture(info, w, h).convert("L")
 
 

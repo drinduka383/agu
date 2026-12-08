@@ -24,14 +24,12 @@ dev = ["pytest>=8,<9"]
 [project.scripts]
 agu = "ereader_digest.agu_cli:main"
 agu-kobo = "ereader_digest.kobo_sync:main"
-ereader-digest = "ereader_digest.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
 "ereader_digest" = ["assets/*.json", "assets/setup/*"]
-"ereader_digest.kaagu" = ["*.toml"]
 
 [tool.pytest.ini_options]
 addopts = "-q"

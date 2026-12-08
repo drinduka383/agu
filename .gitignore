@@ -28,11 +28,7 @@ secrets.*
 # Only reviewed, shareable example configurations belong in Git.
 /config/*
 !/config/agu.example.toml
-!/config/example.toml
-!/config/editorial-example.toml
 !/config/alpha-prishtina.toml
-!/config/alpha-mostar.toml
-!/config/kaagu-supplemental.toml
 # Local database files, including SQLite journal/WAL/SHM companions.
 *.db
 *.db-*

@@ -121,22 +121,17 @@ def test_extract_cover_info_reads_bilingual_epub_metadata(tmp_path: Path) -> Non
     assert "Tendon-driven finger exoskeleton" in desc
 
 
-def test_render_cover_aperture_and_broadsheet_sizes(tmp_path: Path) -> None:
+def test_render_cover_aperture_sizes(tmp_path: Path) -> None:
     info = extract_cover_info(_bilingual_epub(tmp_path), issue_date="2026-12-02", title="2 December 2026")
-    for style in ("aperture", "broadsheet"):
-        for size in ((149, 198), (300, 450), (600, 800)):
-            jpeg = render_cover_jpeg(info, size[0], size[1], style=style)
-            with Image.open(BytesIO(jpeg)) as img:
-                assert img.format == "JPEG"
-                assert img.size == size
-                gray = img.convert("L")
-                if style == "aperture":
-                    # Flat matte dark top transitioning sharply into strict pure-white bottom obi
-                    assert gray.getpixel((6, 6)) < 60
-                    assert gray.getpixel((6, size[1] - 6)) > 245
-                else:
-                    # Newsprint paper broadsheet has bright margins
-                    assert gray.getpixel((4, 4)) > 230
+    for size in ((149, 198), (300, 450), (600, 800)):
+        jpeg = render_cover_jpeg(info, size[0], size[1], style="aperture")
+        with Image.open(BytesIO(jpeg)) as img:
+            assert img.format == "JPEG"
+            assert img.size == size
+            gray = img.convert("L")
+            # Flat matte dark top transitioning sharply into strict pure-white bottom obi
+            assert gray.getpixel((6, 6)) < 60
+            assert gray.getpixel((6, size[1] - 6)) > 245
 
     full_png = render_cover_png(info, 1072, 1448, style="aperture")
     assert len(full_png) < 220_000
@@ -166,7 +161,6 @@ def test_render_cover_aperture_and_broadsheet_sizes(tmp_path: Path) -> None:
 
 def test_render_cover_handles_minimal_cover_info() -> None:
     minimal = CoverInfo(issue_date="2026-12-02", title="2 December 2026")
-    for style in ("aperture", "broadsheet"):
-        jpeg = render_cover_jpeg(minimal, 300, 450, style=style)
-        with Image.open(BytesIO(jpeg)) as img:
-            assert img.size == (300, 450)
+    jpeg = render_cover_jpeg(minimal, 300, 450, style="aperture")
+    with Image.open(BytesIO(jpeg)) as img:
+        assert img.size == (300, 450)

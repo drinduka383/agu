@@ -1,9 +1,111 @@
-"""Agu-owned deterministic ReaderProfile compilation."""
+"""Agu-owned deterministic ReaderProfile loading and compilation."""
 from __future__ import annotations
 
+from pathlib import Path
+import tomllib
 from typing import Mapping
 
 from .models import LocalInformationPreferences, ReaderProfile
+
+
+def load_reader_profile(path: str | Path) -> ReaderProfile:
+    """Load an agu-owned profile TOML (modern or compact historical form)."""
+    with Path(path).open("rb") as handle:
+        data = tomllib.load(handle)
+
+    def _int(mapping: dict, key: str, default: int, lo: int = 0, hi: int | None = None) -> int:
+        val = mapping.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValueError(f"{key} must be an integer")
+        if val < lo or (hi is not None and val > hi):
+            raise ValueError(f"{key} out of range")
+        return val
+
+    def _str_list(mapping: dict, key: str, *, required: bool = False) -> tuple[str, ...]:
+        raw = mapping.get(key, [])
+        if not isinstance(raw, list) or any(not isinstance(v, str) or not v.strip() for v in raw):
+            raise ValueError(f"{key} must be a list of non-empty text")
+        if required and not raw:
+            raise ValueError(f"{key} must not be empty")
+        return tuple(v.strip() for v in raw)
+
+    def _wtable(mapping: dict, key: str, *, minimum: int = 0) -> dict[str, int]:
+        raw = mapping.get(key, {})
+        if not isinstance(raw, dict):
+            raise ValueError(f"{key} must be a table")
+        return {topic: _int(raw, topic, 0, lo=minimum, hi=3) for topic in raw}
+
+    modern_fields = {
+        "city", "country_region", "languages", "reading_time", "broad_interests",
+        "specific_interests", "exclusions", "world_news_appetite", "local_information",
+        "contextual_interests", "enabled_providers",
+    }
+    if set(data) & modern_fields:
+        allowed = modern_fields | {"preferred_sources", "nearby_regions", "tools"}
+        if set(data) - allowed:
+            raise ValueError("unknown reader profile field")
+        reading = data.get("reading_time")
+        if not isinstance(reading, dict):
+            raise ValueError("reading_time must be a table")
+        local = data.get("local_information", {})
+        if not isinstance(local, dict):
+            raise ValueError("local_information must be a table")
+        ctx_raw = data.get("contextual_interests", {})
+        if not isinstance(ctx_raw, dict) or any(
+            not isinstance(k, str) or not isinstance(v, list) or not v
+            or any(not isinstance(t, str) or not t.strip() for t in v)
+            for k, v in ctx_raw.items()
+        ):
+            raise ValueError("contextual_interests must map topics to non-empty lists of terms")
+        target_minutes = _int(reading, "target_minutes", 12, lo=1)
+        return compile_reader_profile(
+            city=data.get("city"),
+            country_region=_text(data.get("country_region"), "country_region"),
+            languages=_str_list(data, "languages", required=True),
+            minimum_reading_minutes=_int(reading, "minimum_minutes", target_minutes, lo=1),
+            target_reading_minutes=target_minutes,
+            maximum_reading_minutes=_int(reading, "maximum_minutes", target_minutes, lo=1),
+            broad_interests=_wtable(data, "broad_interests"),
+            specific_interests=_wtable(data, "specific_interests"),
+            exclusions=_str_list(data, "exclusions"),
+            world_news_appetite=_int(data, "world_news_appetite", 0, lo=0, hi=3),
+            local_information=LocalInformationPreferences(
+                appetite=_int(local, "appetite", 0, lo=0, hi=3),
+                policy=_text(local.get("policy", "none"), "policy"),
+                useful_categories=_str_list(local, "useful_categories"),
+            ),
+            preferred_sources=_str_list(data, "preferred_sources"),
+            nearby_regions=_str_list(data, "nearby_regions"),
+            tools=_str_list(data, "tools"),
+            contextual_interests={k: tuple(t.strip() for t in v) for k, v in ctx_raw.items()},
+            enabled_providers=_str_list(data, "enabled_providers"),
+        )
+
+    allowed = {"target_reading_minutes", "location", "interests", "preferred_sources", "nearby_regions", "tools"}
+    if set(data) - allowed:
+        raise ValueError("unknown reader profile field")
+    target = _int(data, "target_reading_minutes", 12, lo=1)
+    try:
+        interests = _wtable(data, "interests", minimum=1)
+    except ValueError as error:
+        raise ValueError("interests must map topic names to importance 1, 2, or 3") from error
+    world = interests.pop("world", 0)
+    return compile_reader_profile(
+        city=None,
+        country_region=_text(data.get("location"), "location"),
+        languages=("en",),
+        minimum_reading_minutes=target,
+        target_reading_minutes=target,
+        maximum_reading_minutes=target,
+        broad_interests={},
+        specific_interests=interests,
+        exclusions=(),
+        world_news_appetite=world,
+        local_information=LocalInformationPreferences(),
+        preferred_sources=_str_list(data, "preferred_sources"),
+        nearby_regions=_str_list(data, "nearby_regions"),
+        tools=_str_list(data, "tools"),
+    )
 
 
 def compile_reader_profile(

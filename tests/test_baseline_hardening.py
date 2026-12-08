@@ -11,9 +11,9 @@ from zipfile import ZipFile
 
 import pytest
 
-from ereader_digest.discovery import Signal
+from ereader_digest import kagi
+from ereader_digest.discovery import EricBackend, FeedBackend, PlosBackend, PubMedBackend, Request, Signal
 from ereader_digest.epub import article_id, build_epub
-from ereader_digest.kaagu import adapter, supplemental
 from ereader_digest.models import ArticleImage, Edition, Item, PublicationConfig
 from ereader_digest.story_render import (
     editorial_information_value,
@@ -157,10 +157,10 @@ def test_capture_selected_images_marks_rejected_url_failed_so_loop_terminates(tm
         "captured_at": NOW.isoformat(),
         "language": "en",
         "category_ids": ["tech"],
-        "history_input_sha256": adapter._sha256(history_raw),
+        "history_input_sha256": kagi._sha256(history_raw),
         "responses": [
-            {"kind": "batch_categories", "path": "raw/000-batch_categories.json", "sha256": adapter._sha256(raw_categories)},
-            {"kind": "stories", "category_id": "tech", "offset": 0, "path": "raw/001-stories.json", "sha256": adapter._sha256(raw_stories)},
+            {"kind": "batch_categories", "path": "raw/000-batch_categories.json", "sha256": kagi._sha256(raw_categories)},
+            {"kind": "stories", "category_id": "tech", "offset": 0, "path": "raw/001-stories.json", "sha256": kagi._sha256(raw_stories)},
         ],
     }
     (snapshot / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -171,9 +171,9 @@ def test_capture_selected_images_marks_rejected_url_failed_so_loop_terminates(tm
         NOW,
     )
     story = replace(story, image_candidates=(ArticleImage("https://untrusted.example/img.jpg", "alt", "cap"),))
-    assert adapter.stories_needing_images(snapshot, (story,)) == (story,)
-    adapter.capture_selected_images(snapshot, (story,))
-    assert adapter.stories_needing_images(snapshot, (story,)) == ()
+    assert kagi.stories_needing_images(snapshot, (story,)) == (story,)
+    kagi.capture_selected_images(snapshot, (story,))
+    assert kagi.stories_needing_images(snapshot, (story,)) == ()
 
 
 def test_atomic_json_cleans_up_temp_file_on_failure(tmp_path: Path) -> None:
@@ -192,11 +192,7 @@ def test_exclusion_matches_word_boundaries_plural_and_cjk() -> None:
     assert not matches_exclusion_term("八卦", "开源假肢机器人控制框架")
 
 
-def test_supplemental_packaged_default_config_and_normalizers() -> None:
-    assert supplemental._PACKAGED_CONFIG.is_file()
-    loaded = supplemental._load_config(supplemental._PACKAGED_CONFIG)
-    assert "arxiv" in loaded and "pubmed" in loaded
-
+def test_unified_research_backends_normalize_arxiv_pubmed_eric_and_plos() -> None:
     arxiv_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
@@ -209,12 +205,42 @@ def test_supplemental_packaged_default_config_and_normalizers() -> None:
     <link rel="alternate" href="https://arxiv.org/abs/2601.12345v1"/>
   </entry>
 </feed>"""
-    stories = supplemental.normalize_arxiv_records(arxiv_xml, "robotics", NOW)
-    assert len(stories) == 1
-    assert stories[0].title == "Compliant Tendon Prosthetic Hand"
-    assert editorial_information_value(stories[0])["level"] in {"supported", "substantial"}
-    assert "Compliant Tendon" not in render_story_xhtml(stories[0])  # title rendered by epub.py, body by story_render
-    assert "92% success" in render_story_xhtml(stories[0])
+    signals = FeedBackend().normalize(arxiv_xml, Request("arxiv", "arXiv", "https://export.arxiv.org/api/query", "robotics", "research preprint"), 5)
+    assert len(signals) == 1
+    story = story_from_signal(signals[0], NOW)
+    assert story.title == "Compliant Tendon Prosthetic Hand"
+    assert editorial_information_value(story)["level"] in {"supported", "substantial"}
+    assert "Compliant Tendon" not in render_story_xhtml(story)
+    assert "92% success" in render_story_xhtml(story)
+
+    pubmed_xml = b"""<?xml version="1.0"?>
+<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>12345678</PMID><Article>
+  <Journal><Title>Biomedical Journal</Title><JournalIssue><PubDate><Year>2026</Year></PubDate></JournalIssue></Journal>
+  <ArticleTitle>Myoelectric hand feedback study</ArticleTitle>
+  <Abstract><AbstractText>Tactile feedback improved grip accuracy by 30%.</AbstractText></Abstract>
+  <AuthorList><Author><ForeName>Ada</ForeName><LastName>Lovelace</LastName></Author></AuthorList>
+</Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"""
+    pm_sigs = PubMedBackend().normalize(pubmed_xml, Request("pubmed", "PubMed", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi", "prosthetics", "research result"), 5)
+    assert len(pm_sigs) == 1 and story_from_signal(pm_sigs[0], NOW).provenance[0].source_system == "pubmed"
+
+    eric_json = json.dumps({"response": {"docs": [{"id": "ED123456", "title": "Project-Based Engineering Pedagogy", "description": "Hands-on studio classes improved retention.", "publicationdateyear": 2026, "author": ["J. Dewey"]}]}}).encode()
+    er_sigs = EricBackend().normalize(eric_json, Request("eric", "ERIC", "https://api.ies.ed.gov/eric/", "education", "research result"), 5)
+    assert len(er_sigs) == 1 and story_from_signal(er_sigs[0], NOW).provenance[0].source_system == "eric"
+
+    plos_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>https://doi.org/10.1371/journal.pone.0000001</id>
+    <title>Open Ecology Field Study</title>
+    <summary>by Ada Researcher. Field sensors tracked river biodiversity across 12 basins.</summary>
+    <author><name>Ada Researcher</name></author>
+    <link rel="alternate" href="https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0000001"/>
+    <published>2026-12-01T00:00:00Z</published>
+  </entry>
+</feed>"""
+    pl_sigs = PlosBackend().normalize(plos_xml, Request("plos", "PLOS ONE", "https://journals.plos.org/plosone/feed/atom", "science", "research result"), 5)
+    assert len(pl_sigs) == 1 and not pl_sigs[0].text.startswith("by Ada")
+    assert story_from_signal(pl_sigs[0], NOW).provenance[0].source_system == "plos"
 
 
 def test_structured_story_renders_scannable_points_deduped_against_summary() -> None:

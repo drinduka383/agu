@@ -14,6 +14,7 @@ import time
 from typing import Protocol
 import unicodedata
 from urllib.parse import urlencode, urlsplit
+import xml.etree.ElementTree as ET
 
 import feedparser
 import httpx
@@ -342,11 +343,6 @@ def _topic_matches_indexed(index: TextIndex, topic: str) -> bool:
     return True
 
 
-def topic_matches(text: str, topic: str) -> bool:
-    """Match complete topic terms with narrow assistive-prosthetics semantics."""
-    return _topic_matches_indexed(TextIndex.from_text(text), topic)
-
-
 def profile_topic_matches(
     text: str,
     topic: str,
@@ -543,6 +539,30 @@ def compile_plan(profile: ReaderProfile, end: datetime, hours: int = 168,
         requests.append(Request("arxiv", "arXiv", "https://export.arxiv.org/api/query?" + urlencode({
             "search_query": query, "start": 0, "max_results": budgets.per_query,
             "sortBy": "submittedDate", "sortOrder": "descending"}), topic, "research preprint"))
+
+    biomed_topics = [t for t in focused_topics if t in {"biomedical", "prosthetics", "biomechanics", "biorobotics", "neuroscience", "bioinformatics", "health_medicine"}]
+    if biomed_topics:
+        pm_terms = " OR ".join(f'"{t}"[Title/Abstract]' for topic in biomed_topics[:3] for t in terms(topic)[:3])
+        requests.append(Request("pubmed", "PubMed", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?" + urlencode({
+            "db": "pubmed", "term": f"({pm_terms})", "retmode": "json", "retmax": budgets.per_query,
+            "datetype": "pdat", "mindate": f"{start:%Y/%m/%d}", "maxdate": f"{end:%Y/%m/%d}", "tool": "agu",
+        }), biomed_topics[0], "research result"))
+
+    edu_topics = [t for t in topics if t in {"education", "pedagogy", "engineering_education", "learner_autonomy", "critical_thinking", "student_agency"}]
+    if edu_topics:
+        edu_terms = " OR ".join(f'"{t}"' for topic in edu_topics[:2] for t in terms(topic)[:3])
+        requests.append(Request("eric", "ERIC", "https://api.ies.ed.gov/eric/?" + urlencode({
+            "search": f"({edu_terms}) AND publicationdateyear:[{end.year - 1} TO {end.year}]",
+            "format": "json", "rows": budgets.per_query, "start": 0,
+        }), edu_topics[0], "research result"))
+
+    plos_feeds = (
+        ("PLOS ONE", "https://journals.plos.org/plosone/feed/atom", "science"),
+        ("PLOS Digital Health", "https://journals.plos.org/digitalhealth/feed/atom", "biomedical"),
+    )
+    for plos_name, plos_url, plos_topic in plos_feeds:
+        if plos_topic in interests or "science" in interests:
+            requests.append(Request("plos", plos_name, plos_url, plos_topic, "research result"))
 
     repo_catalog = {
         "computer_architecture": ("llvm/llvm-project", "torvalds/linux"),
@@ -787,7 +807,90 @@ class OpenAlexBackend:
         return result
 
 
-BACKENDS: dict[str, Backend] = {"arxiv": FeedBackend(), "rss": FeedBackend(), "github": GitHubBackend(), "openalex": OpenAlexBackend()}
+class PubMedBackend:
+    def normalize(self, data: bytes, request: Request, limit: int) -> list[Signal]:
+        root = ET.fromstring(data)
+        result: list[Signal] = []
+        for article in root.findall(".//PubmedArticle")[:limit]:
+            pmid = plain(article.findtext(".//PMID") or "")
+            node = article.find(".//Article")
+            if not pmid or node is None:
+                continue
+            title_el = node.find("ArticleTitle")
+            title = plain("".join(title_el.itertext()) if title_el is not None else "")
+            if not title:
+                continue
+            abstract = " ".join(
+                plain("".join(part.itertext())) for part in node.findall("./Abstract/AbstractText")
+            ).strip()
+            authors = "; ".join(
+                name for author in node.findall("./AuthorList/Author")
+                if (name := plain(author.findtext("CollectiveName") or " ".join(filter(None, (author.findtext("ForeName"), author.findtext("LastName"))))))
+            ) or None
+            pub_date = node.find("./Journal/JournalIssue/PubDate")
+            year_match = re.search(r"\b(19|20)\d{2}\b", plain((pub_date.findtext("Year") or pub_date.findtext("MedlineDate")) if pub_date is not None else ""))
+            published, prec = (f"{year_match.group()}-01-01", "year") if year_match else (None, "unknown")
+            journal = plain(node.findtext("./Journal/Title") or "") or "PubMed"
+            result.append(Signal(
+                f"pmid:{pmid}", title, f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/", "PubMed",
+                published, abstract, request.kind, request.topic, "en",
+                date_precision=prec, publisher_name=journal, author=authors,
+            ))
+        return result
+
+
+class EricBackend:
+    def normalize(self, data: bytes, request: Request, limit: int) -> list[Signal]:
+        payload = json.loads(data)
+        resp = payload.get("response", payload) if isinstance(payload, dict) else {}
+        docs = resp.get("docs", resp.get("records", [])) if isinstance(resp, dict) else []
+        if not isinstance(docs, list):
+            raise ValueError("ERIC response has no records list")
+        result: list[Signal] = []
+        for row in docs[:limit]:
+            if not isinstance(row, dict):
+                continue
+            rid = plain(str(row.get("id") or ""))
+            title = plain(str(row.get("title") or ""))
+            if not rid or not title:
+                continue
+            raw_years = row.get("publicationdateyear")
+            years = raw_years if isinstance(raw_years, list) else [raw_years]
+            year = next((str(y)[:4] for y in years if y and re.match(r"^(19|20)\d{2}", str(y))), None)
+            raw_authors = row.get("author")
+            authors = "; ".join(plain(str(a)) for a in (raw_authors if isinstance(raw_authors, list) else ([raw_authors] if raw_authors else [])) if a) or None
+            result.append(Signal(
+                f"eric:{rid}", title, f"https://eric.ed.gov/?id={rid}", "ERIC",
+                f"{year}-01-01" if year else None, plain(str(row.get("description") or "")),
+                request.kind, request.topic, "en", date_precision="year" if year else "unknown",
+                publisher_name="ERIC", author=authors,
+            ))
+        return result
+
+
+class PlosBackend(FeedBackend):
+    def normalize(self, data: bytes, request: Request, limit: int) -> list[Signal]:
+        rows = super().normalize(data, request, limit)
+        cleaned: list[Signal] = []
+        for sig in rows:
+            text = sig.text
+            if sig.author:
+                byline = "by " + sig.author.replace("; ", ", ")
+                if text.casefold().startswith(byline.casefold()):
+                    text = text[len(byline):].lstrip(" .:;\t")
+            cleaned.append(replace(sig, text=text, publisher_name=sig.publisher_name or request.source))
+        return cleaned
+
+
+BACKENDS: dict[str, Backend] = {
+    "arxiv": FeedBackend(),
+    "rss": FeedBackend(),
+    "github": GitHubBackend(),
+    "openalex": OpenAlexBackend(),
+    "pubmed": PubMedBackend(),
+    "eric": EricBackend(),
+    "plos": PlosBackend(),
+}
 
 
 
@@ -802,6 +905,8 @@ def request_priority(request: Request) -> int:
         return 2
     if request.backend == "arxiv":
         return 3
+    if request.backend in ("pubmed", "eric", "plos"):
+        return 5
     return 4
 
 
@@ -904,6 +1009,15 @@ async def capture(plan: DiscoveryPlan, path: Path, *, enrich_pages: bool = False
                     data, headers, status = await fetch_bytes(
                         client, semaphore, request.url, budget.response_bytes
                     )
+                    if request.backend == "pubmed" and "esearch.fcgi" in request.url:
+                        ids = json.loads(data).get("esearchresult", {}).get("idlist", [])
+                        if not ids:
+                            observation.update(status=status, normalized_count=0, enrichments=[])
+                            return observation, []
+                        efetch_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?" + urlencode({
+                            "db": "pubmed", "id": ",".join(str(i) for i in ids[:budget.per_query]), "retmode": "xml", "tool": "agu",
+                        })
+                        data, headers, status = await fetch_bytes(client, semaphore, efetch_url, budget.response_bytes)
                 rows = BACKENDS[request.backend].normalize(data, request, budget.per_query)
                 observation.update(
                     status=status,

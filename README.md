@@ -86,8 +86,6 @@ If you have an existing `history.json` from an earlier `kaagu` or `agu morning` 
 agu import-history path/to/history.json --config agu.toml
 ```
 
-The simple RSS-only `ereader-digest --config config/example.toml` CLI remains available for minimal feed-only setups.
-
 ## Development & testing
 
 ```bash

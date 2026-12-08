@@ -40,12 +40,6 @@ class PublicationConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class Config:
-    publication: PublicationConfig
-    feeds: tuple[FeedConfig, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class ArticleImage:
     source_url: str
     alt: str
@@ -214,16 +208,3 @@ class Story:
         # Repeated reporting must not refresh an old event. Actual updates need
         # an explicit, reviewed update timestamp in a later source adapter.
         return min(item.published_at or item.first_seen_at for item in self.source_items)
-
-
-@dataclass(frozen=True, slots=True)
-class RunResult:
-    output_path: Path
-    selected_count: int
-    feed_successes: int
-    feed_failures: int
-    article_failures: int
-
-
-class PipelineError(RuntimeError):
-    """A run could not produce a usable issue."""

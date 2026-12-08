@@ -4,7 +4,7 @@ from pathlib import Path
 from lxml import html
 
 from ereader_digest.extract import clean_to_xhtml
-from ereader_digest.presentation import morning_item
+from ereader_digest.story_render import morning_item
 from test_epub import sample_item
 
 
