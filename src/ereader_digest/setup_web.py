@@ -238,11 +238,8 @@ def _cached_preview_cover_png(
 def _initial_cover_data_uris(title: str, reading_minutes: int, languages: list[str]) -> dict[str, str]:
     today = date.today().isoformat()
     langs_key = ",".join(languages[:3]) if languages else "en"
-    out: dict[str, str] = {}
-    for style in ("aperture", "broadsheet"):
-        raw = _cached_preview_cover_png(style, title, reading_minutes, langs_key, today)
-        out[style] = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
-    return out
+    raw = _cached_preview_cover_png("aperture", title, reading_minutes, langs_key, today)
+    return {"aperture": "data:image/png;base64," + base64.b64encode(raw).decode("ascii")}
 
 
 def blank_form_state() -> dict[str, Any]:
@@ -1312,31 +1309,16 @@ input:focus, select:focus {{
   display: block;
 }}
 .cover-box.text-only {{
-  padding: 16px 12px;
+  padding: 16px;
   text-align: center;
-  justify-content: space-between;
-}}
-.cover-box.text-only .t-top {{
-  width: 100%;
-  border-top: 1px solid var(--ink);
-  padding-top: 8px;
-  font-size: 9px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--muted);
+  justify-content: center;
+  align-items: center;
 }}
 .cover-box.text-only .t-name {{
-  font-size: 22px;
+  font-size: 28px;
   font-weight: 700;
-  letter-spacing: -0.03em;
-}}
-.cover-box.text-only .t-bot {{
-  width: 100%;
-  border-top: 1px solid var(--rule);
-  padding-top: 8px;
-  font-size: 10px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+  color: var(--ink);
 }}
 .cover-card strong {{ font-size: 13px; font-weight: 600; }}
 .cover-card span.desc {{ font-size: 12px; color: var(--ink-2); }}
@@ -1407,28 +1389,15 @@ input:focus, select:focus {{
 }}
 .cover-stage.text-only {{
   padding: 24px 20px;
-  justify-content: space-between;
+  justify-content: center;
+  align-items: center;
   text-align: center;
 }}
-.cover-stage.text-only .t-top {{
-  border-top: 1px solid var(--ink);
-  padding-top: 10px;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--muted);
-}}
 .cover-stage.text-only .t-name {{
-  font-size: 34px;
+  font-size: 46px;
   font-weight: 700;
-  letter-spacing: -0.04em;
-}}
-.cover-stage.text-only .t-bot {{
-  border-top: 1px solid var(--rule);
-  padding-top: 10px;
-  font-size: 12px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.045em;
+  color: var(--ink);
 }}
 
 .spec-list {{
@@ -1722,18 +1691,13 @@ input[type="checkbox"] {{
     stage.textContent = "";
     if (style === "none") {{
       stage.className = "cover-stage text-only";
-      const todayStr = new Date().toLocaleDateString("en-GB", {{ day: "numeric", month: "long", year: "numeric" }});
-      stage.append(
-        el("div", {{ class: "t-top", text: "Morning Edition" }}),
-        el("div", {{ class: "t-name", text: title }}),
-        el("div", {{ class: "t-bot", text: todayStr + " · " + mins }})
-      );
+      stage.append(el("div", {{ class: "t-name", text: title }}));
       return;
     }}
     stage.className = "cover-stage";
-    const img = el("img", {{ alt: style + " cover preview" }});
-    img.src = coverSrcFor(style);
-    img.onerror = () => {{ if (initialCovers[style]) img.src = initialCovers[style]; }};
+    const img = el("img", {{ alt: "agu poster cover" }});
+    img.src = coverSrcFor("aperture");
+    img.onerror = () => {{ if (initialCovers.aperture) img.src = initialCovers.aperture; }};
     stage.appendChild(img);
   }}
 
@@ -2296,33 +2260,31 @@ input[type="checkbox"] {{
       el("h2", {{ class: "step-title", text: "Cover & delivery" }})
     );
 
-    const coverBlock = el("div", {{ class: "block first" }}, el("h3", {{ class: "block-title", text: "Cover style" }}));
-    const cGrid = el("div", {{ class: "grid-3" }});
+    const coverBlock = el("div", {{ class: "block first" }}, el("h3", {{ class: "block-title", text: "Cover" }}));
+    const cGrid = el("div", {{ class: "grid-2" }});
+    const activeCover = (state.edition.cover_style === "none") ? "none" : "aperture";
     const coverDefs = [
-      {{ id: "aperture", name: "Aperture", desc: "Topographic field + white obi" }},
-      {{ id: "broadsheet", name: "Broadsheet", desc: "Monochrome masthead" }},
-      {{ id: "none", name: "Text only", desc: "Minimal title page" }},
+      {{ id: "aperture", name: "Poster" }},
+      {{ id: "none", name: "Minimal" }},
     ];
     for (const c of coverDefs) {{
-      const selected = (state.edition.cover_style || "aperture") === c.id;
+      const selected = activeCover === c.id;
       let box;
       if (c.id === "none") {{
         box = el("div", {{ class: "cover-box text-only" }},
-          el("div", {{ class: "t-top", text: "Morning Edition" }}),
-          el("div", {{ class: "t-name", text: state.edition.title || "agu" }}),
-          el("div", {{ class: "t-bot", text: "~" + state.edition.target_minutes + " min" }})
+          el("div", {{ class: "t-name", text: (state.edition.title || "agu").trim() || "agu" }})
         );
       }} else {{
-        const img = el("img", {{ alt: c.name + " cover" }});
-        img.src = coverSrcFor(c.id);
-        img.onerror = () => {{ if (initialCovers[c.id]) img.src = initialCovers[c.id]; }};
+        const img = el("img", {{ alt: "agu poster cover" }});
+        img.src = coverSrcFor("aperture");
+        img.onerror = () => {{ if (initialCovers.aperture) img.src = initialCovers.aperture; }};
         box = el("div", {{ class: "cover-box" }}, img);
       }}
       cGrid.appendChild(el("button", {{
         type: "button",
         class: "cover-card" + (selected ? " selected" : ""),
         onclick: () => {{ state.edition.cover_style = c.id; liveCoverKey = ""; renderAll(); scheduleValidate(); }},
-      }}, box, el("strong", {{ text: c.name }}), el("span", {{ class: "desc", text: c.desc }})));
+      }}, box, el("strong", {{ text: c.name }})));
     }}
     coverBlock.append(
       cGrid,
