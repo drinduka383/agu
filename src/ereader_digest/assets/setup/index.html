@@ -8,29 +8,29 @@
 </head>
 <body>
 <div class="app-shell">
-  <aside class="sidebar" aria-label="Settings navigation">
-    <div class="sidebar-top">
+  <aside class="agu-sidebar" aria-label="Settings sections">
+    <div class="agu-sidebar-top">
       <div class="brand-row">
         <div class="brand-lockup">
           <span class="brand-mark">agu</span>
           <span class="brand-badge" id="mode-badge"></span>
         </div>
-        <button type="button" class="icon-btn" id="theme-btn" title="Toggle light/dark theme" aria-label="Toggle theme"></button>
+        <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" id="theme-btn" title="Toggle light/dark theme" aria-label="Toggle theme"></button>
       </div>
       <div class="search-wrap">
         <span class="search-icon" id="search-icon" aria-hidden="true"></span>
-        <input type="search" id="search-input" placeholder="Search settings..." autocomplete="off"/>
+        <input type="search" class="input" id="search-input" placeholder="Search settings..." autocomplete="off"/>
       </div>
     </div>
 
     <nav class="nav-list" id="nav-list"></nav>
 
-    <div class="sidebar-footer">
+    <div class="agu-sidebar-footer">
       <div class="status-line">
         <span class="status-dot" id="status-dot"></span>
         <span class="status-text" id="status-text">Checking...</span>
       </div>
-      <button type="button" class="btn primary full" id="save-btn" disabled>Save settings</button>
+      <button type="button" class="btn agu-full" data-variant="primary" id="save-btn" disabled>Save settings</button>
       <div class="footer-links">
         <button type="button" class="link-btn" id="download-btn" disabled>Download .toml</button>
         <button type="button" class="link-btn" id="stop-btn">Stop server</button>

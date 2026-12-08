@@ -18,10 +18,12 @@
   let lastToml = "";
   let savedResult = null;
   let validateTimer = null;
+  let scrollObserver = null;
 
   let showCustomPace = false;
   let showTopicSuggestions = false;
   let showStarterFeeds = false;
+  let showRawConfig = false;
   const editingFeeds = new Set();
 
   if (!boot.exists && state.edition.timezone === "UTC") {
@@ -31,16 +33,14 @@
     } catch (_) {}
   }
 
-  // Theme init (respects OS preference, toggleable in sidebar)
+  // Basecoat dark mode uses class="dark" on <html>
   const rootEl = document.documentElement;
-  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  let theme = prefersDark ? "dark" : "light";
-  rootEl.setAttribute("data-theme", theme);
+  let darkMode = Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  rootEl.classList.toggle("dark", darkMode);
 
   const $ = (id) => document.getElementById(id);
   $("mode-badge").textContent = boot.fresh ? "fresh" : boot.target_name;
 
-  // Minimal 15px Lucide-style hairline SVG icons
   const ICONS = {
     general: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
     interests: '<circle cx="12" cy="12" r="9"/><path d="m12 8 1.2 2.8 2.8 1.2-2.8 1.2L12 16l-1.2-2.8L8 12l2.8-1.2z"/>',
@@ -51,6 +51,7 @@
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
     moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   };
 
   function iconSvg(name, size = 15) {
@@ -61,7 +62,7 @@
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("fill", "none");
     svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.75");
+    svg.setAttribute("stroke-width", "1.8");
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
     svg.innerHTML = ICONS[name] || "";
@@ -71,14 +72,14 @@
   function renderThemeButton() {
     const btn = $("theme-btn");
     btn.textContent = "";
-    btn.appendChild(iconSvg(theme === "dark" ? "sun" : "moon", 15));
+    btn.appendChild(iconSvg(darkMode ? "sun" : "moon", 15));
   }
   $("search-icon").appendChild(iconSvg("search", 14));
   renderThemeButton();
 
   $("theme-btn").addEventListener("click", () => {
-    theme = theme === "dark" ? "light" : "dark";
-    rootEl.setAttribute("data-theme", theme);
+    darkMode = !darkMode;
+    rootEl.classList.toggle("dark", darkMode);
     renderThemeButton();
   });
 
@@ -103,7 +104,7 @@
     const host = $("toast-host");
     const node = el("div", { class: "toast", text: message });
     host.appendChild(node);
-    setTimeout(() => { node.remove(); }, 2600);
+    setTimeout(() => { node.remove(); }, 2500);
   }
 
   function prettyTopic(key) {
@@ -133,38 +134,56 @@
       delete state.profile.broad_interests[key];
       state.profile.specific_interests[key] = state.profile.specific_interests[key] || 2;
     }
-    renderContent();
-    renderNav();
+    renderAll();
     scheduleValidate();
   }
 
-  function makeSwitch(checked, onChange) {
-    const inp = el("input", { type: "checkbox", checked });
+  // Native Basecoat Switch (<input type="checkbox" role="switch" class="input">)
+  function makeSwitch(checked, onChange, ariaLabel) {
+    const inp = el("input", {
+      type: "checkbox",
+      role: "switch",
+      class: "input",
+      checked,
+      "aria-label": ariaLabel,
+    });
     inp.addEventListener("change", () => {
       onChange(inp.checked);
-      renderContent();
-      renderNav();
+      renderAll();
       scheduleValidate();
     });
-    return el("label", { class: "switch" }, inp, el("span", { class: "track" }));
+    return inp;
   }
 
-  function makeSeg(options, current, onPick) {
-    const wrap = el("div", { class: "seg" });
-    for (const opt of options) {
-      wrap.appendChild(el("button", {
+  // Native Basecoat Segmented Tabs (<div class="tabs"><div role="tablist">...)
+  function makeTabs(options, current, onPick, extraClass = "") {
+    const list = el("div", { role: "tablist" },
+      ...options.map((opt) => el("button", {
         type: "button",
-        class: opt.value === current ? "active" : "",
+        role: "tab",
+        "aria-selected": opt.value === current ? "true" : "false",
         text: opt.label,
         onclick: () => {
           onPick(opt.value);
-          renderContent();
-          renderNav();
+          renderAll();
           scheduleValidate();
         },
-      }));
-    }
-    return wrap;
+      }))
+    );
+    return el("div", { class: "tabs" + (extraClass ? " " + extraClass : "") }, list);
+  }
+
+  // Pixel-aligned Basecoat removable badge with SVG X icon
+  function makeBadge(label, onRemove) {
+    return el("span", { class: "badge" + (onRemove ? " removable" : ""), "data-variant": "secondary" },
+      label,
+      onRemove ? el("button", {
+        type: "button",
+        class: "badge-remove",
+        "aria-label": "Remove " + label,
+        onclick: onRemove,
+      }, iconSvg("x", 12)) : null
+    );
   }
 
   function makeSettingRow(title, desc, ctrl, body, keywords = "") {
@@ -199,7 +218,7 @@
       && state.edition.target_minutes === p.target
       && state.edition.maximum_minutes === p.max
     );
-    const paceSeg = makeSeg(presets, matched ? matched.value : "", (val) => {
+    const paceTabs = makeTabs(presets, matched ? matched.value : "", (val) => {
       const p = presets.find((x) => x.value === val);
       if (!p) return;
       state.edition.minimum_minutes = p.min;
@@ -225,18 +244,15 @@
     ) : null;
 
     const langs = state.edition.languages || ["en"];
-    const langTags = el("div", { class: "tag-list" },
-      ...langs.map((code, idx) => el("span", { class: "tag" },
+    const langChips = el("div", { class: "chip-list" },
+      ...langs.map((code, idx) => makeBadge(
         langLabels.get(code) || code,
-        langs.length > 1 ? el("button", {
-          type: "button", class: "tag-x", text: "×", title: "Remove",
-          onclick: () => {
-            state.edition.languages.splice(idx, 1);
-            state.edition.language = state.edition.languages[0];
-            renderContent();
-            scheduleValidate();
-          },
-        }) : null
+        langs.length > 1 ? () => {
+          state.edition.languages.splice(idx, 1);
+          state.edition.language = state.edition.languages[0];
+          renderAll();
+          scheduleValidate();
+        } : null
       ))
     );
     const langSelect = el("select", {
@@ -245,7 +261,7 @@
         const code = e.target.value;
         if (code && !state.edition.languages.includes(code)) {
           state.edition.languages.push(code);
-          renderContent();
+          renderAll();
           scheduleValidate();
         }
         e.target.value = "";
@@ -264,7 +280,7 @@
         if (code && !state.edition.languages.includes(code)) {
           state.edition.languages.push(code);
           customLangIn.value = "";
-          renderContent();
+          renderAll();
           scheduleValidate();
         }
       }
@@ -275,9 +291,10 @@
         "Reading length",
         "Target duration for each morning edition. Underfill is allowed — no filler is added.",
         el("div", { class: "setting-ctrl" },
-          paceSeg,
+          paceTabs,
           el("button", {
-            type: "button", class: "btn ghost", text: showCustomPace ? "Done" : "Custom",
+            type: "button", class: "btn", "data-variant": "ghost", "data-size": "sm",
+            text: showCustomPace ? "Done" : "Custom",
             onclick: () => { showCustomPace = !showCustomPace; renderContent(); },
           })
         ),
@@ -288,7 +305,7 @@
         "Languages",
         "Stories remain in their original language with matching e-reader hyphenation.",
         null,
-        el("div", null, langTags, el("div", { class: "inline-bar" }, langSelect, customLangIn)),
+        el("div", null, langChips, el("div", { class: "inline-bar" }, langSelect, customLangIn)),
         "multilingual bcp47"
       ),
       makeSettingRow(
@@ -313,32 +330,36 @@
       ),
     ];
 
-    // 2. Interests
+    // 2. Interests — reworked as clean priority rows (Light | Regular | Core + Remove icon button)
     const chosen = allTopics();
-    const topicTags = chosen.length ? el("div", { class: "tag-list" },
-      ...chosen.map((item) => el("span", { class: "tag" + (item.weight === 3 ? " core" : "") },
-        el("span", {
-          class: "tag-text",
-          text: (item.weight === 3 ? "Core · " : "") + prettyTopic(item.key),
-          title: "Click to toggle Core priority",
-          onclick: () => {
-            const map = item.bucket === "broad" ? state.profile.broad_interests : state.profile.specific_interests;
-            map[item.key] = item.weight === 3 ? 2 : 3;
-            renderContent();
-            scheduleValidate();
-          },
-        }),
-        el("button", {
-          type: "button", class: "tag-x", text: "×", title: "Remove",
-          onclick: () => {
-            const map = item.bucket === "broad" ? state.profile.broad_interests : state.profile.specific_interests;
-            delete map[item.key];
-            renderContent();
-            renderNav();
-            scheduleValidate();
-          },
-        })
-      ))
+    const topicListNode = chosen.length ? el("div", { class: "item-list" },
+      ...chosen.map((item) => {
+        const map = item.bucket === "broad" ? state.profile.broad_interests : state.profile.specific_interests;
+        const priTabs = makeTabs(
+          [
+            { value: 1, label: "Light" },
+            { value: 2, label: "Regular" },
+            { value: 3, label: "Core" },
+          ],
+          item.weight,
+          (nextWeight) => { map[item.key] = nextWeight; },
+          "priority-tabs"
+        );
+        return el("div", { class: "item-row" },
+          el("span", { class: "item-name", text: prettyTopic(item.key) }),
+          el("div", { class: "item-actions" },
+            priTabs,
+            el("button", {
+              type: "button",
+              class: "btn",
+              "data-variant": "ghost",
+              "data-size": "icon-xs",
+              "aria-label": "Remove " + prettyTopic(item.key),
+              onclick: () => { delete map[item.key]; renderAll(); scheduleValidate(); },
+            }, iconSvg("x", 13))
+          )
+        );
+      })
     ) : null;
 
     const topicIn = el("input", {
@@ -352,20 +373,19 @@
     const remainingTopics = schema.topics.filter((t) => !chosenKeys.has(t.key));
     const topicPicker = (showTopicSuggestions && remainingTopics.length) ? el("div", { class: "disclosure-box" },
       ...remainingTopics.map((t) => el("button", {
-        type: "button", class: "pick-chip", text: "+ " + t.label,
+        type: "button", class: "btn", "data-variant": "outline", "data-size": "xs",
+        text: "+ " + t.label,
         onclick: () => addTopic(t.key),
       }))
     ) : null;
 
     const exList = state.profile.exclusions || [];
-    const exTags = exList.length ? el("div", { class: "tag-list" },
-      ...exList.map((term, idx) => el("span", { class: "tag" },
-        term,
-        el("button", {
-          type: "button", class: "tag-x", text: "×",
-          onclick: () => { state.profile.exclusions.splice(idx, 1); renderContent(); scheduleValidate(); },
-        })
-      ))
+    const exChips = exList.length ? el("div", { class: "chip-list" },
+      ...exList.map((term, idx) => makeBadge(term, () => {
+        state.profile.exclusions.splice(idx, 1);
+        renderAll();
+        scheduleValidate();
+      }))
     ) : null;
     const exIn = el("input", {
       type: "text", class: "input input-grow", placeholder: "Add a word or phrase to block...",
@@ -375,7 +395,7 @@
       if (!v) return;
       if (!state.profile.exclusions.includes(v)) state.profile.exclusions.push(v);
       exIn.value = "";
-      renderContent();
+      renderAll();
       scheduleValidate();
     };
     exIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doAddEx(); } });
@@ -383,27 +403,27 @@
     const interestRows = [
       makeSettingRow(
         "Topics",
-        "Add subjects you follow. Click any added tag to promote it to Core priority.",
+        "Add subjects you want to follow and choose how strongly each one should be prioritized.",
         null,
         el("div", null,
-          topicTags,
+          topicListNode,
           el("div", { class: "inline-bar" },
             topicIn,
-            el("button", { type: "button", class: "btn", text: "Add", onclick: doAddTopic }),
+            el("button", { type: "button", class: "btn", "data-variant": "outline", text: "Add", onclick: doAddTopic }),
             remainingTopics.length ? el("button", {
-              type: "button", class: "btn ghost",
+              type: "button", class: "btn", "data-variant": "ghost",
               text: showTopicSuggestions ? "Hide suggestions" : "Suggestions",
               onclick: () => { showTopicSuggestions = !showTopicSuggestions; renderContent(); },
             }) : null
           ),
           topicPicker
         ),
-        "subjects interests broad specific priority"
+        "subjects interests broad specific priority core"
       ),
       makeSettingRow(
         "World news",
         "Include major international developments alongside your topics.",
-        makeSeg([
+        makeTabs([
           { value: 0, label: "Off" },
           { value: 1, label: "Light" },
           { value: 2, label: "Regular" },
@@ -417,8 +437,11 @@
         "Never include stories matching these words or phrases.",
         null,
         el("div", null,
-          exTags,
-          el("div", { class: "inline-bar" }, exIn, el("button", { type: "button", class: "btn", text: "Block", onclick: doAddEx }))
+          exChips,
+          el("div", { class: "inline-bar" },
+            exIn,
+            el("button", { type: "button", class: "btn", "data-variant": "outline", text: "Block", onclick: doAddEx })
+          )
         ),
         "filter mute hide block"
       ),
@@ -432,8 +455,7 @@
         const p = e.target.value;
         state.profile.local_information.policy = p;
         state.profile.local_information.appetite = p === "none" ? 0 : (p === "ordinary" ? 3 : (p === "utility_only" ? 2 : 1));
-        renderContent();
-        renderNav();
+        renderAll();
         scheduleValidate();
       },
     },
@@ -454,14 +476,12 @@
     ];
     if (policy !== "none") {
       const selectedCats = state.profile.local_information.useful_categories || [];
-      const catTags = selectedCats.length ? el("div", { class: "tag-list" },
-        ...selectedCats.map((k, idx) => el("span", { class: "tag" },
-          localCatLabels.get(k) || k,
-          el("button", {
-            type: "button", class: "tag-x", text: "×",
-            onclick: () => { state.profile.local_information.useful_categories.splice(idx, 1); renderContent(); scheduleValidate(); },
-          })
-        ))
+      const catChips = selectedCats.length ? el("div", { class: "chip-list" },
+        ...selectedCats.map((k, idx) => makeBadge(localCatLabels.get(k) || k, () => {
+          state.profile.local_information.useful_categories.splice(idx, 1);
+          renderAll();
+          scheduleValidate();
+        }))
       ) : null;
       const catSel = el("select", {
         class: "select",
@@ -469,7 +489,7 @@
           const k = e.target.value;
           if (k && !state.profile.local_information.useful_categories.includes(k)) {
             state.profile.local_information.useful_categories.push(k);
-            renderContent();
+            renderAll();
             scheduleValidate();
           }
           e.target.value = "";
@@ -515,26 +535,27 @@
           "Useful categories",
           "Specific local topics to prioritize in your edition.",
           null,
-          el("div", null, catTags, catSel),
+          el("div", null, catChips, catSel),
           "civic education transit events"
         )
       );
     }
 
     // 4. Sources
-    const feedListNode = state.feeds.length ? el("div", { class: "feed-list" },
+    const feedListNode = state.feeds.length ? el("div", { class: "item-list" },
       ...state.feeds.map((feed, idx) => {
         const key = idx + ":" + (feed.url || "");
         const open = editingFeeds.has(key);
-        const row = el("div", { class: "feed-row" },
-          el("div", { class: "feed-top" },
-            el("div", { class: "feed-info" },
+        const block = el("div", { class: "feed-block" },
+          el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:12px;" },
+            el("div", { class: "item-meta" },
               el("strong", { text: feed.name || "Untitled feed" }),
               el("span", { text: (feed.section ? feed.section + " · " : "") + (feed.url || "") })
             ),
-            el("div", { class: "setting-ctrl" },
+            el("div", { class: "item-actions" },
               el("button", {
-                type: "button", class: "btn ghost", text: open ? "Done" : "Edit",
+                type: "button", class: "btn", "data-variant": "ghost", "data-size": "xs",
+                text: open ? "Done" : "Edit",
                 onclick: () => {
                   if (open) editingFeeds.delete(key);
                   else editingFeeds.add(key);
@@ -542,16 +563,17 @@
                 },
               }),
               el("button", {
-                type: "button", class: "btn ghost", text: "Remove",
-                onclick: () => { state.feeds.splice(idx, 1); renderContent(); renderNav(); scheduleValidate(); },
-              })
+                type: "button", class: "btn", "data-variant": "ghost", "data-size": "icon-xs",
+                "aria-label": "Remove " + (feed.name || "feed"),
+                onclick: () => { state.feeds.splice(idx, 1); renderAll(); scheduleValidate(); },
+              }, iconSvg("x", 13))
             )
           )
         );
         if (open) {
-          const extBox = el("input", { type: "checkbox", checked: Boolean(feed.extract_linked_pages) });
+          const extBox = el("input", { type: "checkbox", class: "input", checked: Boolean(feed.extract_linked_pages) });
           extBox.addEventListener("change", () => { feed.extract_linked_pages = extBox.checked; scheduleValidate(); });
-          row.appendChild(el("div", { class: "feed-editor" },
+          block.appendChild(el("div", { class: "feed-editor" },
             miniField("Name", el("input", {
               type: "text", class: "input", value: feed.name || "",
               oninput: (e) => { feed.name = e.target.value; scheduleValidate(); },
@@ -571,7 +593,7 @@
             el("label", { class: "check-row", style: "grid-column:1 / -1;" }, extBox, "Fetch full linked article page (for teaser-only feeds)")
           ));
         }
-        return row;
+        return block;
       })
     ) : null;
 
@@ -591,8 +613,7 @@
         trusted_image_hosts: [],
       });
       urlIn.value = "";
-      renderContent();
-      renderNav();
+      renderAll();
       scheduleValidate();
     };
     urlIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doAddFeed(); } });
@@ -618,8 +639,7 @@
         added++;
       }
       toast("Imported " + added + " feed" + (added === 1 ? "" : "s"));
-      renderContent();
-      renderNav();
+      renderAll();
       scheduleValidate();
     });
 
@@ -627,11 +647,11 @@
     const availStarters = schema.starter_feeds.filter((f) => !existingUrls.has(f.url.toLowerCase()));
     const starterBox = (showStarterFeeds && availStarters.length) ? el("div", { class: "disclosure-box" },
       ...availStarters.map((sf) => el("button", {
-        type: "button", class: "pick-chip", text: "+ " + sf.name,
+        type: "button", class: "btn", "data-variant": "outline", "data-size": "xs",
+        text: "+ " + sf.name,
         onclick: () => {
           state.feeds.push(Object.assign({}, sf));
-          renderContent();
-          renderNav();
+          renderAll();
           scheduleValidate();
         },
       }))
@@ -640,13 +660,10 @@
     let kagiSub = null;
     if (state.providers.kagi.enabled) {
       const cats = state.providers.kagi.categories || [];
-      const kTags = el("div", { class: "tag-list" },
-        ...cats.map((c, idx) => el("span", { class: "tag" },
+      const kChips = el("div", { class: "chip-list" },
+        ...cats.map((c, idx) => makeBadge(
           kagiLabels.get(c) || c,
-          cats.length > 1 ? el("button", {
-            type: "button", class: "tag-x", text: "×",
-            onclick: () => { state.providers.kagi.categories.splice(idx, 1); renderContent(); scheduleValidate(); },
-          }) : null
+          cats.length > 1 ? () => { state.providers.kagi.categories.splice(idx, 1); renderAll(); scheduleValidate(); } : null
         ))
       );
       const kSel = el("select", {
@@ -655,7 +672,7 @@
           const c = e.target.value;
           if (c && !state.providers.kagi.categories.includes(c)) {
             state.providers.kagi.categories.push(c);
-            renderContent();
+            renderAll();
             scheduleValidate();
           }
           e.target.value = "";
@@ -672,24 +689,21 @@
           if (v && !state.providers.kagi.categories.includes(v)) {
             state.providers.kagi.categories.push(v);
             kCustom.value = "";
-            renderContent();
+            renderAll();
             scheduleValidate();
           }
         }
       });
-      kagiSub = el("div", { class: "setting-sub" }, kTags, el("div", { class: "inline-bar" }, kSel, kCustom));
+      kagiSub = el("div", { class: "setting-sub" }, kChips, el("div", { class: "inline-bar" }, kSel, kCustom));
     }
 
     let resSub = null;
     if (state.providers.research.enabled) {
       const srcs = state.providers.research.sources || [];
-      const rTags = el("div", { class: "tag-list" },
-        ...srcs.map((s, idx) => el("span", { class: "tag" },
+      const rChips = el("div", { class: "chip-list" },
+        ...srcs.map((s, idx) => makeBadge(
           resLabels.get(s) || s,
-          srcs.length > 1 ? el("button", {
-            type: "button", class: "tag-x", text: "×",
-            onclick: () => { state.providers.research.sources.splice(idx, 1); renderContent(); scheduleValidate(); },
-          }) : null
+          srcs.length > 1 ? () => { state.providers.research.sources.splice(idx, 1); renderAll(); scheduleValidate(); } : null
         ))
       );
       const rSel = el("select", {
@@ -698,7 +712,7 @@
           const s = e.target.value;
           if (s && !state.providers.research.sources.includes(s)) {
             state.providers.research.sources.push(s);
-            renderContent();
+            renderAll();
             scheduleValidate();
           }
           e.target.value = "";
@@ -713,10 +727,10 @@
         oninput: (e) => { state.providers.research.window_days = Number(e.target.value); scheduleValidate(); },
       });
       resSub = el("div", { class: "setting-sub" },
-        rTags,
+        rChips,
         el("div", { class: "inline-bar" },
           rSel,
-          el("span", { style: "font-size:12px;color:var(--muted);margin-left:auto;", text: "Lookback days" }),
+          el("span", { style: "font-size:12px;color:var(--muted-foreground);margin-left:auto;", text: "Lookback days" }),
           winIn
         )
       );
@@ -731,10 +745,10 @@
           feedListNode,
           el("div", { class: "inline-bar" },
             urlIn,
-            el("button", { type: "button", class: "btn", text: "Add", onclick: doAddFeed }),
-            el("label", { class: "btn", style: "cursor:pointer;" }, "Import OPML", opmlIn),
+            el("button", { type: "button", class: "btn", "data-variant": "outline", text: "Add", onclick: doAddFeed }),
+            el("label", { class: "btn", "data-variant": "outline", style: "cursor:pointer;" }, "Import OPML", opmlIn),
             availStarters.length ? el("button", {
-              type: "button", class: "btn ghost",
+              type: "button", class: "btn", "data-variant": "ghost",
               text: showStarterFeeds ? "Hide examples" : "Examples",
               onclick: () => { showStarterFeeds = !showStarterFeeds; renderContent(); },
             }) : null
@@ -746,14 +760,14 @@
       makeSettingRow(
         "Kagi News briefs",
         "Optional curated multi-source daily summaries. Noncommercial.",
-        makeSwitch(Boolean(state.providers.kagi.enabled), (on) => { state.providers.kagi.enabled = on; }),
+        makeSwitch(Boolean(state.providers.kagi.enabled), (on) => { state.providers.kagi.enabled = on; }, "Kagi News briefs"),
         kagiSub,
         "kagi news summaries"
       ),
       makeSettingRow(
         "Research & publications",
         "Optional academic papers and software releases matched to your interests.",
-        makeSwitch(Boolean(state.providers.research.enabled), (on) => { state.providers.research.enabled = on; }),
+        makeSwitch(Boolean(state.providers.research.enabled), (on) => { state.providers.research.enabled = on; }, "Research and publications"),
         resSub,
         "arxiv pubmed openalex eric plos github papers"
       ),
@@ -765,14 +779,14 @@
       makeSettingRow(
         "Basic cover",
         'Use a plain centered "agu" title page in Inter instead of the morning poster cover.',
-        makeSwitch(basicCover, (on) => { state.edition.cover_style = on ? "none" : "aperture"; }),
+        makeSwitch(basicCover, (on) => { state.edition.cover_style = on ? "none" : "aperture"; }, "Basic cover"),
         null,
         "poster aperture minimal title"
       ),
       makeSettingRow(
         "Article photos",
         "Embed selected images from stories inside your EPUB.",
-        makeSwitch(Boolean(state.edition.fetch_images), (on) => { state.edition.fetch_images = on; }),
+        makeSwitch(Boolean(state.edition.fetch_images), (on) => { state.edition.fetch_images = on; }, "Article photos"),
         null,
         "images pictures"
       ),
@@ -781,7 +795,7 @@
       deliveryRows.push(makeSettingRow(
         "Grayscale photos",
         "Convert embedded story images to monochrome for e-ink screens.",
-        makeSwitch(Boolean(state.edition.grayscale_images), (on) => { state.edition.grayscale_images = on; }),
+        makeSwitch(Boolean(state.edition.grayscale_images), (on) => { state.edition.grayscale_images = on; }, "Grayscale photos"),
         null,
         "monochrome eink black white"
       ));
@@ -801,61 +815,68 @@
     deliveryRows.push(makeSettingRow(
       "Auto-publish to Kobo Sync",
       "Send each morning build to your Kobo shelf and prune old unpinned issues. Editions in Kobo Collections stay forever.",
-      makeSwitch(Boolean(state.kobo.enabled), (on) => { state.kobo.enabled = on; }),
+      makeSwitch(Boolean(state.kobo.enabled), (on) => { state.kobo.enabled = on; }, "Auto-publish to Kobo Sync"),
       koboSub,
       "kobo clara sync wireless prune"
     ));
 
     return [
       { id: "general", title: "General", subtitle: "Reading pace, languages, and identity.", icon: "general", rows: generalRows },
-      { id: "interests", title: "Interests", subtitle: "What agu looks for and what it leaves out.", icon: "interests", rows: interestRows, count: chosen.length || null },
+      { id: "interests", title: "Interests", subtitle: "Subjects to follow and words to exclude.", icon: "interests", rows: interestRows, count: chosen.length || null },
       { id: "local", title: "Local", subtitle: "Optional local civic and cultural reporting.", icon: "local", rows: localRows, count: policy !== "none" ? "On" : null },
       { id: "sources", title: "Sources", subtitle: "Where your morning stories come from.", icon: "sources", rows: sourceRows, count: sourceCount() || null },
-      { id: "delivery", title: "Delivery", subtitle: "Cover appearance, photos, and Kobo sync.", icon: "delivery", rows: deliveryRows },
+      { id: "delivery", title: "Delivery", subtitle: "Cover style, photos, and Kobo Sync.", icon: "delivery", rows: deliveryRows },
     ];
   }
 
-  function renderNav() {
-    const models = buildSectionModels();
+  function renderNav(models) {
     const nav = $("nav-list");
     nav.textContent = "";
-
     for (const sec of models) {
-      const isAct = !searchQuery && activeSection === sec.id;
+      const isAct = activeSection === sec.id && !showRawConfig;
       nav.appendChild(el("button", {
         type: "button",
         class: "nav-item" + (isAct ? " active" : ""),
         onclick: () => {
-          searchQuery = "";
-          $("search-input").value = "";
+          showRawConfig = false;
+          if (searchQuery) {
+            searchQuery = "";
+            $("search-input").value = "";
+            renderContent();
+          }
           activeSection = sec.id;
-          renderNav();
-          renderContent();
+          renderNav(buildSectionModels());
+          const target = document.getElementById("sec-" + sec.id);
+          if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
         },
       },
         el("span", { class: "nav-left" },
           el("span", { class: "nav-icon" }, iconSvg(sec.icon)),
           sec.title
         ),
-        sec.count !== null && sec.count !== undefined ? el("span", { class: "nav-count", text: String(sec.count) }) : null
+        sec.count !== null && sec.count !== undefined
+          ? el("span", { class: "badge", "data-variant": "outline", text: String(sec.count) })
+          : null
       ));
     }
 
     nav.appendChild(el("div", { class: "nav-sep" }));
     nav.appendChild(el("button", {
       type: "button",
-      class: "nav-item" + (!searchQuery && activeSection === "config" ? " active" : ""),
+      class: "nav-item" + (showRawConfig ? " active" : ""),
       onclick: () => {
-        searchQuery = "";
-        $("search-input").value = "";
-        activeSection = "config";
-        renderNav();
+        showRawConfig = !showRawConfig;
         renderContent();
+        renderNav(buildSectionModels());
+        if (showRawConfig) {
+          const target = document.getElementById("sec-config");
+          if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
       },
     },
       el("span", { class: "nav-left" },
         el("span", { class: "nav-icon" }, iconSvg("config")),
-        "Config file"
+        showRawConfig ? "Hide config file" : "Config file"
       )
     ));
   }
@@ -869,18 +890,38 @@
       "agu doctor --config " + savedResult.path,
       "agu build --config " + savedResult.path,
     ]) {
-      const copyBtn = el("button", {
-        type: "button", class: "btn", text: "Copy",
-        onclick: async () => {
-          try {
-            await navigator.clipboard.writeText(cmd);
-            toast("Copied command");
-          } catch (_) {}
-        },
-      });
-      card.appendChild(el("div", { class: "cmd-line" }, el("code", { text: cmd }), copyBtn));
+      card.appendChild(el("div", { class: "cmd-line" },
+        el("code", { text: cmd }),
+        el("button", {
+          type: "button", class: "btn", "data-variant": "outline", "data-size": "sm", text: "Copy",
+          onclick: async () => {
+            try { await navigator.clipboard.writeText(cmd); toast("Copied command"); } catch (_) {}
+          },
+        })
+      ));
     }
     return card;
+  }
+
+  function attachScrollSpy() {
+    if (scrollObserver) scrollObserver.disconnect();
+    if (!("IntersectionObserver" in window)) return;
+    scrollObserver = new IntersectionObserver((entries) => {
+      if (searchQuery || showRawConfig) return;
+      const visible = entries
+        .filter((e) => e.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible.length) {
+        const nextId = visible[0].target.id.replace(/^sec-/, "");
+        if (nextId !== activeSection) {
+          activeSection = nextId;
+          renderNav(buildSectionModels());
+        }
+      }
+    }, { rootMargin: "-12% 0px -70% 0px", threshold: 0 });
+    for (const sec of document.querySelectorAll("section.section-group[id^='sec-']")) {
+      if (sec.id !== "sec-config") scrollObserver.observe(sec);
+    }
   }
 
   function renderContent() {
@@ -892,48 +933,43 @@
 
     const q = searchQuery.trim().toLowerCase();
     const models = buildSectionModels();
+    let totalRendered = 0;
 
-    if (q) {
-      inner.appendChild(el("div", { class: "page-header" },
-        el("h1", { class: "page-title", text: "Search results" }),
-        el("p", { class: "page-subtitle", text: 'Matching "' + searchQuery.trim() + '"' })
+    for (const sec of models) {
+      const rows = q ? sec.rows.filter((r) => r.searchText.includes(q)) : sec.rows;
+      if (!rows.length) continue;
+      totalRendered += rows.length;
+      inner.appendChild(el("section", { class: "section-group", id: "sec-" + sec.id },
+        el("div", { class: "section-header" },
+          el("h2", { class: "section-title", text: sec.title }),
+          !q ? el("p", { class: "section-sub", text: sec.subtitle }) : null
+        ),
+        el("div", { class: "settings-card" }, ...rows.map((r) => r.node))
       ));
-      let matches = 0;
-      for (const sec of models) {
-        const hitRows = sec.rows.filter((r) => r.searchText.includes(q));
-        if (!hitRows.length) continue;
-        matches += hitRows.length;
-        inner.appendChild(el("div", { class: "section-block" },
-          el("div", { class: "section-label", text: sec.title }),
-          el("div", { class: "card" }, ...hitRows.map((r) => r.node))
-        ));
-      }
-      if (!matches) {
-        inner.appendChild(el("div", { class: "empty-state", text: "No settings match that search." }));
-      }
-      return;
     }
 
-    if (activeSection === "config") {
-      inner.appendChild(el("div", { class: "page-header" },
-        el("h1", { class: "page-title", text: "Config file" }),
-        el("p", { class: "page-subtitle", text: boot.target_path })
-      ));
-      if (!isValid && lastError) {
-        inner.appendChild(el("div", { class: "notice-card error", text: lastError }));
-      }
-      inner.appendChild(el("pre", { class: "code-view", id: "code-view", text: lastToml || "# Generating..." }));
-      return;
+    if (q && totalRendered === 0) {
+      inner.appendChild(el("div", { class: "empty-state", text: 'No settings match "' + searchQuery.trim() + '".' }));
     }
 
-    const sec = models.find((m) => m.id === activeSection) || models[0];
-    inner.appendChild(el("div", { class: "page-header" },
-      el("h1", { class: "page-title", text: sec.title }),
-      el("p", { class: "page-subtitle", text: sec.subtitle })
-    ));
-    inner.appendChild(el("div", { class: "section-block" },
-      el("div", { class: "card" }, ...sec.rows.map((r) => r.node))
-    ));
+    if (showRawConfig) {
+      inner.appendChild(el("section", { class: "section-group", id: "sec-config" },
+        el("div", { class: "section-header" },
+          el("h2", { class: "section-title", text: "Config file" }),
+          el("p", { class: "section-sub", text: boot.target_path })
+        ),
+        (!isValid && lastError) ? el("div", { class: "notice-card error", text: lastError }) : null,
+        el("pre", { class: "code-view", id: "code-view", text: lastToml || "# Generating..." })
+      ));
+    }
+
+    attachScrollSpy();
+  }
+
+  function renderAll() {
+    const models = buildSectionModels();
+    renderNav(models);
+    renderContent();
   }
 
   function renderStatus() {
@@ -993,7 +1029,6 @@
 
   $("search-input").addEventListener("input", (e) => {
     searchQuery = e.target.value;
-    renderNav();
     renderContent();
   });
 
@@ -1012,6 +1047,7 @@
     renderContent();
     renderStatus();
     toast("Saved " + boot.target_name);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   });
 
   $("download-btn").addEventListener("click", () => {
@@ -1034,7 +1070,6 @@
     toast("Server stopped — you can close this tab");
   });
 
-  renderNav();
-  renderContent();
+  renderAll();
   runValidate();
 })();

@@ -757,10 +757,19 @@ def _safe_json_for_script(data: dict[str, Any]) -> str:
 def _render_setup_html(bootstrap: dict[str, Any], *, inline_assets: bool = False) -> bytes:
     template = _read_asset_text("index.html")
     if inline_assets:
-        css_block = "<style>\n" + _read_asset_text("setup.css") + "\n</style>"
+        css_block = (
+            "<style>\n"
+            + _read_asset_text("basecoat.min.css")
+            + "\n"
+            + _read_asset_text("setup.css")
+            + "\n</style>"
+        )
         js_block = "<script>\n" + _read_asset_text("setup.js") + "\n</script>"
     else:
-        css_block = '<link rel="stylesheet" href="/assets/setup.css"/>'
+        css_block = (
+            '<link rel="stylesheet" href="/assets/basecoat.min.css"/>\n'
+            '<link rel="stylesheet" href="/assets/setup.css"/>'
+        )
         js_block = '<script src="/assets/setup.js" defer></script>'
     rendered = (
         template
@@ -787,6 +796,7 @@ def make_setup_server(
     _validate_loopback(host)
     target = Path(config_path).resolve()
     csrf_token = secrets.token_hex(16)
+    basecoat_bytes = _read_asset_text("basecoat.min.css").encode("utf-8")
     css_bytes = _read_asset_text("setup.css").encode("utf-8")
     js_bytes = _read_asset_text("setup.js").encode("utf-8")
 
@@ -876,6 +886,9 @@ def make_setup_server(
                     "schema": _schema_payload(),
                 }
                 self._send(200, _render_setup_html(bootstrap), "text/html; charset=utf-8")
+                return
+            if path == "/assets/basecoat.min.css":
+                self._send(200, basecoat_bytes, "text/css; charset=utf-8")
                 return
             if path == "/assets/setup.css":
                 self._send(200, css_bytes, "text/css; charset=utf-8")
