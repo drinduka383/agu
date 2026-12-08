@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>agu — Settings</title>
+<!--AGU_CSS-->
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" aria-label="Settings navigation">
+    <div class="sidebar-top">
+      <div class="brand-row">
+        <div class="brand-lockup">
+          <span class="brand-mark">agu</span>
+          <span class="brand-badge" id="mode-badge"></span>
+        </div>
+        <button type="button" class="icon-btn" id="theme-btn" title="Toggle light/dark theme" aria-label="Toggle theme"></button>
+      </div>
+      <div class="search-wrap">
+        <span class="search-icon" id="search-icon" aria-hidden="true"></span>
+        <input type="search" id="search-input" placeholder="Search settings..." autocomplete="off"/>
+      </div>
+    </div>
+
+    <nav class="nav-list" id="nav-list"></nav>
+
+    <div class="sidebar-footer">
+      <div class="status-line">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="status-text" id="status-text">Checking...</span>
+      </div>
+      <button type="button" class="btn primary full" id="save-btn" disabled>Save settings</button>
+      <div class="footer-links">
+        <button type="button" class="link-btn" id="download-btn" disabled>Download .toml</button>
+        <button type="button" class="link-btn" id="stop-btn">Stop server</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="content" aria-live="polite">
+    <div class="content-inner" id="content-inner"></div>
+  </main>
+</div>
+
+<div class="toast-host" id="toast-host" aria-live="polite"></div>
+
+<script type="application/json" id="agu-bootstrap"><!--AGU_BOOTSTRAP--></script>
+<!--AGU_JS-->
+</body>
+</html>

@@ -115,12 +115,22 @@ def test_setup_server_security_opml_and_save_end_to_end(tmp_path: Path) -> None:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # GET / serves HTML with embedded bootstrap JSON and strict CSP
+        # GET / serves HTML with embedded bootstrap JSON and strict CSP; static assets resolve cleanly
         with urlrequest.urlopen(url, timeout=10) as resp:
             assert resp.status == 200
             html_page = resp.read().decode("utf-8")
             assert "agu-bootstrap" in html_page
+            assert "/assets/setup.css" in html_page
+            assert "/assets/setup.js" in html_page
             assert "default-src 'self'" in resp.headers.get("Content-Security-Policy", "")
+        with urlrequest.urlopen(url + "assets/setup.css", timeout=10) as resp:
+            assert resp.status == 200
+            assert "text/css" in resp.headers.get("Content-Type", "")
+            assert "--canvas:" in resp.read().decode("utf-8")
+        with urlrequest.urlopen(url + "assets/setup.js", timeout=10) as resp:
+            assert resp.status == 200
+            assert "javascript" in resp.headers.get("Content-Type", "")
+            assert "agu-bootstrap" in resp.read().decode("utf-8")
 
         # GET /api/state returns schema + initial state
         status, api_state = _http_json(url + "api/state")
