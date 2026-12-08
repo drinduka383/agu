@@ -22,7 +22,19 @@ agu kobo publish --store ~/.local/share/agu/kobo \
 
 Tip: set `[kobo] state_dir = "~/.local/share/agu/kobo"` and `keep_latest = 14` in `agu.toml`
 so a daily timer builds today's edition, publishes it to Kobo, and automatically archives
-issues older than 14 days off your Kobo shelf on the next Sync.
+unpinned issues older than 14 days off your Kobo shelf on the next Sync.
+
+To save (pin) a specific favorite edition so auto-pruning never deletes it:
+
+- **On Kobo:** add the edition to any Kobo Collection (for example `"Saved"`), then Sync.
+- **In a browser:** open `<your-public-url>/kobo/<token>/shelf` to Save, Unsave, Delete, or Restore archived issues.
+- **From the CLI:**
+  ```bash
+  agu kobo keep --store ~/.local/share/agu/kobo 2026-12-08
+  agu kobo unkeep --store ~/.local/share/agu/kobo 2026-12-08
+  agu kobo restore --store ~/.local/share/agu/kobo 2026-12-08
+  agu kobo list --store ~/.local/share/agu/kobo --all
+  ```
 
 To generate ready-to-install user `systemd` units (`agu-kobo.service`, `agu-morning.service`,
 `agu-morning.timer`) and a `Caddyfile.snippet` automatically:

@@ -13,110 +13,9 @@ from .logging import configure_logging
 from .models import FeedConfig
 from .reading_time import normalize_language_tag
 from .setup_tools import generate_pi_deploy, run_doctor
+from .setup_web import default_form_state, render_agu_toml, run_setup_wizard
 from .state import AguState
 from .unified import build_edition, load_agu_config, replay_edition
-
-_STARTER_CONFIG = """# agu unified configuration — edit your feeds, languages, and optional providers.
-# Build an edition:   agu build --config agu.toml
-# Replay offline:     agu replay output/<date>/snapshot --config agu.toml
-# Sync to Kobo:       agu kobo init --state-dir var/kobo && agu kobo serve --state-dir var/kobo
-
-[edition]
-title = "agu"
-timezone = "Europe/Belgrade"
-language = "en"
-languages = ["en", "sq"]
-minimum_minutes = 8
-target_minutes = 11
-maximum_minutes = 14
-lookback_hours = 36
-output_dir = "output"
-state_db = "var/agu.sqlite3"
-fetch_images = true
-strict_licensed_text = false
-max_per_feed = 3
-max_per_section = 6
-
-[profile]
-# Reuse an existing profile file, OR delete `path` and define interests inline below.
-# path = "config/alpha-prishtina.toml"
-city = "Prishtina"
-country_region = "Kosovo"
-nearby_regions = ["Kosovo", "Balkans"]
-exclusions = ["influencers", "crime"]
-world_news_appetite = 1
-
-[profile.broad_interests]
-science = 3
-technology = 2
-education = 3
-culture_arts = 2
-health_medicine = 2
-
-[profile.specific_interests]
-robotics = 3
-biorobotics = 3
-prosthetics = 3
-open_source = 3
-engineering_education = 3
-
-[profile.local_information]
-appetite = 3
-policy = "ordinary"
-useful_categories = ["education", "science_research", "technology_engineering", "public_events", "civic_infrastructure"]
-
-[providers.kagi]
-# Optional Kagi News batches. Direct [[feeds]] below fill Kagi's timezone/batch blind spot
-# and deduplicate automatically when Kagi catches up the next day.
-enabled = false
-categories = ["world", "tech", "science"]
-language = "en"
-
-[providers.research]
-# Optional profile-driven research and open-source release discovery.
-enabled = false
-sources = ["arxiv", "openalex", "github", "pubmed", "eric", "plos"]
-window_days = 14
-
-[kobo]
-# Uncomment to automatically publish each non-review build into your local agu-kobo server:
-# state_dir = "var/kobo"
-# Automatically archive older newspapers off Kobo after N issues:
-# keep_latest = 14
-
-# Continuous direct RSS/Atom feeds — always fresh right up to build time,
-# preserved in their original language with per-article EPUB xml:lang support.
-[[feeds]]
-id = "prishtina-insight"
-name = "Prishtina Insight"
-url = "https://prishtinainsight.com/feed/"
-language = "en"
-section = "Local"
-priority = 2
-extract_linked_pages = false
-
-[[feeds]]
-id = "mit-robotics"
-name = "MIT News Robotics"
-url = "https://news.mit.edu/topic/mitrobotics-rss.xml"
-language = "en"
-section = "Robotics & Science"
-topics = ["robotics", "biorobotics"]
-priority = 2
-extract_linked_pages = false
-
-# Add your favorite Albanian (sq), Chinese (zh), or other original-language RSS feeds:
-# [[feeds]]
-# id = "koha"
-# name = "KOHA"
-# url = "https://www.koha.net/rss"
-# language = "sq"
-# section = "Local"
-# priority = 2
-# extract_linked_pages = true
-"""
-
-_SUBCOMMANDS = frozenset({"build", "replay", "status", "init", "import-history", "kobo", "morning"})
 
 
 def _parse_as_of(value: str | None) -> datetime | None:
@@ -150,9 +49,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command")
 
-    p_init = sub.add_parser("init", help="write a starter agu.toml configuration")
+    p_init = sub.add_parser("init", help="write a starter agu.toml (or launch --web localhost setup)")
     p_init.add_argument("--output", type=Path, default=Path("agu.toml"))
     p_init.add_argument("--force", action="store_true", help="overwrite an existing file")
+    p_init.add_argument("--web", action="store_true", help="launch the localhost setup & profile studio")
+    p_init.add_argument("--port", type=int, default=0, help="loopback port for --web (default: random free port)")
+    p_init.add_argument("--no-open", action="store_true", help="do not auto-open browser with --web")
+
+    p_studio = sub.add_parser(
+        "setup",
+        help="launch local web studio to create or edit your reader profile & agu.toml",
+        description="Launch agu's loopback-only local web studio to create or edit your reader profile & agu.toml.",
+    )
+    p_studio.add_argument("--config", type=Path, default=Path("agu.toml"), help="path to agu.toml to create or edit")
+    p_studio.add_argument("--port", type=int, default=0, help="loopback port (default: random free port)")
+    p_studio.add_argument("--no-open", action="store_true", help="do not auto-open browser")
 
     p_build = sub.add_parser("build", help="fetch configured sources and build today's EPUB edition")
     p_build.add_argument("--config", type=Path, default=Path("agu.toml"))
@@ -222,12 +133,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             target: Path = args.output
+            if args.web:
+                return run_setup_wizard(target, port=args.port, open_browser=not args.no_open)
             if target.exists() and not args.force:
                 raise FileExistsError(f"{target} already exists (pass --force to overwrite)")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(_STARTER_CONFIG, encoding="utf-8", newline="\n")
+            starter = render_agu_toml(default_form_state())
+            target.write_text(starter, encoding="utf-8", newline="\n")
             print(json.dumps({"written": str(target.resolve())}, indent=2))
             return 0
+
+        if args.command == "setup":
+            return run_setup_wizard(args.config, port=args.port, open_browser=not args.no_open)
 
         if args.command == "build":
             configure_logging(args.log_level)

@@ -519,7 +519,104 @@ def test_kobo_collection_pinning_prune_exemption_and_shelf_ui(tmp_path: Path, ca
         ) as resp:
             assert "Restored" in resp.read().decode("utf-8")
         assert any(ed.issue_date == "2026-12-04" and ed.pinned for ed in store.list_editions())
+
+        # CLI remove -> list --all -> restore (both pinned and --no-pin).
+        assert kobo_main(["remove", "--book-id", "2026-12-04", "--store", str(tmp_path / "store")]) == 0
+        capsys.readouterr()
+        assert kobo_main(["list", "--all", "--store", str(tmp_path / "store")]) == 0
+        all_rows = json.loads(capsys.readouterr().out)
+        assert any(r["issue_date"] == "2026-12-04" and r["removed"] is True for r in all_rows)
+
+        assert kobo_main(["restore", "2026-12-04", "--store", str(tmp_path / "store")]) == 0
+        restored_out = json.loads(capsys.readouterr().out)
+        assert restored_out["restored"] is True
+        assert restored_out["pinned"] is True
+
+        assert kobo_main(["remove", "--book-id", "2026-12-04", "--store", str(tmp_path / "store")]) == 0
+        capsys.readouterr()
+        assert kobo_main(["restore", "2026-12-04", "--no-pin", "--store", str(tmp_path / "store")]) == 0
+        restored_unpinned = json.loads(capsys.readouterr().out)
+        assert restored_unpinned["restored"] is True
+        assert restored_unpinned["pinned"] is False
     finally:
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_kobo_upstream_tag_pins_local_book_and_proxies_delete(tmp_path: Path) -> None:
+    """When a collection is created empty upstream, adding an agu book pins it and deleting proxies upstream."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    upstream_calls: list[tuple[str, str]] = []
+
+    class FakeUpstream(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            upstream_calls.append(("POST", self.path))
+            body = json.dumps("upstream-tag-uuid").encode("utf-8")
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_DELETE(self) -> None:
+            upstream_calls.append(("DELETE", self.path))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    up = ThreadingHTTPServer(("127.0.0.1", 0), FakeUpstream)
+    up_thread = threading.Thread(target=up.serve_forever, daemon=True)
+    up_thread.start()
+
+    store = KoboSyncStore(tmp_path / "store")
+    token = store.ensure_token()
+    ed = store.publish(_sample_epub(tmp_path, "d8", day="2026-12-08"), day="2026-12-08")
+    server = make_kobo_server(
+        store,
+        host="127.0.0.1",
+        port=0,
+        proxy_store=True,
+        kobo_store_origin=f"http://127.0.0.1:{up.server_port}",
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}/kobo/{token}"
+        # 1. User creates empty collection "saved agu editions" -> forwarded to upstream Kobo Store
+        with _request(
+            f"{base}/v1/library/tags",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({"Name": "saved agu editions", "Items": []}).encode("utf-8"),
+        ) as resp:
+            assert resp.status == 201
+            tag_id = json.loads(resp.read())
+            assert tag_id == "upstream-tag-uuid"
+
+        # 2. User adds Dec 8 to that collection -> pinned locally!
+        with _request(
+            f"{base}/v1/library/tags/{tag_id}/items",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({"items": [{"revisionId": ed.book_id}]}).encode("utf-8"),
+        ) as resp:
+            assert resp.status == 201
+        assert store.get_edition(ed.book_id).pinned is True
+
+        # 3. Deleting the upstream collection unpins Dec 8 AND proxies DELETE to upstream Kobo Store!
+        with _request(f"{base}/v1/library/tags/{tag_id}", method="DELETE") as resp:
+            assert resp.status == 200
+        assert store.get_edition(ed.book_id).pinned is False
+        assert ("DELETE", f"/v1/library/tags/{tag_id}") in upstream_calls
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+        up.shutdown()
+        up_thread.join()
+        up.server_close()

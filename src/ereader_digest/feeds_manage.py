@@ -49,10 +49,25 @@ def parse_opml(
     extract_linked_pages: bool = False,
 ) -> list[FeedConfig]:
     """Parse an OPML 1.0/2.0 subscription file into validated FeedConfig records."""
+    return parse_opml_bytes(
+        Path(path).read_bytes(),
+        default_language=default_language,
+        default_section=default_section,
+        extract_linked_pages=extract_linked_pages,
+    )
+
+
+def parse_opml_bytes(
+    raw: bytes,
+    *,
+    default_language: str | None = None,
+    default_section: str | None = None,
+    extract_linked_pages: bool = False,
+) -> list[FeedConfig]:
+    """Parse raw OPML 1.0/2.0 bytes into SSRF-validated FeedConfig records."""
     lang = normalize_language_tag(default_language) if default_language else None
     if default_language and lang is None:
         raise ValueError(f"invalid language tag: {default_language!r}")
-    raw = Path(path).read_bytes()
     parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=False)
     try:
         root = etree.fromstring(raw, parser=parser)

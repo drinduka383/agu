@@ -14,12 +14,14 @@
 python3 -m venv .venv
 .venv/bin/pip install -e .        # on Windows: .venv\Scripts\pip install -e .
 
-# 1. Create a starter config and customize your feeds, languages, and interests:
+# 1. Create or customize your profile, feeds, and languages in the local setup studio:
+agu setup --config agu.toml       # opens a loopback-only localhost form in your browser
+# Or write a neutral starter config directly from the CLI:
 agu init --output agu.toml
 
 # Optional: import feeds from an OPML export or add one directly:
 agu feeds import subscriptions.opml --config agu.toml
-agu feeds add https://www.koha.net/rss --name KOHA --language sq --section Local --extract --config agu.toml
+agu feeds add https://example.org/feed.xml --name "Example" --language en --section Local --config agu.toml
 
 # 2. Verify your setup offline:
 agu doctor --config agu.toml
@@ -51,8 +53,12 @@ agu build --config agu.toml --publish-kobo ~/.local/share/agu/kobo
 agu kobo serve --store ~/.local/share/agu/kobo \
   --public-url https://<your-pi>.<your-tailnet>.ts.net
 
-# Keep only the newest 14 issues on your Kobo shelf (older ones archive cleanly on next Sync):
+# Keep only the newest 14 unpinned issues on your Kobo shelf (saved editions are never pruned):
 agu kobo prune --store ~/.local/share/agu/kobo --keep 14
+
+# Save (pin) a favorite edition, or restore an archived one back to Kobo:
+agu kobo keep --store ~/.local/share/agu/kobo 2026-12-08
+agu kobo restore --store ~/.local/share/agu/kobo 2026-12-08
 
 # Generate ready-to-install Raspberry Pi systemd units + Caddy snippet:
 agu setup-pi --out deploy/pi \

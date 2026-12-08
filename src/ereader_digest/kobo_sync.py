@@ -580,17 +580,23 @@ class KoboSyncStore:
                     )
         return matched
 
-    def delete_tag(self, tag_id: str) -> bool:
-        """Delete a local Kobo collection and unpin books that belong to no remaining collection."""
+    def delete_tag(self, tag_id: str) -> tuple[bool, int]:
+        """Delete a Kobo collection locally and unpin books that belong to no remaining collection.
+
+        Returns ``(had_local_tag, removed_item_count)`` so callers know whether an upstream
+        Kobo Store tag DELETE still needs to be proxied.
+        """
         now_iso = _iso_utc()
         with self._lock, self._connect() as conn:
             tag_row = conn.execute("SELECT tag_id FROM kobo_tags WHERE tag_id = ?", (tag_id,)).fetchone()
             item_rows = conn.execute(
                 "SELECT book_id FROM kobo_tag_items WHERE tag_id = ?", (tag_id,)
             ).fetchall()
-            if tag_row is None and not item_rows:
-                return False
-            conn.execute("UPDATE kobo_tags SET deleted = 1, modified_at = ? WHERE tag_id = ?", (now_iso, tag_id))
+            had_local_tag = tag_row is not None
+            if not had_local_tag and not item_rows:
+                return False, 0
+            if had_local_tag:
+                conn.execute("UPDATE kobo_tags SET deleted = 1, modified_at = ? WHERE tag_id = ?", (now_iso, tag_id))
             conn.execute("DELETE FROM kobo_tag_items WHERE tag_id = ?", (tag_id,))
             for row in item_rows:
                 bid = str(row["book_id"])
@@ -602,7 +608,7 @@ class KoboSyncStore:
                         "UPDATE editions SET pinned = 0, modified_at = ? WHERE book_id = ?",
                         (now_iso, bid),
                     )
-            return True
+            return had_local_tag, len(item_rows)
 
     def prune(
         self,
@@ -873,16 +879,21 @@ def _validate_bind(host: str, allow_lan_http: bool) -> None:
 
 
 def _extract_tag_book_ids(payload: dict[str, object]) -> list[str]:
-    raw_items = payload.get("Items")
+    raw_items = payload.get("Items") if "Items" in payload else payload.get("items")
     if not isinstance(raw_items, list):
         return []
     ids: list[str] = []
     for entry in raw_items:
         if not isinstance(entry, dict):
             continue
-        rev = str(entry.get("RevisionId") or "").strip()
-        if rev:
-            ids.append(rev)
+        raw_id = (
+            entry.get("RevisionId")
+            or entry.get("revisionId")
+            or entry.get("EntityId")
+            or entry.get("entityId")
+        )
+        if isinstance(raw_id, str) and raw_id.strip():
+            ids.append(raw_id.strip())
     return ids
 
 
@@ -1424,10 +1435,13 @@ def make_kobo_server(
             tag_single = re.fullmatch(r"/v1/library/tags/([^/]+)", rel_path, re.I)
             if tag_single and method == "DELETE":
                 tag_id = tag_single.group(1)
-                if store.delete_tag(tag_id):
-                    log_event("tag_deleted", tag_id=tag_id)
+                had_local_tag, removed_items = store.delete_tag(tag_id)
+                if had_local_tag:
+                    log_event("tag_deleted", tag_id=tag_id, unpinned_count=removed_items)
                     self._send_bytes(200, b"", "application/json; charset=utf-8")
                     return
+                if removed_items:
+                    log_event("tag_items_removed", tag_id=tag_id, count=removed_items)
                 if proxy_store:
                     self._proxy_and_relay(method, rel_path, query, body, head_only=head_only)
                     return
@@ -1710,6 +1724,7 @@ def main(argv: list[str] | None = None) -> int:
 
     list_cmd = sub.add_parser("list", help="list published editions in the Kobo sync store")
     list_cmd.add_argument("--store", type=Path, required=True)
+    list_cmd.add_argument("--all", dest="include_removed", action="store_true", help="include archived/removed editions")
 
     prune_cmd = sub.add_parser("prune", help="keep the newest N editions and archive older ones off Kobo")
     prune_cmd.add_argument("--store", type=Path, required=True)
@@ -1728,6 +1743,11 @@ def main(argv: list[str] | None = None) -> int:
     unkeep_cmd = sub.add_parser("unkeep", help="unpin an edition so rolling prune may rotate it off later")
     unkeep_cmd.add_argument("--store", type=Path, required=True)
     unkeep_cmd.add_argument("target", help="book_id, unique prefix, or YYYY-MM-DD issue date")
+
+    restore_cmd = sub.add_parser("restore", help="restore an archived edition whose EPUB is still on disk")
+    restore_cmd.add_argument("--store", type=Path, required=True)
+    restore_cmd.add_argument("target", help="book_id, unique prefix, or YYYY-MM-DD issue date")
+    restore_cmd.add_argument("--no-pin", action="store_true", help="restore without pinning against future prune")
 
     serve_cmd = sub.add_parser("serve", help="run the native Kobo Sync HTTP server")
     serve_cmd.add_argument("--store", type=Path, required=True)
@@ -1767,8 +1787,9 @@ def main(argv: list[str] | None = None) -> int:
             }, ensure_ascii=False, indent=2))
             return 0
         if args.command == "list":
-            rows = [
-                {
+            rows = []
+            for ed in store.list_editions(include_removed=args.include_removed):
+                entry = {
                     "seq": ed.seq,
                     "book_id": ed.book_id,
                     "issue_date": ed.issue_date,
@@ -1776,8 +1797,9 @@ def main(argv: list[str] | None = None) -> int:
                     "size_bytes": ed.size_bytes,
                     "pinned": ed.pinned,
                 }
-                for ed in store.list_editions()
-            ]
+                if args.include_removed:
+                    entry["removed"] = ed.removed
+                rows.append(entry)
             print(json.dumps(rows, ensure_ascii=False, indent=2))
             return 0
         if args.command == "prune":
@@ -1805,6 +1827,18 @@ def main(argv: list[str] | None = None) -> int:
             if ed is None:
                 raise ValueError(f"edition not found: {args.target}")
             print(json.dumps({"pinned": False, "book_id": ed.book_id, "issue_date": ed.issue_date}, indent=2))
+            return 0
+        if args.command == "restore":
+            ed = store.restore(args.target, pin=not args.no_pin)
+            if ed is None:
+                raise ValueError(f"archived edition not found or EPUB copy missing: {args.target}")
+            print(json.dumps({
+                "restored": True,
+                "pinned": ed.pinned,
+                "book_id": ed.book_id,
+                "issue_date": ed.issue_date,
+                "seq": ed.seq,
+            }, indent=2))
             return 0
         if args.command == "kobo-config":
             out = write_kobo_config_snippet(store, args.public_url, args.output)
