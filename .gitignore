@@ -45,3 +45,6 @@ secrets.*
 setup-ui/node_modules/
 setup-ui/dist/
 .hallmark/
+/agu
+/agu.exe
+/agu-*

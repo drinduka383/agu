@@ -1,43 +1,97 @@
-# Self-hosted Kobo Sync (no Calibre required)
+# Self-hosted Kobo Sync & OPDS (Zero-Setup Single Binary)
 
-`agu-kobo` runs a small local Kobo Sync server directly from `agu`, backed by
-SQLite and immutable validated EPUBs. It works on a Raspberry Pi, Linux, macOS,
-or Windows without Calibre, Calibre-Web, custom device certificates, or a
-central account.
+`agu` ships as a single static binary with a built-in native Kobo Sync server,
+an OPDS 1.2 catalog, a private web shelf, embedded Tailscale Funnel (`tsnet`),
+and embedded Let's Encrypt HTTPS (`certmagic`). It works on a Raspberry Pi,
+Linux, macOS, or Windows without Python, Calibre, Calibre-Web, custom device
+certificates, or Caddy.
 
-## 1. Initialize and publish an edition
-
-You can invoke the Kobo server either as `agu kobo ...` or `agu-kobo ...`:
+## 1. Install `agu`
 
 ```bash
-agu kobo init --store ~/.local/share/agu/kobo
-
-# Option A: Build today's edition and publish it straight into the Kobo store:
-agu build --config agu.toml --publish-kobo ~/.local/share/agu/kobo
-
-# Option B: Publish any existing EPUB file manually:
-agu kobo publish --store ~/.local/share/agu/kobo \
-  --epub output/agu-morning.epub --date 2026-12-02
+# Linux / Raspberry Pi (arm64 & amd64) / macOS
+curl -fsSL https://raw.githubusercontent.com/drinduka383/agu/main/install.sh | sh
 ```
 
-Tip: set `[kobo] state_dir = "~/.local/share/agu/kobo"` and `keep_latest = 14` in `agu.toml`
-so a daily timer builds today's edition, publishes it to Kobo, and automatically archives
-unpinned issues older than 14 days off your Kobo shelf on the next Sync.
+Or on Windows PowerShell:
 
-To save (pin) a specific favorite edition so auto-pruning never deletes it:
+```powershell
+irm https://raw.githubusercontent.com/drinduka383/agu/main/install.ps1 | iex
+```
+
+## 2. Configure & turn on hosting (recommended)
+
+Launch the local setup studio (or double-click `agu` with no arguments):
+
+```bash
+agu setup --config agu.toml
+```
+
+Under **Delivery → Auto-publish to Kobo Sync**, open **Wireless hosting & device pairing** to:
+
+1. Enable HTTPS hosting:
+   - **Built-in Tailscale Funnel (`--mode tsnet`)** (default): runs embedded `tsnet` Funnel directly inside `agu` (1 browser sign-in, no `tailscaled`, no root, static `https://<host>.ts.net` URL, works on any Wi-Fi).
+   - **Existing Tailscale (`--mode system-tailscale`)**: automatically detects and reuses system `tailscale` Funnel if already installed on the machine.
+   - **Custom domain (`--mode domain --domain agu.example.com`)**: embedded ACME / Let's Encrypt TLS directly inside `agu` (no Caddy or Nginx needed).
+2. Install the OS background service (`systemd --user` on Linux/Pi, `launchd` on macOS, Task Scheduler on Windows) so editions build automatically every morning and the sync server stays online.
+3. Verify live HTTPS reachability (`/ping`), pair a USB-connected Kobo (with an automatic private backup of `Kobo eReader.conf` before modifying anything), or copy your private OPDS / shelf URL.
+
+Or from the CLI:
+
+```bash
+# Build & publish today's edition
+agu build --config agu.toml --publish-kobo ~/.local/share/agu/kobo
+
+# Option A — Run the sync server with built-in Tailscale Funnel (no tailscaled needed)
+agu host --store ~/.local/share/agu/kobo --mode tsnet
+
+# Option B — Run behind existing system Tailscale Funnel
+agu host --store ~/.local/share/agu/kobo --mode system-tailscale
+
+# Option C — Run on your own domain with built-in Let's Encrypt HTTPS
+agu host --store ~/.local/share/agu/kobo --mode domain --domain agu.example.com
+
+# Install OS background services (sync server + daily morning build timer)
+agu host --install-service --config agu.toml --store ~/.local/share/agu/kobo --mode tsnet --morning-time 06:30
+
+# Generate the private Kobo [OneStoreServices] snippet manually (or use USB auto-pairing in `agu setup`)
+agu kobo kobo-config --store ~/.local/share/agu/kobo --public-url https://<your-host> --output kobo-snippet.conf
+```
+
+## 3. Managing editions & rolling shelf pruning
+
+Set `[kobo] state_dir = "~/.local/share/agu/kobo"` and `keep_latest = 14` in `agu.toml`
+so the daily timer publishes today's edition and automatically archives unpinned
+issues older than 14 days off your Kobo shelf on the next Sync.
+
+To save (pin) a favorite edition so auto-pruning never removes it:
 
 - **On Kobo:** add the edition to any Kobo Collection (for example `"Saved"`), then Sync.
-- **In a browser:** open `<your-public-url>/kobo/<token>/shelf` to Save, Unsave, Delete, or Restore archived issues.
+- **In a browser:** open `<your-public-url>/kobo/<token>/shelf` to Save, Unsave, Delete, Restore, or download raw `.epub` files.
 - **From the CLI:**
   ```bash
   agu kobo keep --store ~/.local/share/agu/kobo 2026-12-08
   agu kobo unkeep --store ~/.local/share/agu/kobo 2026-12-08
   agu kobo restore --store ~/.local/share/agu/kobo 2026-12-08
   agu kobo list --store ~/.local/share/agu/kobo --all
+  agu kobo prune --store ~/.local/share/agu/kobo --keep 14
   ```
 
-To generate ready-to-install user `systemd` units (`agu-kobo.service`, `agu-morning.service`,
-`agu-morning.timer`) and a `Caddyfile.snippet` automatically:
+Publishing is idempotent: re-publishing the same profile, date, and EPUB bytes
+returns the same book ID without creating duplicates.
+
+## 4. Supported e-readers
+
+Every running `agu` server serves all three delivery endpoints under your private
+bearer URL (never share or commit URLs containing `/kobo/<token>`):
+
+- **Stock Kobo (Nickel):** point `[OneStoreServices]` `api_endpoint` and `image_host` to `<public-url>/kobo/<token>` (generated via `agu host pair-kobo` or `agu kobo kobo-config`). `storeapi.kobo.com` pass-through is enabled by default so normal Kobo account sync and store purchases continue to work.
+- **KOReader / PocketBook / Boox / Thorium (OPDS 1.2):** add `<public-url>/kobo/<token>/opds.xml` as an OPDS catalog.
+- **Any e-reader browser / Send-to-Kindle / direct download:** open `<public-url>/kobo/<token>/shelf` or download `<public-url>/kobo/<token>/latest.epub`.
+
+## 5. Manual systemd / Caddy deployment files (optional)
+
+If you prefer generating standalone `systemd` unit files and a `Caddyfile.snippet` for a headless Raspberry Pi:
 
 ```bash
 agu setup-pi --out deploy/pi \
@@ -45,43 +99,3 @@ agu setup-pi --out deploy/pi \
   --kobo-store /home/pi/.local/share/agu/kobo \
   --public-url https://<your-pi>.<your-tailnet>.ts.net
 ```
-
-Publishing is idempotent: re-publishing the same profile, date, and EPUB bytes
-returns the same book ID without creating duplicates on Kobo.
-
-## 2. Expose over trusted HTTPS (recommended on a Raspberry Pi)
-
-Run `agu-kobo serve` bound to loopback (`127.0.0.1:8787`), then put a real
-publicly trusted HTTPS certificate in front of it so stock Kobo firmware trusts
-the connection with zero `.kobo/certificates/` modifications:
-
-- **Tailscale Funnel** (works from any Wi-Fi, home or away):
-  ```bash
-  agu-kobo serve --store ~/.local/share/agu/kobo \
-    --public-url https://<your-pi>.<your-tailnet>.ts.net
-  # In another shell / systemd unit:
-  tailscale funnel --bg 8787
-  ```
-- **Existing reverse proxy (Caddy / Nginx)** on your own domain:
-  Forward `/kobo/` to `http://127.0.0.1:8787` and pass
-  `--public-url https://<your-domain>`.
-
-Store pass-through (`storeapi.kobo.com`) is enabled by default so normal Kobo
-account sync and store purchases continue to work. Pass `--no-proxy` to run
-completely offline.
-
-## 3. Generate the private Kobo config snippet
-
-```bash
-agu-kobo kobo-config --store ~/.local/share/agu/kobo \
-  --public-url https://<your-pi>.<your-tailnet>.ts.net \
-  --output kobo-snippet.conf
-```
-
-Back up `.kobo/Kobo/Kobo eReader.conf` privately before editing, then merge only
-the `api_endpoint` and `image_host` lines into `[OneStoreServices]`. Never share
-or commit the file — the `/kobo/<token>` URL is a bearer credential.
-
-Safely eject the Kobo, reconnect Wi-Fi, and tap ordinary stock **Sync**.
-Each morning edition appears in **My Books** with its date and cover thumbnail;
-subsequent Syncs deliver only new editions.

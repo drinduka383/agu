@@ -2,30 +2,39 @@
 
 ## Project
 
-**agu** is a finite, personalized, multilingual morning edition generator and self-hosted native Kobo Sync server for e-readers (noncommercial, self-hosted, zero mandatory Calibre/cloud/LLM/Kagi).
+**agu** is a finite, personalized, multilingual morning edition generator and self-hosted wireless e-reader sync server (**Kobo Sync + OPDS 1.2 + web shelf**) written in pure Go (`CGO_ENABLED=0`, zero mandatory Python/Calibre/Caddy/`tailscaled`/cloud/LLM/Kagi).
 
 ## Current state
 
 `delivery/wireless-foundation` (`5182bac`) remains untouched as a rollback branch.
 
-- **Baseline & CI hardening:** Python 3.11+ & Windows portability (`msvcrt` locking, UTF-8, LF `.gitattributes`), EPUB XML `id` safety, bounded image fetching/pagination, word-boundary exclusion matching, and wheel packaging. CI validates Ubuntu (3.11 & 3.13) + Windows (3.13) with EPUBCheck 5.3.0.
-- **Native Calibre-free Kobo Sync:** `src/ereader_digest/kobo_sync.py` (`agu kobo` / `agu-kobo`) backed by SQLite monotonic sync, KePub conversion (`kepub.py`), Pillow e-ink poster covers (`cover.py`), `storeapi.kobo.com` pass-through proxy (preserving normal Kobo purchases), Kobo collection auto-pinning + private `/shelf` UI, rolling shelf pruning (`agu kobo prune` / `[kobo] keep_latest`), and `agu setup-pi` systemd/Caddy generator.
-- **Unified multilingual pipeline:**
-  - Single unified CLI (`agu_cli.py`) and local `shadcn/ui` settings app (`setup_web.py` + `setup-ui/`).
-  - CJK + Latin/Albanian reading-time & script helpers (`reading_time.py`), per-article `xml:lang` + multi-`<dc:language>` EPUB 3 (`epub.py`), multilingual continuity & material-update detection (`continuity.py`), SSRF private-IP/redirect guards (`http_client.py`), unified research discovery across arXiv, OpenAlex, GitHub, PubMed, ERIC, and PLOS (`discovery.py`), and isolated Kagi News replay (`kagi.py`).
-  - Atomic SQLite WAL state (`state.py`), unified pipeline (`unified.py`) combining continuous direct feeds + optional Kagi News (with timezone-gap filling and cross-provider deduplication) + optional research APIs, story & prose rendering (`story_render.py`), offline OPML feed import (`feeds_manage.py`), and offline diagnostics & Pi setup (`setup_tools.py`).
+- **Pure-Go single-binary core (`cmd/agu` + `internal/*`):**
+  - Embedded static assets (`internal/assets`): 15 m NASA SRTM Prishtina contours, 4 bundled Inter 4.1 static `.ttf` fonts, and compiled `shadcn/ui` local setup studio (`setup-ui/` -> `internal/assets/setup/`).
+  - Full SQLite schema 1:1 parity (`modernc.org/sqlite` WAL) with existing `var/agu.sqlite3` and `kobo-sync.sqlite3` stores, plus exact snapshot v2 (`kind: "agu-unified-edition"`) and Kagi batch v1 (`kind: "kaagu-kagi-batch"`) replay parity.
+  - Native Kobo Sync + KePub + aperture e-ink covers + `storeapi.kobo.com` proxy + Kobo collection auto-pinning + private `/shelf` UI with direct `.epub` downloads + **OPDS 1.2 catalog (`/opds.xml`)** for KOReader, PocketBook, Boox, and mobile e-readers.
+  - Zero-setup hosting (`internal/host`, `agu host`, and Delivery panel in `agu setup`): embedded `tailscale.com/tsnet` Funnel (1 browser sign-in, no `tailscaled` install), system Tailscale auto-detection, optional embedded `certmagic` auto-HTTPS, cross-platform user background services (`systemd --user`, `launchd`, Windows Task Scheduler), live HTTPS `/ping` check, and explicit backup-first USB Kobo pairing.
+  - Distribution: `install.sh`, `install.ps1`, static download landing page (`site/index.html`), and `.github/workflows/release.yml` building standalone binaries for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, and `windows/amd64`.
 
 ## Key commands
 
 ```bash
-# Local tests (offline)
-.venv/bin/python -m pytest
+# Local tests (offline, pure Go)
+CGO_ENABLED=0 go test ./...
 
-# Strict validation with EPUBCheck + wheel smoke test
-EPUBCHECK_JAR=/path/to/epubcheck.jar .venv/bin/python scripts/check.py
+# Build standalone binary
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o agu ./cmd/agu
+
+# Cross-compile for Raspberry Pi (64-bit)
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o agu-linux-arm64 ./cmd/agu
+
+# Strict EPUBCheck 5.3.0 validation
+EPUBCHECK_JAR=/path/to/epubcheck.jar go test -v -run TestEPUBCheck ./internal/epub
 
 # Unified CLI
+agu                         # launches local setup & hosting studio in browser
 agu setup --config agu.toml
+agu host --store var/kobo --mode tsnet
+agu host --install-service --config agu.toml --store var/kobo --mode tsnet
 agu init --output agu.toml
 agu feeds import subscriptions.opml --config agu.toml
 agu doctor --config agu.toml
@@ -34,7 +43,6 @@ agu replay output/YYYY-MM-DD/snapshot --config agu.toml
 agu status --config agu.toml
 agu kobo serve --store var/kobo --public-url https://<host>
 agu kobo prune --store var/kobo --keep 14
-agu setup-pi --out deploy/pi --config /home/pi/agu/agu.toml --kobo-store /home/pi/.local/share/agu/kobo --public-url https://<host>
 ```
 
 ## Key rules

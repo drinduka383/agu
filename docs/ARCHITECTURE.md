@@ -1,32 +1,25 @@
 # agu Architecture
 
-**agu** is a single self-hosted Python package (`ereader_digest`) designed to run comfortably on a Raspberry Pi or personal computer with zero cloud services, zero LLMs, and zero Calibre dependency.
+**agu** is a single-binary pure-Go (`CGO_ENABLED=0`) application designed to run effortlessly on a Raspberry Pi, Linux, macOS, or Windows with zero Python/Calibre/Caddy/`tailscaled` dependencies.
 
-## Pipeline Overview
+## Package Overview
 
-1. **Configuration & Local Settings App (`unified.py`, `profile.py`, `feeds_manage.py`, `setup_web.py`, `setup-ui/`):**
-   One `agu.toml` defines reading-time limits, reading languages, editorial interests (`ReaderProfile`), continuous direct `[[feeds]]`, optional `[providers.kagi]`, optional `[providers.research]`, and optional `[kobo]` publishing/pruning settings. Configuration can be edited via the loopback-only `agu setup` web app, `agu init`, or `agu feeds import` (offline OPML).
-2. **Bounded Capture & Immutable Snapshots (`unified.py`, `feeds.py`, `extract.py`, `images.py`, `http_client.py`, `kagi.py`, `discovery.py`):**
-   - Direct RSS/Atom feeds use conditional GET (`ETag` / `If-Modified-Since`) cached in SQLite, optional per-feed linked-page extraction (`trafilatura` + allowlist XHTML sanitizer), and bounded Pillow image resizing.
-   - All HTTP fetches validate public URLs and redirect hops against private/loopback/link-local SSRF targets.
-   - Optional Kagi News batches (`kagi.py`) and profile-driven research APIs (`discovery.py`: arXiv, OpenAlex, GitHub, PubMed, ERIC, PLOS) capture raw payloads into a checksum-verified snapshot directory (`output/YYYY-MM-DD/snapshot/`) alongside a read-only copy of prior continuity state (`state-input.json`) for deterministic offline replay (`agu replay`).
-3. **Cross-Provider Deduplication, Multilingual Continuity & Organic Composition (`unified.py`, `state.py`, `continuity.py`, `reading_time.py`, `story_render.py`):**
-   - Cross-provider duplicates merge via permutation-invariant Union-Find by DOI, tracking-stripped canonical URL, or multilingual title-token similarity (preserving original-language direct feeds and stories fresher than Kagi's batch cutoff).
-   - Continuity state lives atomically in SQLite WAL (`var/agu.sqlite3`). Previously published stories are suppressed unless new factual claims arrive (supported across Latin, Albanian, and CJK scripts).
-   - Reading-time costs are computed from the actual rendered prose (including CJK character rates). Organic quota-free composition selects the strongest personalized stories within `target_minutes` / `maximum_minutes` and `max_article_seconds`, preferring underfill over filler.
-   - `story_render.py` renders both structured Kagi/research stories (with inline LaTeX math, provenance labels, and deduplicated scannable points) and direct feed prose (`morning_item` typography cleanup).
-4. **EPUB 3 / KePub Rendering & Native Kobo Sync (`epub.py`, `cover.py`, `kepub.py`, `kobo_sync.py`, `setup_tools.py`):**
-   - `epub.py` packages deterministic, structurally validated EPUB 3 files with per-article `lang`/`xml:lang`, multi-`<dc:language>` OPF metadata, optional `aperture` monochrome e-ink poster cover (`cover.py`), and Kobo-safe flowing CSS (no `break-inside: avoid`).
-   - `kobo_sync.py` (`agu kobo`) implements stock Kobo Nickel sync backed by SQLite monotonic sequence numbers, on-the-fly KePub delivery (`kepub.py`), Pillow e-ink cover thumbnails, Kobo collection auto-pinning + private `/shelf` UI, rolling shelf pruning (`keep_latest` / `agu kobo prune`), and `storeapi.kobo.com` pass-through so normal Kobo purchases continue working behind trusted HTTPS (Tailscale Funnel or Caddy).
-   - `setup_tools.py` provides offline diagnostics (`agu doctor`) and Raspberry Pi systemd/Caddy generation (`agu setup-pi`).
-
-## Key Modules
-
-- `agu_cli.py`: unified `agu` CLI (`setup`, `init`, `build`, `replay`, `status`, `feeds`, `doctor`, `setup-pi`, `import-history`, `kobo`).
-- `unified.py`: config loading, multi-provider snapshot capture/replay, Union-Find deduplication, scoring, and organic finite composition.
-- `state.py`: atomic SQLite WAL store for feed cache, published-story continuity, and edition ledger.
-- `epub.py`, `cover.py`, `kepub.py`, `story_render.py`, `reading_time.py`, `continuity.py`: multilingual newspaper rendering, reading-time estimation, e-ink covers, KePub conversion, and EPUB 3 packaging.
-- `kobo_sync.py`: Calibre-free native Kobo Sync HTTP server and store.
-- `setup_web.py`, `setup_tools.py`, `feeds_manage.py`: loopback-only settings studio, offline diagnostics, Pi deployment generator, and OPML import.
-- `feeds.py`, `extract.py`, `images.py`, `http_client.py`: direct RSS/Atom ingestion, extraction, image processing, and SSRF guards.
-- `kagi.py`, `discovery.py`: optional Kagi News adapter/replay and unified research/release discovery (arXiv, OpenAlex, GitHub, PubMed, ERIC, PLOS).
+- `cmd/agu/main.go`: Unified CLI (`agu`, `setup`, `host`, `build`, `replay`, `status`, `doctor`, `feeds`, `kobo`, `init`, `setup-pi`, `import-history`, `version`). Running `agu` with no arguments opens the local settings studio in the default browser.
+- `internal/assets`: `go:embed` static bundle containing 15 m NASA SRTM Prishtina contours (`prishtina_contours.json`), static Inter 4.1 `.ttf` fonts (`fonts/*.ttf`), and the compiled `shadcn/ui` settings app (`setup/*`).
+- `internal/config`: `agu.toml` and standalone `ReaderProfile` loader/compiler, form-state validation/rendering, atomic save with `.bak` backup, and offline OPML feed import.
+- `internal/text`: CJK + Latin/Albanian reading-time math, script detection, BCP-47 tag normalization, word-boundary exclusions, tracking-stripped URL deduplication, and multilingual factual-claim extraction.
+- `internal/netguard`: Dial-time SSRF protection (blocking loopback, RFC1918, CGNAT, link-local, NAT64, IPv4-mapped IPv6, and legacy `inet_aton` literals), bounded HTTP downloads, and cross-origin redirect header stripping.
+- `internal/model`: Canonical source-neutral structs (`Item`, `Edition`, `Story`, `StoryContentBlock`, `StoryProvenance`, `ArticleImage`).
+- `internal/images`: Publisher-host URL trust validation, `og:image`/lead `<figure>` selection, Catmull-Rom resizing, grayscale e-ink encoding, and 180 KB size capping.
+- `internal/feeds`: Concurrent conditional-GET RSS/Atom fetching (`gofeed`), `go-readability/v2` linked-page extraction, strict XML 1.0 allowlist XHTML sanitizer, and trailing boilerplate trimmer.
+- `internal/kagi`: Isolated Kagi News batch capture, SHA-256 checksum-verified replay (`kind: "kaagu-kagi-batch"`), rich story normalization, cross-category duplicate merging, and selected-image caching.
+- `internal/discovery`: Explicit topic vocabulary (`TERMS`), O(1) word-boundary `TextIndex`, profile-driven planner, and 6 credential-free research/release backends (`arxiv`, `openalex`, `github`, `pubmed` 2-step `esearch -> efetch`, `eric`, `plos`).
+- `internal/render`: Structured story XHTML rendering (LaTeX inline math, provenance labels, deduplicated scannable points, PLOS CC-BY attribution), editorial information value, profile relevance scoring, and calm morning prose cleanup.
+- `internal/epub`: Deterministic EPUB 3.3 builder + structural validator (`mimetype` first uncompressed, per-article `xml:lang`, multi-`<dc:language>`, Kobo `#story-top` footnote-popup guard, flowing CSS without `break-inside: avoid`), pure-Go in-memory KePub transformer (`div#book-columns`, `span.koboSpan`), and 4× BOX-averaged NASA SRTM `aperture` cover renderer using embedded Inter TTF fonts.
+- `internal/state`: Atomic SQLite WAL store (`modernc.org/sqlite`) matching `var/agu.sqlite3` 1:1 (`feed_cache`, `published_stories`, `editions`, `edition_stories`) + legacy `history.json` import.
+- `internal/pipeline`: Unified snapshot capture/replay (`schema: 2`, `kind: "agu-unified-edition"`), permutation-invariant Union-Find deduplication, multilingual scoring, and organic quota-free composition.
+- `internal/kobo`: Native Kobo Nickel Sync server (`kobo-sync.sqlite3` 1:1 schema), `storeapi.kobo.com` pass-through proxy, Kobo Collection auto-pinning, rolling prune, private `/shelf` web UI with direct EPUB links, and standards-compliant OPDS 1.2 catalog (`/opds.xml`).
+- `internal/host`: Embedded `tailscale.com/tsnet` Funnel, system Tailscale CLI auto-detection, embedded `certmagic` auto-HTTPS, cross-platform user background service installer (`systemd --user`, `launchd`, Windows Task Scheduler), live HTTPS `/ping` verifier, safe backup-first USB Kobo pairing, offline `agu doctor`, and `agu setup-pi`.
+- `internal/setup`: Loopback-only HTTP server with CSRF + same-origin guards serving `setup-ui/` and hosting/pairing APIs.
+- `setup-ui/`: Vite + React + TypeScript + Tailwind v4 + `shadcn/ui` settings & hosting studio compiling into `internal/assets/setup/`.
+- `site/`: Static monochrome landing & download page ready for GitHub Pages.
