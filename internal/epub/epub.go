@@ -316,6 +316,9 @@ func ValidateEPUB(path string) error {
 	if zr.File[0].Method != zip.Store {
 		return errors.New("mimetype must be stored without compression")
 	}
+	if len(zr.File[0].Extra) != 0 {
+		return fmt.Errorf("mimetype must not have ZIP extra fields (got %d bytes)", len(zr.File[0].Extra))
+	}
 	req := map[string]bool{
 		"META-INF/container.xml": false,
 		"EPUB/package.opf":       false,
@@ -371,11 +374,18 @@ func zipTimestamp(t time.Time) time.Time {
 
 func writeZipEntry(zw *zip.Writer, name string, data []byte, ts time.Time, method uint16) error {
 	hdr := &zip.FileHeader{
-		Name:     name,
-		Method:   method,
-		Modified: ts,
+		Name:   name,
+		Method: method,
 	}
-	hdr.SetMode(0o644)
+	if name == "mimetype" {
+		// EPUB OCF 3.3 (PKG-005) forbids ZIP extra fields on the first `mimetype` entry;
+		// leaving Modified zero prevents archive/zip from adding the 9-byte extended timestamp extra field.
+		hdr.ModifiedTime = 0
+		hdr.ModifiedDate = (1980-1980)<<9 | 1<<5 | 1
+	} else {
+		hdr.Modified = ts
+		hdr.SetMode(0o644)
+	}
 	w, err := zw.CreateHeader(hdr)
 	if err != nil {
 		return err

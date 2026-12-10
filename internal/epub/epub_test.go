@@ -148,7 +148,7 @@ func TestEPUBCheck(t *testing.T) {
 		FontScale:       1.0,
 	}
 	edition := model.Edition{
-		ID:                 "urn:uuid:epubcheck-multilingual-1",
+		ID:                 "urn:uuid:11111111-2222-4333-8444-555555555555",
 		GeneratedAt:        now,
 		PublicationDate:    "2026-12-10",
 		ReadingTimeSeconds: 540,
