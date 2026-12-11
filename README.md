@@ -2,6 +2,8 @@
 
 **agu** is a finite, personalized, multilingual morning newspaper generator and self-hosted wireless e-reader sync server (**Kobo Sync + OPDS 1.2 + web shelf**) distributed as a single pure-Go binary.
 
+Download page & prebuilt binaries: **[drinduka383.github.io/agu](https://drinduka383.github.io/agu/)** · **[Releases](https://github.com/drinduka383/agu/releases)**
+
 - **Finite by design:** bounded to your morning reading time (e.g. 7, 11, or 16 minutes). Zero infinite feeds, zero filler, zero engagement loops.
 - **Single standalone binary:** pure Go (`CGO_ENABLED=0`) with embedded SQLite, bundled Inter typography for e-ink poster covers, embedded `shadcn/ui` settings app, embedded Tailscale Funnel (`tsnet`), and embedded Let's Encrypt HTTPS (`certmagic`). No Python, no Calibre, no Caddy, no `tailscaled` required.
 - **E-reader agnostic:** native Kobo Nickel Sync (KePub + Kobo Collections auto-pinning + `storeapi.kobo.com` pass-through so normal Kobo purchases keep working) **plus** an OPDS 1.2 Atom catalog (`/opds.xml`) and direct EPUB downloads (`/shelf`) for KOReader, PocketBook, Boox, Thorium, and mobile readers.
