@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>agu — Morning newspaper for e-readers</title>
-  <meta name="description" content="A self-hosted morning newspaper generator and delivery server for e-readers."/>
+  <title>agu — A finite morning edition for your e-reader</title>
+  <meta name="description" content="agu is a finite, personalized morning edition for your e-reader. Morning-first, offline-first, and publication-first."/>
   <style>
     :root {
       --bg: #fafafa;
@@ -59,7 +59,7 @@
     .lead {
       font-size: 1.02rem;
       color: var(--muted);
-      max-width: 56ch;
+      max-width: 58ch;
       margin: 0 0 24px;
     }
     .cta-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -116,10 +116,11 @@
 
     section { padding: 32px 0; border-top: 1px solid var(--border); margin-top: 32px; }
     section + section { margin-top: 0; }
-    h2 { font-size: 1rem; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 14px; }
+    h2 { font-size: 1rem; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 10px; }
+    .section-lead { margin: 0 0 16px; font-size: 0.88rem; color: var(--muted); }
 
     .steps {
-      margin: 0; padding: 0; list-style: none;
+      margin: 14px 0 0; padding: 0; list-style: none;
       display: grid; gap: 16px;
     }
     .steps li {
@@ -181,10 +182,11 @@
 
     <main>
       <div class="hero">
-        <h1>A self-hosted morning newspaper for e-readers.</h1>
+        <h1>A finite morning edition for your e-reader.</h1>
         <p class="lead">
-          Builds a daily EPUB from your feeds and delivers it to your e-reader over OPDS, email,
-          a synced folder, or Kobo Sync.
+          Morning-first, offline-first, and publication-first: enough information for now, without
+          an infinite feed or engagement optimization. Useful during coffee, breakfast, or a
+          commute, then finished.
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="https://github.com/drinduka383/agu/releases/latest">Download latest release</a>
@@ -216,25 +218,26 @@
           <li>
             <span class="step-num">1.</span>
             <div class="step-body">
-              <strong>Build the morning edition</strong> <code>agu build</code>
-              <p>Pulls your RSS/Atom feeds (plus optional Kagi News or research archives), drops stories you already read unless something changed, stays within your reading-time budget, and writes a multilingual EPUB 3.3 file. If fewer stories qualify, the issue stays short instead of adding filler.</p>
+              <strong>The edition engine</strong> <code>agu build</code>
+              <p>Collects direct RSS/Atom feeds (plus optional Kagi News briefs or research archives), tracks story continuity in local SQLite so unchanged coverage is suppressed and material updates lead with what changed, scores against your interests and reading-time budget with no category quotas, and writes a multilingual EPUB 3.3. Underfill beats filler, and personalization stays out of the prose.</p>
             </div>
           </li>
           <li>
             <span class="step-num">2.</span>
             <div class="step-body">
-              <strong>Configure and deliver</strong> <code>agu</code> / <code>agu host</code>
-              <p>Opens a local settings page in your browser to edit your config, sets up daily schedules, and sends each issue to your e-reader over OPDS 1.2, a web shelf, SMTP/TLS email, a synced folder, or Kobo Sync.</p>
+              <strong>Local setup and quiet delivery</strong> <code>agu</code> / <code>agu host</code>
+              <p>Opens a local browser settings page to configure <code>agu.toml</code>, installs daily schedules, and delivers each issue to your e-reader over OPDS 1.2, a private web shelf, SMTP/TLS email, a synced folder, or native Kobo Sync.</p>
             </div>
           </li>
         </ol>
         <p class="note">
-          Everything runs out of a single Go binary, with SQLite, fonts, the setup UI, Tailscale Funnel, and Let&apos;s Encrypt built in. There is no need for Python, Calibre, Caddy, or a separate Tailscale install.
+          Everything runs from a single standalone Go binary with SQLite, Inter fonts, the setup UI, Tailscale Funnel, and Let&apos;s Encrypt built in. There is no need for Python, Calibre, Caddy, or a separate Tailscale install.
         </p>
       </section>
 
       <section id="readers">
         <h2>Supported e-readers</h2>
+        <p class="section-lead">EPUB 3.3 is the product artifact; e-readers are delivery adapters.</p>
         <ul class="reader-list">
           <li><span class="reader-name">Kindle</span><span class="reader-how">SMTP/TLS email to @kindle.com or web upload</span></li>
           <li><span class="reader-name">PocketBook</span><span class="reader-how">Built-in OPDS 1.2, @pbsync.com email, or Dropbox folder</span></li>
@@ -248,8 +251,9 @@
     </main>
 
     <footer>
-      <span>agu · PolyForm Noncommercial 1.0.0</span>
+      <span>agu · morning-first, offline-first, publication-first</span>
       <div class="footer-links">
+        <a href="https://github.com/drinduka383/agu/blob/main/docs/PRODUCT_THESIS.md">Thesis</a>
         <a href="https://github.com/drinduka383/agu/blob/main/docs/EREADERS.md">E-Readers</a>
         <a href="https://github.com/drinduka383/agu/releases">Releases</a>
         <a href="https://github.com/drinduka383/agu">GitHub</a>

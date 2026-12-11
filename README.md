@@ -1,19 +1,21 @@
 # agu
 
-A self-hosted morning newspaper generator and delivery server for e-readers.
+agu is a finite, personalized morning edition for your e-reader.
+
+Morning-first, offline-first, and publication-first: enough information for now, without an infinite feed or engagement optimization. Useful during coffee, breakfast, or a commute, then finished.
 
 [Download](https://drinduka383.github.io/agu/) · [Releases](https://github.com/drinduka383/agu/releases) · [E-Reader Setup & Testing](docs/EREADERS.md)
 
 ## How it works
 
-1. **Build the morning edition (`agu build`)**: pulls your RSS/Atom feeds (plus optional Kagi News briefs or research archives), drops stories you already read unless something changed, fits the issue into your reading-time budget, and writes a multilingual EPUB 3.3 file. If fewer stories qualify, the issue stays short instead of adding filler.
-2. **Configure and deliver (`agu`, `agu host`)**: opens a local settings page in your browser to edit `agu.toml`, sets up daily schedules, and sends each issue to your e-reader over OPDS 1.2, a web shelf, SMTP/TLS email, a synced folder, or Kobo Sync.
+1. **The edition engine (`agu build`)**: collects direct RSS/Atom feeds (plus optional Kagi News briefs or research archives), tracks story continuity in local SQLite so unchanged coverage is suppressed and material updates lead with what changed, scores against your interests and reading-time budget with no category quotas, and writes a multilingual EPUB 3.3. Underfill beats filler, and personalization stays out of the prose.
+2. **Local setup and quiet delivery (`agu`, `agu host`)**: opens a local browser settings page to configure `agu.toml`, installs daily OS schedules, and delivers each issue to your e-reader over OPDS 1.2, a private web shelf, SMTP/TLS email, a synced folder, or native Kobo Sync.
 
-Everything runs out of a single Go binary, so there is no need for Python, Calibre, Caddy, or a separate Tailscale install.
+Everything runs from a single standalone Go binary with SQLite, Inter fonts, the setup UI, Tailscale Funnel, and Let's Encrypt built in. There is no need for Python, Calibre, Caddy, or a separate Tailscale install.
 
 ## Supported e-readers
 
-Every issue is built as a standard EPUB 3.3 file validated against W3C EPUBCheck 5.3.0.
+EPUB 3.3 is the product artifact (validated against W3C EPUBCheck 5.3.0); e-readers are delivery adapters.
 
 | E-Reader | Delivery method | Sync mode | Setup & testing |
 |---|---|---|---|
@@ -99,10 +101,11 @@ agu shelf prune --store ~/.local/share/agu/shelf --keep 14
 
 ## Notes
 
-- **Reading-time budget**: reading time is computed from the actual published text, including CJK scripts. Issues underfill rather than adding low-relevance filler.
-- **Languages**: stories remain in their source language with per-article EPUB 3 `xml:lang` attributes for native hyphenation and font fallback.
-- **Deterministic replay**: each build stores a checksummed snapshot on disk so past editions can be rebuilt offline without network or database writes.
-- **Further reading**: [docs/EREADERS.md](docs/EREADERS.md), [docs/PI_KOBO_SYNC_SETUP.md](docs/PI_KOBO_SYNC_SETUP.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT_THESIS.md](docs/PRODUCT_THESIS.md).
+- **Finite budget**: reading time is computed from the actual published text, including CJK scripts. Underfill is valid; categories have no quotas.
+- **Continuity**: local SQLite state suppresses repeated facts and leads material updates with new information.
+- **Original language and provenance**: direct sources keep their own voice and language with per-article EPUB 3 `xml:lang` attributes for native hyphenation and font fallback.
+- **Deterministic replay**: every build captures a checksummed snapshot on disk so past editions can be rebuilt offline without network or database writes.
+- **Further reading**: [docs/PRODUCT_THESIS.md](docs/PRODUCT_THESIS.md), [docs/EREADERS.md](docs/EREADERS.md), [docs/PI_KOBO_SYNC_SETUP.md](docs/PI_KOBO_SYNC_SETUP.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development
 
