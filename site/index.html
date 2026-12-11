@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>agu — Finite morning edition for e-readers</title>
-  <meta name="description" content="Self-hosted, multilingual morning newspaper generator and wireless e-reader delivery server (OPDS 1.2, email, folder sync, and Kobo Sync). Single binary, zero cloud, zero filler."/>
+  <title>agu — Morning edition generator for e-readers</title>
+  <meta name="description" content="Self-hosted morning edition generator and e-reader delivery server in a single Go binary (OPDS 1.2, SMTP email, folder sync, and Kobo Sync)."/>
   <style>
     :root {
       --bg: #fafafa;
@@ -147,11 +147,10 @@
 
     <main>
       <div class="hero">
-        <h1>A finite morning newspaper for your e-reader.</h1>
+        <h1>Morning edition generator for e-readers.</h1>
         <p class="lead">
-          Self-hosted, multilingual, and calm. One standalone binary builds your daily EPUB 3.3
-          edition from your feeds and delivers it automatically to Kindle, PocketBook, KOReader,
-          Boox, Xteink, or Kobo — with zero Calibre and zero cloud accounts.
+          A self-hosted Go binary that compiles your RSS feeds and optional research archives into
+          a daily EPUB 3.3, then delivers it over OPDS 1.2, email, a synced folder, or Kobo Sync.
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="https://github.com/drinduka383/agu/releases/latest">Download latest binary</a>
@@ -178,31 +177,31 @@
       </div>
 
       <section id="features">
-        <h2>Built for quiet morning reading</h2>
+        <h2>How it works</h2>
         <div class="grid">
           <div class="item">
-            <h3>Finite, never endless</h3>
-            <p>Set a 7, 11, or 16 minute budget. Underfill is preferred over filler — zero engagement loops.</p>
+            <h3>Bounded reading time</h3>
+            <p>Set a 7, 11, or 16 minute target. Reading time matches the actual text, and issues stay short instead of adding filler.</p>
           </div>
           <div class="item">
-            <h3>Every e-reader, natively</h3>
-            <p>OPDS 1.2 and web shelf for KOReader, PocketBook &amp; Boox, SMTP email for Kindle &amp; PocketBook, folder sync for Xteink &amp; Syncthing, plus native Kobo Sync.</p>
+            <h3>Every e-reader transport</h3>
+            <p>Serves OPDS 1.2 and a web shelf, emails Kindle and PocketBook over SMTP/TLS, exports to synced folders, and supports Kobo Sync.</p>
           </div>
           <div class="item">
             <h3>Built-in HTTPS hosting</h3>
-            <p>Includes embedded Tailscale Funnel and automatic Let&apos;s Encrypt HTTPS inside the binary. No Caddy or daemon required.</p>
+            <p>Bundles Tailscale Funnel (tsnet) and automatic Let&apos;s Encrypt HTTPS (certmagic) inside the binary.</p>
           </div>
           <div class="item">
-            <h3>Multilingual by design</h3>
-            <p>Latin, Albanian, and CJK reading-time parity with per-article language tags and accurate e-reader hyphenation.</p>
+            <h3>Multilingual EPUB 3.3</h3>
+            <p>Keeps stories in their original languages with CJK-aware reading-time math and per-article xml:lang tags.</p>
           </div>
           <div class="item">
-            <h3>Offline replayable</h3>
-            <p>Every build captures a checksum-verified snapshot so editions can be reproduced offline without touching the network.</p>
+            <h3>Offline replay</h3>
+            <p>Every build records a checksummed snapshot on disk so past editions can be rebuilt without network access.</p>
           </div>
           <div class="item">
-            <h3>100% open source</h3>
-            <p>Single pure-Go binary with embedded settings UI and Inter typography. Inspect, build from source, or self-host anywhere.</p>
+            <h3>Single Go binary</h3>
+            <p>Pure Go with embedded SQLite, Inter fonts, and a local browser setup UI for Linux, Raspberry Pi, macOS, and Windows.</p>
           </div>
         </div>
       </section>
