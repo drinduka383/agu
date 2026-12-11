@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>agu — Morning edition generator for e-readers</title>
-  <meta name="description" content="Self-hosted morning edition generator and e-reader delivery server in a single Go binary (OPDS 1.2, SMTP email, folder sync, and Kobo Sync)."/>
+  <title>agu — Morning newspaper for e-readers</title>
+  <meta name="description" content="A self-hosted morning newspaper generator and delivery server for e-readers."/>
   <style>
     :root {
       --bg: #fafafa;
@@ -34,38 +34,38 @@
       background: var(--bg);
       color: var(--fg);
       font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      line-height: 1.55;
+      line-height: 1.6;
       -webkit-font-smoothing: antialiased;
     }
     a { color: inherit; }
-    .wrap { max-width: 760px; margin: 0 auto; padding: 32px 20px 72px; }
+    .wrap { max-width: 720px; margin: 0 auto; padding: 32px 20px 72px; }
     header {
       display: flex; align-items: center; justify-content: space-between;
-      padding-bottom: 40px; border-bottom: 1px solid var(--border);
+      padding-bottom: 32px; border-bottom: 1px solid var(--border);
     }
     .brand { font-size: 1.125rem; font-weight: 700; letter-spacing: -0.03em; text-decoration: none; }
-    nav { display: flex; gap: 18px; font-size: 0.875rem; color: var(--muted); }
+    nav { display: flex; flex-wrap: wrap; gap: 18px; font-size: 0.875rem; color: var(--muted); }
     nav a { text-decoration: none; }
     nav a:hover { color: var(--fg); }
 
-    .hero { padding: 52px 0 36px; }
+    .hero { padding: 48px 0 28px; }
     h1 {
-      font-size: clamp(2rem, 4.5vw, 2.75rem);
+      font-size: clamp(1.85rem, 4vw, 2.4rem);
       font-weight: 700;
-      letter-spacing: -0.035em;
-      line-height: 1.12;
-      margin: 0 0 16px;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin: 0 0 14px;
     }
     .lead {
-      font-size: 1.0625rem;
+      font-size: 1.02rem;
       color: var(--muted);
-      max-width: 58ch;
-      margin: 0 0 28px;
+      max-width: 56ch;
+      margin: 0 0 24px;
     }
     .cta-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .btn {
       display: inline-flex; align-items: center; gap: 8px;
-      height: 38px; padding: 0 16px; border-radius: 7px;
+      height: 36px; padding: 0 15px; border-radius: 7px;
       font-size: 0.875rem; font-weight: 500; text-decoration: none;
       border: 1px solid var(--border); background: var(--surface); color: var(--fg);
       cursor: pointer;
@@ -74,14 +74,14 @@
     .btn:hover { opacity: 0.9; }
 
     .install-card {
-      margin-top: 24px;
+      margin-top: 20px;
       border: 1px solid var(--border);
       border-radius: 10px;
       background: var(--surface);
       overflow: hidden;
     }
     .tabs {
-      display: flex; gap: 0; border-bottom: 1px solid var(--border);
+      display: flex; border-bottom: 1px solid var(--border);
       background: var(--code-bg); padding: 4px;
     }
     .tab {
@@ -93,7 +93,7 @@
       background: var(--surface); color: var(--fg);
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
     }
-    .install-body { padding: 18px; }
+    .install-body { padding: 16px 18px; }
     .cmd-row {
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
       background: var(--code-bg); border: 1px solid var(--border);
@@ -109,27 +109,61 @@
       color: var(--fg); cursor: pointer; font-family: inherit;
     }
     .install-meta {
-      margin-top: 12px; display: flex; flex-wrap: wrap; justify-content: space-between;
+      margin-top: 10px; display: flex; flex-wrap: wrap; justify-content: space-between;
       gap: 8px; font-size: 0.8125rem; color: var(--muted);
     }
     .install-meta a { text-decoration: underline; text-underline-offset: 3px; }
 
-    section { padding: 32px 0; border-top: 1px solid var(--border); }
-    h2 { font-size: 1rem; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 16px; }
-    .grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 20px;
+    section { padding: 32px 0; border-top: 1px solid var(--border); margin-top: 32px; }
+    section + section { margin-top: 0; }
+    h2 { font-size: 1rem; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 14px; }
+
+    .steps {
+      margin: 0; padding: 0; list-style: none;
+      display: grid; gap: 16px;
     }
-    .item h3 { font-size: 0.875rem; font-weight: 600; margin: 0 0 4px; }
-    .item p { font-size: 0.84rem; color: var(--muted); margin: 0; }
+    .steps li {
+      display: grid; grid-template-columns: 24px 1fr; gap: 10px; align-items: baseline;
+    }
+    .step-num {
+      font-size: 0.8125rem; font-weight: 600; color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .step-body strong { font-size: 0.92rem; font-weight: 600; }
+    .step-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8125rem; background: var(--code-bg); padding: 1px 5px; border-radius: 4px;
+    }
+    .step-body p { margin: 4px 0 0; font-size: 0.9rem; color: var(--muted); }
+    .note { margin: 18px 0 0; font-size: 0.9rem; color: var(--muted); }
+
+    .reader-list {
+      margin: 0; padding: 0; list-style: none;
+      border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+      overflow: hidden;
+    }
+    .reader-list li {
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px;
+      padding: 11px 16px; font-size: 0.875rem;
+      border-top: 1px solid var(--border);
+    }
+    .reader-list li:first-child { border-top: none; }
+    .reader-name { font-weight: 500; }
+    .reader-how { color: var(--muted); }
+    .section-link {
+      display: inline-block; margin-top: 14px; font-size: 0.85rem;
+      color: var(--muted); text-decoration: underline; text-underline-offset: 3px;
+    }
+    .section-link:hover { color: var(--fg); }
 
     footer {
-      margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border);
+      margin-top: 12px; padding-top: 24px; border-top: 1px solid var(--border);
       display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
       font-size: 0.8125rem; color: var(--muted);
     }
     footer a { text-decoration: none; }
     footer a:hover { color: var(--fg); }
+    .footer-links { display: flex; gap: 16px; }
   </style>
 </head>
 <body>
@@ -138,8 +172,8 @@
       <a class="brand" href="#">agu</a>
       <nav aria-label="Links">
         <a href="#install">Install</a>
-        <a href="#features">How it works</a>
-        <a href="https://github.com/drinduka383/agu/blob/main/docs/EREADERS.md">E-Readers</a>
+        <a href="#how">How it works</a>
+        <a href="#readers">E-Readers</a>
         <a href="https://github.com/drinduka383/agu/releases">Releases</a>
         <a href="https://github.com/drinduka383/agu">GitHub</a>
       </nav>
@@ -147,14 +181,14 @@
 
     <main>
       <div class="hero">
-        <h1>Morning edition generator for e-readers.</h1>
+        <h1>A self-hosted morning newspaper for e-readers.</h1>
         <p class="lead">
-          A self-hosted Go binary that compiles your RSS feeds and optional research archives into
-          a daily EPUB 3.3, then delivers it over OPDS 1.2, email, a synced folder, or Kobo Sync.
+          Builds a daily EPUB from your feeds and delivers it to your e-reader over OPDS, email,
+          a synced folder, or Kobo Sync.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/drinduka383/agu/releases/latest">Download latest binary</a>
-          <a class="btn" href="https://github.com/drinduka383/agu">View source on GitHub</a>
+          <a class="btn btn-primary" href="https://github.com/drinduka383/agu/releases/latest">Download latest release</a>
+          <a class="btn" href="https://github.com/drinduka383/agu">Source on GitHub</a>
         </div>
       </div>
 
@@ -170,47 +204,55 @@
             <button class="copy-btn" id="copy-cmd" type="button">Copy</button>
           </div>
           <div class="install-meta">
-            <span id="install-hint">Installs a single static binary to ~/.local/bin/agu (amd64 &amp; arm64).</span>
+            <span id="install-hint">Installs ~/.local/bin/agu (x86_64 and Raspberry Pi arm64).</span>
             <a id="direct-link" href="https://github.com/drinduka383/agu/releases/latest">Direct binaries</a>
           </div>
         </div>
       </div>
 
-      <section id="features">
+      <section id="how">
         <h2>How it works</h2>
-        <div class="grid">
-          <div class="item">
-            <h3>Bounded reading time</h3>
-            <p>Set a 7, 11, or 16 minute target. Reading time matches the actual text, and issues stay short instead of adding filler.</p>
-          </div>
-          <div class="item">
-            <h3>Every e-reader transport</h3>
-            <p>Serves OPDS 1.2 and a web shelf, emails Kindle and PocketBook over SMTP/TLS, exports to synced folders, and supports Kobo Sync.</p>
-          </div>
-          <div class="item">
-            <h3>Built-in HTTPS hosting</h3>
-            <p>Bundles Tailscale Funnel (tsnet) and automatic Let&apos;s Encrypt HTTPS (certmagic) inside the binary.</p>
-          </div>
-          <div class="item">
-            <h3>Multilingual EPUB 3.3</h3>
-            <p>Keeps stories in their original languages with CJK-aware reading-time math and per-article xml:lang tags.</p>
-          </div>
-          <div class="item">
-            <h3>Offline replay</h3>
-            <p>Every build records a checksummed snapshot on disk so past editions can be rebuilt without network access.</p>
-          </div>
-          <div class="item">
-            <h3>Single Go binary</h3>
-            <p>Pure Go with embedded SQLite, Inter fonts, and a local browser setup UI for Linux, Raspberry Pi, macOS, and Windows.</p>
-          </div>
-        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-num">1.</span>
+            <div class="step-body">
+              <strong>Build the morning edition</strong> <code>agu build</code>
+              <p>Pulls your RSS/Atom feeds (plus optional Kagi News or research archives), drops stories you already read unless something changed, stays within your reading-time budget, and writes a multilingual EPUB 3.3 file. If fewer stories qualify, the issue stays short instead of adding filler.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-num">2.</span>
+            <div class="step-body">
+              <strong>Configure and deliver</strong> <code>agu</code> / <code>agu host</code>
+              <p>Opens a local settings page in your browser to edit your config, sets up daily schedules, and sends each issue to your e-reader over OPDS 1.2, a web shelf, SMTP/TLS email, a synced folder, or Kobo Sync.</p>
+            </div>
+          </li>
+        </ol>
+        <p class="note">
+          Everything runs out of a single Go binary, with SQLite, fonts, the setup UI, Tailscale Funnel, and Let&apos;s Encrypt built in. There is no need for Python, Calibre, Caddy, or a separate Tailscale install.
+        </p>
+      </section>
+
+      <section id="readers">
+        <h2>Supported e-readers</h2>
+        <ul class="reader-list">
+          <li><span class="reader-name">Kindle</span><span class="reader-how">SMTP/TLS email to @kindle.com or web upload</span></li>
+          <li><span class="reader-name">PocketBook</span><span class="reader-how">Built-in OPDS 1.2, @pbsync.com email, or Dropbox folder</span></li>
+          <li><span class="reader-name">KOReader</span><span class="reader-how">Built-in OPDS 1.2 catalog</span></li>
+          <li><span class="reader-name">Onyx Boox &amp; Android e-ink</span><span class="reader-how">OPDS 1.2, Syncthing folder, or web shelf</span></li>
+          <li><span class="reader-name">Xteink, reMarkable &amp; Supernote</span><span class="reader-how">Synced folder export or direct .epub download</span></li>
+          <li><span class="reader-name">Kobo</span><span class="reader-how">Native Kobo Sync (KePub + Collections) or OPDS</span></li>
+        </ul>
+        <a class="section-link" href="https://github.com/drinduka383/agu/blob/main/docs/EREADERS.md">Read the per-device setup &amp; verification guide</a>
       </section>
     </main>
 
     <footer>
-      <span>agu — noncommercial, self-hosted</span>
-      <div>
-        <a href="https://github.com/drinduka383/agu">github.com/drinduka383/agu</a>
+      <span>agu · PolyForm Noncommercial 1.0.0</span>
+      <div class="footer-links">
+        <a href="https://github.com/drinduka383/agu/blob/main/docs/EREADERS.md">E-Readers</a>
+        <a href="https://github.com/drinduka383/agu/releases">Releases</a>
+        <a href="https://github.com/drinduka383/agu">GitHub</a>
       </div>
     </footer>
   </div>
@@ -220,17 +262,17 @@
       var OS_INFO = {
         linux: {
           cmd: "curl -fsSL https://raw.githubusercontent.com/drinduka383/agu/main/install.sh | sh",
-          hint: "Installs a single static binary to ~/.local/bin/agu (x86_64 & Raspberry Pi arm64).",
+          hint: "Installs ~/.local/bin/agu (x86_64 and Raspberry Pi arm64).",
           dl: "https://github.com/drinduka383/agu/releases/latest"
         },
         macos: {
           cmd: "curl -fsSL https://raw.githubusercontent.com/drinduka383/agu/main/install.sh | sh",
-          hint: "Supports Apple Silicon (arm64) and Intel Macs. Run 'agu' to open the local setup studio.",
+          hint: "Apple Silicon (arm64) and Intel Macs. Run 'agu' to open settings in your browser.",
           dl: "https://github.com/drinduka383/agu/releases/latest"
         },
         windows: {
           cmd: "irm https://raw.githubusercontent.com/drinduka383/agu/main/install.ps1 | iex",
-          hint: "Installs agu.exe to %LOCALAPPDATA%\\agu. Double-click agu.exe to launch settings.",
+          hint: "Installs agu.exe to %LOCALAPPDATA%\\agu. Double-click agu.exe to open settings.",
           dl: "https://github.com/drinduka383/agu/releases/latest/download/agu-windows-amd64.exe"
         }
       };

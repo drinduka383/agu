@@ -1,15 +1,15 @@
 # agu
 
-`agu` is a self-hosted morning edition generator and e-reader delivery server, distributed as a single Go binary.
+A self-hosted morning newspaper generator and delivery server for e-readers.
 
 [Download](https://drinduka383.github.io/agu/) · [Releases](https://github.com/drinduka383/agu/releases) · [E-Reader Setup & Testing](docs/EREADERS.md)
 
 ## How it works
 
-`agu` has two parts compiled into one executable (`CGO_ENABLED=0`, with no Python, Calibre, Caddy, or external Tailscale daemon):
+1. **Build the morning edition (`agu build`)**: pulls your RSS/Atom feeds (plus optional Kagi News briefs or research archives), drops stories you already read unless something changed, fits the issue into your reading-time budget, and writes a multilingual EPUB 3.3 file. If fewer stories qualify, the issue stays short instead of adding filler.
+2. **Configure and deliver (`agu`, `agu host`)**: opens a local settings page in your browser to edit `agu.toml`, sets up daily schedules, and sends each issue to your e-reader over OPDS 1.2, a web shelf, SMTP/TLS email, a synced folder, or Kobo Sync.
 
-1. **Edition builder (`agu build`)**: fetches your RSS/Atom feeds (plus optional Kagi News briefs or academic/release archives), deduplicates stories against your local SQLite history so unchanged coverage does not repeat, filters them against your topics and reading-time budget, and writes a multilingual EPUB 3.3 file. If fewer stories qualify than the budget allows, the issue stays short rather than adding filler.
-2. **Setup UI and delivery server (`agu`, `agu host`)**: opens a local browser interface to edit `agu.toml`, installs daily OS schedules, and delivers each issue to your e-reader over whichever transport your device uses (OPDS 1.2, web shelf, SMTP/TLS email, synced folder export, or native Kobo Sync), with optional built-in Tailscale Funnel or Let's Encrypt HTTPS.
+Everything runs out of a single Go binary, so there is no need for Python, Calibre, Caddy, or a separate Tailscale install.
 
 ## Supported e-readers
 
