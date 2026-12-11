@@ -90,6 +90,22 @@ function LabeledField({
 
 function initFormState(boot: AguBootstrap): AguFormState {
   const cloned: AguFormState = JSON.parse(JSON.stringify(boot.state));
+  cloned.delivery = {
+    email: {
+      enabled: Boolean(cloned.delivery?.email?.enabled),
+      smtp_host: cloned.delivery?.email?.smtp_host || "",
+      smtp_port: cloned.delivery?.email?.smtp_port || 587,
+      username: cloned.delivery?.email?.username || "",
+      password_env: cloned.delivery?.email?.password_env || "AGU_SMTP_PASSWORD",
+      from: cloned.delivery?.email?.from || "",
+      to: cloned.delivery?.email?.to || "",
+    },
+    folder: {
+      enabled: Boolean(cloned.delivery?.folder?.enabled),
+      path: cloned.delivery?.folder?.path || "",
+      keep_latest: cloned.delivery?.folder?.keep_latest || 14,
+    },
+  };
   if (!boot.exists && cloned.edition.timezone === "UTC") {
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -139,6 +155,9 @@ export default function App({ boot }: { boot: AguBootstrap }) {
   const [nearbyDraft, setNearbyDraft] = React.useState(() =>
     (boot.state.profile.nearby_regions || []).join(", ")
   );
+  const [testEmailPassword, setTestEmailPassword] = React.useState("");
+  const [testingEmail, setTestingEmail] = React.useState(false);
+  const [testEmailNote, setTestEmailNote] = React.useState<{ ok: boolean; text: string } | null>(null);
 
   const [toasts, setToasts] = React.useState<ToastItem[]>([]);
   const toastIdRef = React.useRef(1);
@@ -220,6 +239,22 @@ export default function App({ boot }: { boot: AguBootstrap }) {
   const patchKobo = React.useCallback(
     (patch: Partial<AguFormState["kobo"]>) =>
       mutate((p) => ({ ...p, kobo: { ...p.kobo, ...patch } })),
+    [mutate]
+  );
+  const patchEmail = React.useCallback(
+    (patch: Partial<AguFormState["delivery"]["email"]>) =>
+      mutate((p) => ({
+        ...p,
+        delivery: { ...p.delivery, email: { ...p.delivery.email, ...patch } },
+      })),
+    [mutate]
+  );
+  const patchFolder = React.useCallback(
+    (patch: Partial<AguFormState["delivery"]["folder"]>) =>
+      mutate((p) => ({
+        ...p,
+        delivery: { ...p.delivery, folder: { ...p.delivery.folder, ...patch } },
+      })),
     [mutate]
   );
 
@@ -416,6 +451,30 @@ export default function App({ boot }: { boot: AguBootstrap }) {
     await postJson("/api/shutdown", {});
     setServerStopped(true);
     pushToast("Server stopped. You can close this tab.");
+  };
+
+  const handleTestEmail = async () => {
+    if (testingEmail || serverStopped) return;
+    setTestingEmail(true);
+    setTestEmailNote(null);
+    const res = await postJson<{ receipt?: { to?: string; filename?: string } }>("/api/deliver/test-email", {
+      smtp_host: state.delivery.email.smtp_host,
+      smtp_port: state.delivery.email.smtp_port,
+      username: state.delivery.email.username,
+      password_env: state.delivery.email.password_env,
+      password: testEmailPassword,
+      from: state.delivery.email.from,
+      to: state.delivery.email.to,
+    });
+    setTestingEmail(false);
+    setTestEmailPassword("");
+    if (!res.ok) {
+      setTestEmailNote({ ok: false, text: res.error || "Could not send test email." });
+      return;
+    }
+    const target = res.receipt?.to || state.delivery.email.to;
+    setTestEmailNote({ ok: true, text: `Test EPUB sent to ${target}.` });
+    pushToast(`Sent test EPUB to ${target}`);
   };
 
   const copyText = async (text: string, label: string) => {
@@ -1237,13 +1296,13 @@ export default function App({ boot }: { boot: AguBootstrap }) {
           : []),
         {
           id: "kobo-sync",
-          keywords: "auto publish kobo sync clara wireless prune shelf",
+          keywords: "wireless shelf opds kobo sync koreader pocketbook boox clara web epub prune",
           node: (
             <SettingsRow
               key="kobo-sync"
               htmlFor="kobo-sync-switch"
-              title="Auto-publish to Kobo Sync"
-              description="Send each morning build to your Kobo shelf and prune older unpinned issues. Editions in Kobo Collections stay permanently."
+              title="Wireless shelf & sync"
+              description="Publish each morning edition to your private OPDS 1.2 catalog, web shelf, and Kobo Sync store. Pinned editions stay permanently."
               control={
                 <Switch
                   id="kobo-sync-switch"
@@ -1255,7 +1314,7 @@ export default function App({ boot }: { boot: AguBootstrap }) {
               {state.kobo.enabled ? (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2">
-                    <LabeledField id="kobo-dir-input" label="Kobo store folder">
+                    <LabeledField id="kobo-dir-input" label="Shelf store folder">
                       <Input
                         id="kobo-dir-input"
                         value={state.kobo.state_dir}
@@ -1278,6 +1337,144 @@ export default function App({ boot }: { boot: AguBootstrap }) {
                     postJson={postJson}
                     onToast={(msg) => pushToast(msg)}
                   />
+                </div>
+              ) : null}
+            </SettingsRow>
+          ),
+        },
+        {
+          id: "email-delivery",
+          keywords: "email kindle pbsync pocketbook smtp send to kindle tls",
+          node: (
+            <SettingsRow
+              key="email-delivery"
+              htmlFor="email-delivery-switch"
+              title="Email delivery"
+              description="Email each morning EPUB to Kindle (@kindle.com) or PocketBook (@pbsync.com) over SMTP/TLS. Passwords are read from an environment variable and never written to agu.toml."
+              control={
+                <Switch
+                  id="email-delivery-switch"
+                  checked={state.delivery.email.enabled}
+                  onCheckedChange={(enabled) => patchEmail({ enabled })}
+                />
+              }
+            >
+              {state.delivery.email.enabled ? (
+                <div className="space-y-3.5 border-t border-border pt-3.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <LabeledField id="email-to-input" label="Reader address">
+                      <Input
+                        id="email-to-input"
+                        type="email"
+                        value={state.delivery.email.to}
+                        onChange={(e) => patchEmail({ to: e.target.value })}
+                        placeholder="you@kindle.com or you@pbsync.com"
+                      />
+                    </LabeledField>
+                    <LabeledField id="email-from-input" label="Approved sender address">
+                      <Input
+                        id="email-from-input"
+                        type="email"
+                        value={state.delivery.email.from}
+                        onChange={(e) => patchEmail({ from: e.target.value })}
+                        placeholder="you@example.com"
+                      />
+                    </LabeledField>
+                    <LabeledField id="email-host-input" label="SMTP host">
+                      <Input
+                        id="email-host-input"
+                        value={state.delivery.email.smtp_host}
+                        onChange={(e) => patchEmail({ smtp_host: e.target.value })}
+                        placeholder="smtp.fastmail.com"
+                      />
+                    </LabeledField>
+                    <LabeledField id="email-port-input" label="SMTP port">
+                      <Input
+                        id="email-port-input"
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={state.delivery.email.smtp_port}
+                        onChange={(e) => patchEmail({ smtp_port: Number(e.target.value) })}
+                      />
+                    </LabeledField>
+                    <LabeledField id="email-user-input" label="SMTP username">
+                      <Input
+                        id="email-user-input"
+                        value={state.delivery.email.username}
+                        onChange={(e) => patchEmail({ username: e.target.value })}
+                        placeholder="you@example.com"
+                      />
+                    </LabeledField>
+                    <LabeledField id="email-env-input" label="Password env variable">
+                      <Input
+                        id="email-env-input"
+                        value={state.delivery.email.password_env}
+                        onChange={(e) => patchEmail({ password_env: e.target.value })}
+                        placeholder="AGU_SMTP_PASSWORD"
+                      />
+                    </LabeledField>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                    <Input
+                      type="password"
+                      aria-label="One-time SMTP password for test send (never saved)"
+                      value={testEmailPassword}
+                      onChange={(e) => setTestEmailPassword(e.target.value)}
+                      placeholder="Optional one-time password for test (never saved)…"
+                      className="min-w-[220px] flex-1"
+                    />
+                    <Button variant="outline" size="sm" disabled={testingEmail || serverStopped} onClick={handleTestEmail}>
+                      {testingEmail ? "Sending…" : "Send test email"}
+                    </Button>
+                  </div>
+                  {testEmailNote ? (
+                    <p className={testEmailNote.ok ? "text-xs text-foreground" : "text-xs text-destructive"}>
+                      {testEmailNote.text}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </SettingsRow>
+          ),
+        },
+        {
+          id: "folder-delivery",
+          keywords: "folder sync syncthing dropbox nextcloud booxdrop xteink sd card remarkable supernote usb",
+          node: (
+            <SettingsRow
+              key="folder-delivery"
+              htmlFor="folder-delivery-switch"
+              title="Sync folder export"
+              description="Write agu-YYYY-MM-DD.epub and agu-latest.epub into a local folder for Syncthing, Dropbox, Nextcloud, BooxDrop, reMarkable, Supernote, or Xteink microSD."
+              control={
+                <Switch
+                  id="folder-delivery-switch"
+                  checked={state.delivery.folder.enabled}
+                  onCheckedChange={(enabled) => patchFolder({ enabled })}
+                />
+              }
+            >
+              {state.delivery.folder.enabled ? (
+                <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2">
+                  <LabeledField id="folder-path-input" label="Export folder path">
+                    <Input
+                      id="folder-path-input"
+                      value={state.delivery.folder.path}
+                      onChange={(e) => patchFolder({ path: e.target.value })}
+                      placeholder="~/Sync/agu"
+                    />
+                  </LabeledField>
+                  <LabeledField id="folder-keep-input" label="Keep latest issues">
+                    <Input
+                      id="folder-keep-input"
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={state.delivery.folder.keep_latest}
+                      onChange={(e) => patchFolder({ keep_latest: Number(e.target.value) })}
+                    />
+                  </LabeledField>
                 </div>
               ) : null}
             </SettingsRow>
@@ -1524,7 +1721,7 @@ export default function App({ boot }: { boot: AguBootstrap }) {
           ) : (
             <div className="space-y-3 rounded-xl border border-border bg-card px-5 py-8 text-center">
               <p className="text-sm font-medium text-foreground">No settings match “{searchQuery.trim()}”.</p>
-              <p className="text-xs text-muted-foreground">Try another keyword such as language, topic, local, or Kobo.</p>
+              <p className="text-xs text-muted-foreground">Try another keyword such as language, topic, local, OPDS, or email.</p>
               <div className="pt-1">
                 <Button variant="outline" size="sm" onClick={() => setSearchQuery("")}>
                   Clear search

@@ -1,5 +1,5 @@
 // Command agu is a self-hosted, finite, multilingual morning edition generator
-// and native e-reader sync server (Kobo Sync + OPDS 1.2 + embedded Tailscale Funnel).
+// and e-reader delivery server (OPDS 1.2 + web shelf + Kobo Sync + email + folder sync).
 package main
 
 import (
@@ -19,8 +19,11 @@ import (
 	_ "time/tzdata"
 
 	"github.com/drinduka383/agu/internal/config"
+	"github.com/drinduka383/agu/internal/deliver"
+	"github.com/drinduka383/agu/internal/epub"
 	"github.com/drinduka383/agu/internal/host"
 	"github.com/drinduka383/agu/internal/kobo"
+	"github.com/drinduka383/agu/internal/model"
 	"github.com/drinduka383/agu/internal/pipeline"
 	"github.com/drinduka383/agu/internal/setup"
 	"github.com/drinduka383/agu/internal/state"
@@ -63,8 +66,10 @@ func run(args []string) int {
 		return cmdDoctor(rest)
 	case "feeds":
 		return cmdFeeds(rest)
-	case "kobo":
+	case "shelf", "kobo":
 		return cmdKobo(rest)
+	case "deliver":
+		return cmdDeliver(rest)
 	case "setup-pi":
 		return cmdSetupPi(rest)
 	case "import-history":
@@ -80,19 +85,20 @@ func printUsage() {
 	fmt.Print(`agu — finite, multilingual, self-hosted morning edition for e-readers
 
 Usage:
-  agu                     Launch local settings & hosting studio in your browser
-  agu setup               Create or edit agu.toml, pair Kobo/OPDS, configure hosting
-  agu host                Run always-on HTTPS sync server (built-in Tailscale Funnel, system Tailscale, or own domain)
-  agu build               Fetch enabled sources and build today's EPUB edition
-  agu replay <snapshot>   Deterministically rebuild an EPUB offline from a snapshot
-  agu status              Inspect recent editions, continuity records, and feed health
-  agu doctor              Run offline health checks on config, SQLite state, and Kobo store
-  agu feeds <subcommand>  Manage direct RSS/Atom feeds (list, add, import OPML)
-  agu kobo <subcommand>   Manage local Kobo Sync & OPDS store (init, publish, list, prune, serve, ...)
-  agu init                Write a starter agu.toml (or pass --web for browser setup)
-  agu setup-pi            Generate Raspberry Pi / Linux systemd unit files
-  agu import-history      Import legacy schema-1 history.json into SQLite state
-  agu version             Print version and platform
+  agu                       Launch local setup & delivery studio in your browser
+  agu setup                 Create or edit agu.toml, configure e-reader delivery & hosting
+  agu host                  Run always-on HTTPS shelf server (OPDS 1.2 + web shelf + Kobo Sync)
+  agu build                 Fetch enabled sources, build today's EPUB, and run configured delivery
+  agu deliver <subcommand>  Verify and test delivery channels (test-email, verify-opds, export-folder)
+  agu shelf <subcommand>    Manage local wireless shelf store (init, publish, list, prune, serve, ...; alias: kobo)
+  agu replay <snapshot>     Deterministically rebuild an EPUB offline from a snapshot
+  agu status                Inspect recent editions, continuity records, and feed health
+  agu doctor                Run offline health checks on config, SQLite state, and delivery channels
+  agu feeds <subcommand>    Manage direct RSS/Atom feeds (list, add, import OPML)
+  agu init                  Write a starter agu.toml (or pass --web for browser setup)
+  agu setup-pi              Generate Raspberry Pi / Linux systemd unit files
+  agu import-history        Import legacy schema-1 history.json into SQLite state
+  agu version               Print version and platform
 `)
 }
 
@@ -132,6 +138,37 @@ func koboPublisher(storeDir, epubPath, profileSlug, issueDate string, keepLatest
 		"book_id":      pub.BookID,
 		"title":        pub.Title,
 		"pruned_count": prunedCnt,
+	}, nil
+}
+
+func emailDeliverer(cfg config.EmailDeliveryConfig, epubPath, issueDate, title string) (map[string]any, error) {
+	rec, err := deliver.SendEmail(cfg, epubPath, issueDate, title, "")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"sent":       rec.Sent,
+		"to":         rec.To,
+		"smtp_host":  rec.SMTPHost,
+		"smtp_port":  rec.SMTPPort,
+		"filename":   rec.Filename,
+		"size_bytes": rec.SizeBytes,
+		"issue_date": rec.IssueDate,
+	}, nil
+}
+
+func folderDeliverer(cfg config.FolderDeliveryConfig, epubPath, issueDate string) (map[string]any, error) {
+	rec, err := deliver.ExportToFolder(cfg, epubPath, issueDate)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"exported":     rec.Exported,
+		"folder":       rec.Folder,
+		"edition_file": rec.EditionFile,
+		"latest_file":  rec.LatestFile,
+		"size_bytes":   rec.SizeBytes,
+		"pruned":       rec.Pruned,
 	}, nil
 }
 
@@ -206,7 +243,8 @@ func cmdInit(args []string) int {
 
 func cmdHost(args []string) int {
 	fs := flag.NewFlagSet("host", flag.ContinueOnError)
-	storeDir := fs.String("store", "var/kobo", "path to Kobo Sync & OPDS store directory")
+	storeDir := fs.String("store", "var/kobo", "path to wireless shelf store directory (OPDS + web shelf + Kobo Sync)")
+	fs.StringVar(storeDir, "shelf", "var/kobo", "alias for --store")
 	mode := fs.String("mode", "tsnet", "hosting mode: tsnet (built-in Tailscale Funnel), system-tailscale, or domain")
 	hostname := fs.String("hostname", "agu", "node hostname for built-in Tailscale Funnel")
 	publicURL := fs.String("public-url", "", "external HTTPS origin (for system-tailscale mode)")
@@ -271,7 +309,7 @@ func cmdHost(args []string) int {
 			if st.State == "needs_login" && st.AuthURL != "" {
 				fmt.Printf("Sign in to Tailscale to activate HTTPS Funnel:\n  %s\n", st.AuthURL)
 			} else if st.State == "running" && st.PublicURL != "" {
-				fmt.Printf("agu sync server live at %s (Kobo Sync + OPDS + /shelf)\n", st.PublicURL)
+				fmt.Printf("agu shelf server live at %s (OPDS 1.2 + /shelf + Kobo Sync)\n", st.PublicURL)
 			}
 		})
 		if err != nil {
@@ -342,9 +380,11 @@ func cmdBuild(args []string) int {
 	asOfStr := fs.String("as-of", "", "override build timestamp (YYYY-MM-DD or RFC3339)")
 	output := fs.String("output", "", "override output EPUB path")
 	snapshot := fs.String("snapshot", "", "override snapshot directory path")
-	review := fs.Bool("review", false, "build without updating SQLite continuity or Kobo")
-	publishKobo := fs.String("publish-kobo", "", "publish EPUB into a Kobo store dir")
-	noKobo := fs.Bool("no-kobo", false, "skip [kobo] auto-publish")
+	review := fs.Bool("review", false, "build without updating SQLite continuity or running delivery")
+	publishKobo := fs.String("publish-kobo", "", "publish EPUB into a local wireless shelf store dir")
+	fs.StringVar(publishKobo, "publish-shelf", "", "alias for --publish-kobo")
+	noKobo := fs.Bool("no-kobo", false, "skip shelf store auto-publish")
+	noDelivery := fs.Bool("no-delivery", false, "skip all delivery channels (shelf, email, folder)")
 	_ = fs.String("log-level", "WARNING", "log level (kept for CLI parity)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -359,14 +399,22 @@ func cmdBuild(args []string) int {
 	}
 	ctx, stop := runSignalContext()
 	defer stop()
+	var emailFn pipeline.EmailDeliverer
+	var folderFn pipeline.FolderDeliverer
+	if !*noDelivery {
+		emailFn = emailDeliverer
+		folderFn = folderDeliverer
+	}
 	rep, err := pipeline.BuildEdition(ctx, cfg, pipeline.BuildOptions{
-		AsOf:        asOf,
-		OutputPath:  *output,
-		SnapshotDir: *snapshot,
-		Review:      *review,
-		PublishKobo: *publishKobo,
-		NoKobo:      *noKobo,
-		Publisher:   koboPublisher,
+		AsOf:            asOf,
+		OutputPath:      *output,
+		SnapshotDir:     *snapshot,
+		Review:          *review,
+		PublishKobo:     *publishKobo,
+		NoKobo:          *noKobo || *noDelivery,
+		Publisher:       koboPublisher,
+		EmailDeliverer:  emailFn,
+		FolderDeliverer: folderFn,
 	})
 	if err != nil {
 		return fail("build", err)
@@ -374,6 +422,12 @@ func cmdBuild(args []string) int {
 	summary := map[string]any{}
 	for _, k := range []string{"epub_path", "issue_date", "story_count", "reading_seconds", "languages", "providers", "fresh_since_kagi_count", "state_written", "kobo"} {
 		summary[k] = rep[k]
+	}
+	if v, ok := rep["email_delivery"]; ok && v != nil {
+		summary["email_delivery"] = v
+	}
+	if v, ok := rep["folder_delivery"]; ok && v != nil {
+		summary["folder_delivery"] = v
 	}
 	printJSON(summary)
 	return 0
@@ -621,7 +675,8 @@ func cmdSetupPi(args []string) int {
 	fs := flag.NewFlagSet("setup-pi", flag.ContinueOnError)
 	outDir := fs.String("out", "", "output directory")
 	cfgPath := fs.String("config", "", "path to agu.toml on the Pi")
-	koboStore := fs.String("kobo-store", "", "path to Kobo store dir on the Pi")
+	koboStore := fs.String("kobo-store", "", "path to shelf store dir on the Pi")
+	fs.StringVar(koboStore, "shelf-store", "", "alias for --kobo-store")
 	pubURL := fs.String("public-url", "", "trusted HTTPS origin")
 	aguBin := fs.String("agu-bin", "%h/.local/bin/agu", "path to agu binary on the Pi")
 	morning := fs.String("morning-time", "06:30", "daily morning build time HH:MM")
@@ -630,7 +685,7 @@ func cmdSetupPi(args []string) int {
 		return 2
 	}
 	if *outDir == "" || *cfgPath == "" || *koboStore == "" || *pubURL == "" {
-		return fail("setup-pi", errors.New("--out, --config, --kobo-store, and --public-url are required"))
+		return fail("setup-pi", errors.New("--out, --config, --shelf-store (or --kobo-store), and --public-url are required"))
 	}
 	rep, err := host.GeneratePiDeploy(*outDir, *cfgPath, *koboStore, *pubURL, *aguBin, *morning, *port)
 	if err != nil {
@@ -642,12 +697,13 @@ func cmdSetupPi(args []string) int {
 
 func cmdKobo(args []string) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Println("Usage: agu kobo <init|publish|list|prune|remove|keep|unkeep|restore|serve|kobo-config> --store <dir> ...")
+		fmt.Println("Usage: agu shelf <init|publish|list|prune|remove|keep|unkeep|restore|serve|kobo-config> --store <dir> ... (alias: agu kobo)")
 		return 0
 	}
 	sub, rest := args[0], args[1:]
-	fs := flag.NewFlagSet("kobo "+sub, flag.ContinueOnError)
-	storeDir := fs.String("store", "", "path to Kobo sync store directory")
+	fs := flag.NewFlagSet("shelf "+sub, flag.ContinueOnError)
+	storeDir := fs.String("store", "", "path to wireless shelf store directory")
+	fs.StringVar(storeDir, "shelf", "", "alias for --store")
 	fs.StringVar(storeDir, "state-dir", "", "alias for --store")
 
 	// Extract any single positional target (for keep/unkeep/restore)
@@ -699,9 +755,9 @@ func cmdKobo(args []string) int {
 	switch sub {
 	case "init":
 		if _, err := store.EnsureToken(); err != nil {
-			return fail("kobo", err)
+			return fail("shelf", err)
 		}
-		fmt.Printf("Initialized agu Kobo sync store at %s (token saved privately at %s)\n", store.Root, store.TokenPath)
+		fmt.Printf("Initialized agu wireless shelf store at %s (token saved privately at %s)\n", store.Root, store.TokenPath)
 		return 0
 
 	case "publish":
@@ -811,13 +867,158 @@ func cmdKobo(args []string) int {
 		if *noProxy {
 			proxyStr = "off"
 		}
-		fmt.Printf("agu kobo listening on %s (proxy_store=%s; bearer tokens are never logged)\n", addr, proxyStr)
+		fmt.Printf("agu shelf server listening on %s (OPDS 1.2 + /shelf + Kobo Sync; proxy_store=%s; bearer tokens are never logged)\n", addr, proxyStr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fail("kobo", err)
+			return fail("shelf", err)
 		}
 		return 0
 
 	default:
-		return fail("kobo", fmt.Errorf("unknown kobo subcommand: %s", sub))
+		return fail("shelf", fmt.Errorf("unknown shelf subcommand: %s", sub))
+	}
+}
+
+func cmdDeliver(args []string) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		fmt.Print(`Usage: agu deliver <subcommand> ...
+
+Subcommands:
+  test-email     Send a minimal test EPUB via [delivery.email] (Kindle / PocketBook)
+  verify-opds    Verify a live OPDS 1.2 catalog endpoint (KOReader / PocketBook / Boox)
+  export-folder  Export an EPUB into [delivery.folder] (Syncthing / Dropbox / SD / Xteink)
+`)
+		return 0
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "test-email":
+		fs := flag.NewFlagSet("deliver test-email", flag.ContinueOnError)
+		cfgPath := fs.String("config", "agu.toml", "path to agu.toml")
+		epubOverride := fs.String("epub", "", "optional existing EPUB file to send instead of a generated test EPUB")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		cfg, err := config.LoadAguConfig(*cfgPath)
+		if err != nil {
+			return fail("deliver", err)
+		}
+		sendPath := strings.TrimSpace(*epubOverride)
+		today := time.Now().UTC().Format("2006-01-02")
+		if sendPath == "" {
+			tmpDir, err := os.MkdirTemp("", "agu-test-email-*")
+			if err != nil {
+				return fail("deliver", err)
+			}
+			defer os.RemoveAll(tmpDir)
+			sendPath = filepath.Join(tmpDir, fmt.Sprintf("agu-%s.epub", today))
+			now := time.Now().UTC()
+			ed := model.Edition{
+				ID:                   "urn:uuid:agu-delivery-test-" + today,
+				ProfileName:          cfg.ProfileName,
+				GeneratedAt:          now,
+				PublicationDate:      today,
+				TargetReadingMinutes: 1,
+				ReadingTimeSeconds:   60,
+				Items: []model.Item{{
+					Key:                     "agu-delivery-test",
+					SourceID:                "agu",
+					SourceName:              "agu",
+					Title:                   "Delivery test edition",
+					FirstSeenAt:             now,
+					Section:                 "Verification",
+					Language:                "en",
+					BodyXHTML:               "<p>This test EPUB confirms that agu email delivery is working end-to-end on your e-reader.</p>",
+					EstimatedReadingMinutes: 1,
+				}},
+			}
+			edCfg := cfg.Edition
+			if strings.TrimSpace(edCfg.Title) == "" {
+				edCfg.Title = "agu"
+			}
+			if _, err := epub.BuildEPUB(ed, edCfg, sendPath); err != nil {
+				return fail("deliver", err)
+			}
+		}
+		rec, err := deliver.SendEmail(cfg.Email, sendPath, today, cfg.Edition.Title+" (Test)", "")
+		if err != nil {
+			return fail("deliver", err)
+		}
+		printJSON(rec)
+		return 0
+
+	case "verify-opds":
+		fs := flag.NewFlagSet("deliver verify-opds", flag.ContinueOnError)
+		cfgPath := fs.String("config", "agu.toml", "path to agu.toml")
+		storeDir := fs.String("store", "", "path to wireless shelf store directory (overrides config)")
+		fs.StringVar(storeDir, "shelf", "", "alias for --store")
+		pubURL := fs.String("public-url", "", "external HTTPS origin (e.g. https://agu.tailnet.ts.net)")
+		directURL := fs.String("url", "", "optional full OPDS URL to test directly")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		target := strings.TrimSpace(*directURL)
+		if target == "" {
+			if strings.TrimSpace(*pubURL) == "" {
+				return fail("deliver", errors.New("--public-url (or --url) is required"))
+			}
+			dir := strings.TrimSpace(*storeDir)
+			if dir == "" {
+				if cfg, err := config.LoadAguConfig(*cfgPath); err == nil && cfg.KoboStateDir != "" {
+					dir = cfg.KoboStateDir
+				}
+			}
+			if dir == "" {
+				dir = "var/kobo"
+			}
+			store, err := kobo.OpenStore(dir)
+			if err != nil {
+				return fail("deliver", err)
+			}
+			defer store.Close()
+			tok, err := store.EnsureToken()
+			if err != nil {
+				return fail("deliver", err)
+			}
+			target = strings.TrimRight(strings.TrimSpace(*pubURL), "/") + "/shelf/" + tok + "/opds.xml"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res := deliver.VerifyOPDS(ctx, target)
+		printJSON(res)
+		if !res.OK {
+			return 1
+		}
+		return 0
+
+	case "export-folder":
+		fs := flag.NewFlagSet("deliver export-folder", flag.ContinueOnError)
+		cfgPath := fs.String("config", "agu.toml", "path to agu.toml")
+		epubPath := fs.String("epub", "", "path to EPUB file to export")
+		day := fs.String("date", "", "issue date YYYY-MM-DD (default: today)")
+		folderOverride := fs.String("folder", "", "override [delivery.folder].path")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*epubPath) == "" {
+			return fail("deliver", errors.New("--epub is required"))
+		}
+		cfg, err := config.LoadAguConfig(*cfgPath)
+		if err != nil {
+			return fail("deliver", err)
+		}
+		fcfg := cfg.Folder
+		if strings.TrimSpace(*folderOverride) != "" {
+			fcfg.Path = strings.TrimSpace(*folderOverride)
+			fcfg.Enabled = true
+		}
+		rec, err := deliver.ExportToFolder(fcfg, *epubPath, *day)
+		if err != nil {
+			return fail("deliver", err)
+		}
+		printJSON(rec)
+		return 0
+
+	default:
+		return fail("deliver", fmt.Errorf("unknown deliver subcommand: %s", sub))
 	}
 }

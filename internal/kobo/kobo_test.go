@@ -126,4 +126,24 @@ func TestKoboStoreSyncOPDSAndCollections(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" || rec.Body.Len() < 1000 {
 		t.Fatalf("unexpected cover thumbnail response: code=%d ct=%s len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
 	}
+
+	// Device-neutral /shelf/<token>/, /shelf/<token>/opds.xml, /opds/<token>, and /shelf/<token>/latest.epub
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/shelf/"+tok+"/", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "agu shelf") {
+		t.Fatalf("expected 200 on /shelf/<token>/, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/opds/"+tok, nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "/shelf/"+tok+"/v1/download/"+pub2.BookID+".epub") {
+		t.Fatalf("expected device-neutral OPDS links on /opds/<token>, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/shelf/"+tok+"/latest.epub", nil))
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/epub+zip" {
+		t.Fatalf("expected 200 EPUB on /shelf/<token>/latest.epub, got %d", rec.Code)
+	}
+	if got := RedactSecrets("https://x.ts.net/shelf/" + tok + "/opds.xml"); strings.Contains(got, tok) || !strings.Contains(got, "/shelf/[redacted]") {
+		t.Fatalf("RedactSecrets failed on /shelf/ token: %q", got)
+	}
 }

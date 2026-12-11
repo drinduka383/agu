@@ -72,8 +72,14 @@ var partisanPoliticsTerms = []string{
 	"koalicioni", "ambasada", "të padëshiruar", "diplomatik", "deputet", "gjykata",
 }
 
-// KoboPublisher optionally publishes a built EPUB to a local Kobo Sync store.
+// KoboPublisher optionally publishes a built EPUB to a local shelf/OPDS/Kobo Sync store.
 type KoboPublisher func(storeDir, epubPath, profileSlug, issueDate string, keepLatest int) (map[string]any, error)
+
+// EmailDeliverer optionally emails a built EPUB (e.g. Send-to-Kindle / Send-to-PocketBook).
+type EmailDeliverer func(cfg config.EmailDeliveryConfig, epubPath, issueDate, title string) (map[string]any, error)
+
+// FolderDeliverer optionally copies a built EPUB into a synced folder (Syncthing / Dropbox / SD).
+type FolderDeliverer func(cfg config.FolderDeliveryConfig, epubPath, issueDate string) (map[string]any, error)
 
 // UnifiedCandidate represents a single normalized story candidate from any provider.
 type UnifiedCandidate struct {
@@ -107,13 +113,15 @@ type UnifiedCandidate struct {
 
 // BuildOptions controls BuildEdition behavior.
 type BuildOptions struct {
-	AsOf        *time.Time
-	OutputPath  string
-	SnapshotDir string
-	Review      bool
-	PublishKobo string
-	NoKobo      bool
-	Publisher   KoboPublisher
+	AsOf            *time.Time
+	OutputPath      string
+	SnapshotDir     string
+	Review          bool
+	PublishKobo     string
+	NoKobo          bool
+	Publisher       KoboPublisher
+	EmailDeliverer  EmailDeliverer
+	FolderDeliverer FolderDeliverer
 }
 
 type snapshotManifest struct {
@@ -2002,7 +2010,31 @@ func BuildEdition(ctx context.Context, cfg config.AguConfig, opts BuildOptions) 
 		koboRec = rec
 	}
 
+	var emailRec, folderRec map[string]any
+	if !opts.Review && cfg.Folder.Enabled && opts.FolderDeliverer != nil {
+		rec, err := opts.FolderDeliverer(cfg.Folder, targetEPUB, issueDate)
+		if err != nil {
+			folderRec = map[string]any{"exported": false, "error": err.Error()}
+		} else {
+			folderRec = rec
+		}
+	}
+	if !opts.Review && cfg.Email.Enabled && opts.EmailDeliverer != nil {
+		rec, err := opts.EmailDeliverer(cfg.Email, targetEPUB, issueDate, edCfg.Title)
+		if err != nil {
+			emailRec = map[string]any{"sent": false, "error": err.Error()}
+		} else {
+			emailRec = rec
+		}
+	}
+
 	report := buildReport(edition, targetEPUB, epubSHA, meta, ledger, decisions, mergeNotes, usedSecs, cfg, false, opts.Review, koboRec)
+	if folderRec != nil {
+		report["folder_delivery"] = folderRec
+	}
+	if emailRec != nil {
+		report["email_delivery"] = emailRec
+	}
 	_ = writeJSONAtomic(filepath.Join(filepath.Dir(targetEPUB), "diagnostics.json"), report)
 	return report, nil
 }

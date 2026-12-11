@@ -78,4 +78,32 @@ func TestSetupServerSecurityAndEndpoints(t *testing.T) {
 		t.Fatalf("POST /api/save failed: %v %v", resp, err)
 	}
 	resp.Body.Close()
+
+	// POST /api/host/reader-links returns neutral OPDS, shelf, latest EPUB, and Kobo snippet
+	linksBody := `{"state_dir":"var/shelf","public_url":"https://agu.example.ts.net"}`
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"api/host/reader-links", strings.NewReader(linksBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agu-Csrf", srv.CSRFToken)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/host/reader-links failed: %v %v", resp, err)
+	}
+	var linksObj map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&linksObj)
+	resp.Body.Close()
+	opdsURL, _ := linksObj["opds_url"].(string)
+	shelfURL, _ := linksObj["shelf_url"].(string)
+	latestURL, _ := linksObj["latest_epub_url"].(string)
+	if !strings.HasSuffix(opdsURL, "/opds.xml") || !strings.Contains(opdsURL, "/shelf/") {
+		t.Fatalf("unexpected opds_url: %q", opdsURL)
+	}
+	if !strings.HasSuffix(shelfURL, "/") || !strings.Contains(shelfURL, "/shelf/") {
+		t.Fatalf("unexpected shelf_url: %q", shelfURL)
+	}
+	if !strings.HasSuffix(latestURL, "/latest.epub") || !strings.Contains(latestURL, "/shelf/") {
+		t.Fatalf("unexpected latest_epub_url: %q", latestURL)
+	}
+	if snip, _ := linksObj["snippet"].(string); !strings.Contains(snip, "[OneStoreServices]") {
+		t.Fatalf("expected Kobo snippet in reader-links response")
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -23,8 +24,11 @@ import (
 
 	"github.com/drinduka383/agu/internal/assets"
 	"github.com/drinduka383/agu/internal/config"
+	"github.com/drinduka383/agu/internal/deliver"
+	"github.com/drinduka383/agu/internal/epub"
 	"github.com/drinduka383/agu/internal/host"
 	"github.com/drinduka383/agu/internal/kobo"
+	"github.com/drinduka383/agu/internal/model"
 )
 
 const maxSetupBodyBytes = 1_000_000
@@ -388,7 +392,7 @@ func NewServer(configPath, bindHost string, port int, fresh bool) (*Server, erro
 			res := host.VerifyPublicPing(r.Context(), req.PublicURL)
 			writeJSON(w, 200, res)
 
-		case "/api/host/kobo-snippet":
+		case "/api/host/kobo-snippet", "/api/host/reader-links":
 			var req struct {
 				StateDir  string `json:"state_dir"`
 				PublicURL string `json:"public_url"`
@@ -397,24 +401,125 @@ func NewServer(configPath, bindHost string, port int, fresh bool) (*Server, erro
 				writeJSON(w, 400, map[string]any{"ok": false, "error": "public_url is required"})
 				return
 			}
+			origin, err := kobo.NormalizePublicURL(req.PublicURL)
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 			store, err := kobo.OpenStore(resolveKoboDir(req.StateDir))
 			if err != nil {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
 			defer store.Close()
-			apiEndpoint, snippet, err := kobo.KoboSnippetText(store, req.PublicURL)
+			tok, err := store.EnsureToken()
 			if err != nil {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
+			apiEndpoint, snippet, err := kobo.KoboSnippetText(store, origin)
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			shelfBase := origin + "/shelf/" + tok
 			writeJSON(w, 200, map[string]any{
-				"ok":           true,
-				"snippet":      snippet,
-				"api_endpoint": apiEndpoint,
-				"opds_url":     apiEndpoint + "/opds.xml",
-				"shelf_url":    apiEndpoint + "/shelf",
+				"ok":              true,
+				"snippet":         snippet,
+				"api_endpoint":    apiEndpoint,
+				"opds_url":        shelfBase + "/opds.xml",
+				"shelf_url":       shelfBase + "/",
+				"latest_epub_url": shelfBase + "/latest.epub",
 			})
+
+		case "/api/deliver/verify-opds":
+			var req struct {
+				StateDir  string `json:"state_dir"`
+				PublicURL string `json:"public_url"`
+			}
+			if err := json.Unmarshal(raw, &req); err != nil || strings.TrimSpace(req.PublicURL) == "" {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "public_url is required"})
+				return
+			}
+			origin, err := kobo.NormalizePublicURL(req.PublicURL)
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			store, err := kobo.OpenStore(resolveKoboDir(req.StateDir))
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			defer store.Close()
+			tok, err := store.EnsureToken()
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			res := deliver.VerifyOPDS(r.Context(), origin+"/shelf/"+tok+"/opds.xml")
+			writeJSON(w, 200, res)
+
+		case "/api/deliver/test-email":
+			var req struct {
+				SMTPHost    string `json:"smtp_host"`
+				SMTPPort    int    `json:"smtp_port"`
+				Username    string `json:"username"`
+				PasswordEnv string `json:"password_env"`
+				Password    string `json:"password"` // optional one-time test password, never stored
+				From        string `json:"from"`
+				To          string `json:"to"`
+			}
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid JSON payload"})
+				return
+			}
+			tmpDir, err := os.MkdirTemp("", "agu-email-test-*")
+			if err != nil {
+				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			defer os.RemoveAll(tmpDir)
+			now := time.Now().UTC()
+			today := now.Format("2006-01-02")
+			samplePath := filepath.Join(tmpDir, "agu-test.epub")
+			sampleEd := model.Edition{
+				ID:                 "urn:uuid:00000000-0000-4000-8000-000000000001",
+				GeneratedAt:        now,
+				PublicationDate:    today,
+				ReadingTimeSeconds: 60,
+				Items: []model.Item{{
+					Key:                     "agu-test-1",
+					SourceID:                "agu",
+					SourceName:              "agu",
+					Title:                   "Email delivery test",
+					FirstSeenAt:             now,
+					BodyXHTML:               "<p>Your e-reader email delivery is configured and working. Future morning editions will arrive automatically.</p>",
+					EstimatedReadingMinutes: 1,
+					Section:                 "Verification",
+					Language:                "en",
+				}},
+			}
+			if _, err := epub.BuildEPUB(sampleEd, config.EditionSettings{
+				Title: "agu", Language: "en", CoverStyle: "", FontScale: 1.0,
+			}, samplePath); err != nil {
+				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			rec, err := deliver.SendEmail(config.EmailDeliveryConfig{
+				Enabled:     true,
+				SMTPHost:    req.SMTPHost,
+				SMTPPort:    req.SMTPPort,
+				Username:    req.Username,
+				PasswordEnv: req.PasswordEnv,
+				From:        req.From,
+				To:          req.To,
+			}, samplePath, today, "agu (Test)", req.Password)
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "receipt": rec})
 
 		case "/api/host/pair-kobo":
 			var req struct {

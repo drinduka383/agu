@@ -40,7 +40,7 @@ var (
 	aguUUIDNamespace = uuid.MustParse("6f7a9c18-5f8d-4f63-9f25-3c1a6e82b4d1")
 	slugRE           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	tokenRE          = regexp.MustCompile(`^[a-f0-9]{32,64}$`)
-	redactTokenRE    = regexp.MustCompile(`(?i)/kobo/[a-f0-9]{16,128}`)
+	redactTokenRE    = regexp.MustCompile(`(?i)/(kobo|shelf|opds)/[a-f0-9]{16,128}`)
 	isoDateRE        = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	lang23RE         = regexp.MustCompile(`^[a-z]{2,3}$`)
 )
@@ -93,9 +93,9 @@ INSERT INTO editions(
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
-// RedactSecrets masks private /kobo/<token> URL segments before any logging or display.
+// RedactSecrets masks private /kobo/<token>, /shelf/<token>, and /opds/<token> URL segments before logging.
 func RedactSecrets(s string) string {
-	return redactTokenRE.ReplaceAllString(s, "/kobo/[redacted]")
+	return redactTokenRE.ReplaceAllString(s, "/$1/[redacted]")
 }
 
 // SyncToken tracks monotonic local SQLite sequence plus upstream Kobo Store sync token.

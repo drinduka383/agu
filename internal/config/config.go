@@ -122,6 +122,23 @@ type ResearchProviderConfig struct {
 	RequestDelay float64
 }
 
+type EmailDeliveryConfig struct {
+	Enabled     bool
+	SMTPHost    string
+	SMTPPort    int
+	Username    string
+	PasswordEnv string
+	From        string
+	To          string
+}
+
+type FolderDeliveryConfig struct {
+	Enabled    bool
+	Path       string
+	RawPath    string
+	KeepLatest int
+}
+
 type AguConfig struct {
 	Edition        EditionSettings
 	Profile        ReaderProfile
@@ -130,6 +147,8 @@ type AguConfig struct {
 	Research       ResearchProviderConfig
 	KoboStateDir   string
 	KoboKeepLatest int // 0 means unset
+	Email          EmailDeliveryConfig
+	Folder         FolderDeliveryConfig
 	ProfileName    string
 	RawOutputDir   string
 	RawStateDB     string
@@ -1037,26 +1056,107 @@ func decodeAguConfigMap(data map[string]any, baseDir, profileName string) (AguCo
 	}
 	resCfg := ResearchProviderConfig{Enabled: resEnabled, Sources: resSources, WindowDays: resWindow, RequestDelay: resDelay}
 
-	// Kobo
+	// Delivery (device-neutral [delivery] with full backwards compatibility for [kobo])
+	delivRaw, err := requireTable(data, "delivery", "delivery")
+	if err != nil {
+		return AguConfig{}, err
+	}
 	koboRaw, err := requireTable(data, "kobo", "kobo")
 	if err != nil {
 		return AguConfig{}, err
 	}
 	koboStateDir, rawKoboDir := "", ""
-	if koboRaw["state_dir"] != nil {
-		if s, ok := koboRaw["state_dir"].(string); ok && strings.TrimSpace(s) != "" {
-			koboStateDir, rawKoboDir, err = resolvePath(baseDir, s, "")
+	pickShelfDir := func(tbl map[string]any) error {
+		if koboStateDir != "" || tbl["state_dir"] == nil {
+			return nil
+		}
+		if s, ok := tbl["state_dir"].(string); ok && strings.TrimSpace(s) != "" {
+			var rerr error
+			koboStateDir, rawKoboDir, rerr = resolvePath(baseDir, s, "")
+			return rerr
+		}
+		return nil
+	}
+	if err := pickShelfDir(delivRaw); err != nil {
+		return AguConfig{}, err
+	}
+	if err := pickShelfDir(koboRaw); err != nil {
+		return AguConfig{}, err
+	}
+	koboKeep := 0
+	if _, exists := delivRaw["keep_latest"]; exists {
+		koboKeep, err = intOpt(delivRaw, "keep_latest", 14, 1, 0, false)
+		if err != nil {
+			return AguConfig{}, err
+		}
+	} else if _, exists := koboRaw["keep_latest"]; exists {
+		koboKeep, err = intOpt(koboRaw, "keep_latest", 14, 1, 0, false)
+		if err != nil {
+			return AguConfig{}, err
+		}
+	}
+
+	// [delivery.email] (Send-to-Kindle @kindle.com, Send-to-PocketBook @pbsync.com, etc.)
+	emailRaw, err := requireTable(delivRaw, "email", "delivery.email")
+	if err != nil {
+		return AguConfig{}, err
+	}
+	emailEnabled, err := boolOpt(emailRaw, "enabled", false)
+	if err != nil {
+		return AguConfig{}, err
+	}
+	smtpPort, err := intOpt(emailRaw, "smtp_port", 587, 1, 65535, true)
+	if err != nil {
+		return AguConfig{}, err
+	}
+	smtpHost, _ := emailRaw["smtp_host"].(string)
+	smtpUser, _ := emailRaw["username"].(string)
+	passEnv, _ := emailRaw["password_env"].(string)
+	if strings.TrimSpace(passEnv) == "" {
+		passEnv = "AGU_SMTP_PASSWORD"
+	}
+	emailFrom, _ := emailRaw["from"].(string)
+	emailTo, _ := emailRaw["to"].(string)
+	emailCfg := EmailDeliveryConfig{
+		Enabled:     emailEnabled,
+		SMTPHost:    strings.TrimSpace(smtpHost),
+		SMTPPort:    smtpPort,
+		Username:    strings.TrimSpace(smtpUser),
+		PasswordEnv: strings.TrimSpace(passEnv),
+		From:        strings.TrimSpace(emailFrom),
+		To:          strings.TrimSpace(emailTo),
+	}
+
+	// [delivery.folder] (Syncthing, Dropbox, Nextcloud, BooxDrop, microSD/Xteink folder)
+	folderRaw, err := requireTable(delivRaw, "folder", "delivery.folder")
+	if err != nil {
+		return AguConfig{}, err
+	}
+	folderEnabled, err := boolOpt(folderRaw, "enabled", false)
+	if err != nil {
+		return AguConfig{}, err
+	}
+	folderPath, rawFolderPath := "", ""
+	if folderRaw["path"] != nil {
+		if s, ok := folderRaw["path"].(string); ok && strings.TrimSpace(s) != "" {
+			folderPath, rawFolderPath, err = resolvePath(baseDir, s, "")
 			if err != nil {
 				return AguConfig{}, err
 			}
 		}
 	}
-	koboKeep := 0
-	if _, exists := koboRaw["keep_latest"]; exists {
-		koboKeep, err = intOpt(koboRaw, "keep_latest", 14, 1, 0, false)
+	folderKeep := 0
+	if _, exists := folderRaw["keep_latest"]; exists {
+		folderKeep, err = intOpt(folderRaw, "keep_latest", 0, 0, 365, true)
 		if err != nil {
 			return AguConfig{}, err
 		}
+	}
+	folderCfg := FolderDeliveryConfig{
+		Enabled:    folderEnabled && folderPath != "",
+		Path:       folderPath,
+		RawPath:    rawFolderPath,
+		KeepLatest: folderKeep,
 	}
 
 	if len(feeds) == 0 && !kagiCfg.Enabled && !resCfg.Enabled {
@@ -1071,6 +1171,8 @@ func decodeAguConfigMap(data map[string]any, baseDir, profileName string) (AguCo
 		Research:       resCfg,
 		KoboStateDir:   koboStateDir,
 		KoboKeepLatest: koboKeep,
+		Email:          emailCfg,
+		Folder:         folderCfg,
 		ProfileName:    profileName,
 		RawOutputDir:   rawOutputDir,
 		RawStateDB:     rawStateDB,

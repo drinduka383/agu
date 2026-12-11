@@ -69,11 +69,33 @@ export interface KoboState {
   keep_latest: number;
 }
 
+export interface EmailDeliveryState {
+  enabled: boolean;
+  smtp_host: string;
+  smtp_port: number;
+  username: string;
+  password_env: string;
+  from: string;
+  to: string;
+}
+
+export interface FolderDeliveryState {
+  enabled: boolean;
+  path: string;
+  keep_latest: number;
+}
+
+export interface DeliveryState {
+  email: EmailDeliveryState;
+  folder: FolderDeliveryState;
+}
+
 export interface AguFormState {
   edition: EditionState;
   profile: ProfileState;
   providers: ProvidersState;
   kobo: KoboState;
+  delivery: DeliveryState;
   feeds: FeedState[];
 }
 

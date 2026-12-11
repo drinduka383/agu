@@ -30,7 +30,23 @@ func TestFormStateRoundTripAndOPML(t *testing.T) {
 	state.Edition.Title = "Morning Paper"
 	state.Edition.Languages = []string{"en", "sq", "ja"}
 	state.Profile.City = "Kyoto"
-	state.Kobo = KoboForm{Enabled: true, StateDir: "var/kobo", KeepLatest: 21}
+	state.Kobo = KoboForm{Enabled: true, StateDir: "var/shelf", KeepLatest: 21}
+	state.Delivery = DeliveryForm{
+		Email: EmailDeliveryForm{
+			Enabled:     true,
+			SMTPHost:    "smtp.example.com",
+			SMTPPort:    587,
+			Username:    "sender@example.com",
+			PasswordEnv: "AGU_SMTP_PASSWORD",
+			From:        "sender@example.com",
+			To:          "reader@kindle.com",
+		},
+		Folder: FolderDeliveryForm{
+			Enabled:    true,
+			Path:       "sync/ereader",
+			KeepLatest: 7,
+		},
+	}
 
 	saved, err := SaveAguTOML(target, state)
 	if err != nil {
@@ -45,6 +61,15 @@ func TestFormStateRoundTripAndOPML(t *testing.T) {
 	}
 	if hydrated.Edition.Title != "Morning Paper" || hydrated.Profile.City != "Kyoto" || !hydrated.Kobo.Enabled || hydrated.Kobo.KeepLatest != 21 {
 		t.Fatalf("roundtrip mismatch: %+v", hydrated)
+	}
+	if !hydrated.Delivery.Email.Enabled || hydrated.Delivery.Email.To != "reader@kindle.com" || !hydrated.Delivery.Folder.Enabled || hydrated.Delivery.Folder.KeepLatest != 7 {
+		t.Fatalf("delivery roundtrip mismatch: %+v", hydrated.Delivery)
+	}
+
+	// Verify legacy [kobo] config remains 100% compatible.
+	legacy, err := ParseAguConfigBytes([]byte("[edition]\ntitle = \"agu\"\n[providers.kagi]\nenabled = true\n[kobo]\nstate_dir = \"var/kobo\"\nkeep_latest = 10\n"), tmp, "legacy")
+	if err != nil || legacy.KoboKeepLatest != 10 || legacy.RawKoboDir != "var/kobo" {
+		t.Fatalf("legacy [kobo] compatibility failed: cfg=%+v err=%v", legacy, err)
 	}
 
 	opml := []byte(`<?xml version="1.0"?><opml version="2.0"><body><outline text="Science"><outline text="Quanta" xmlUrl="https://www.quantamagazine.org/feed/"/><outline text="Bad" xmlUrl="http://127.0.0.1/private.xml"/></outline></body></opml>`)

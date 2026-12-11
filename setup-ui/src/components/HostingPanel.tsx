@@ -39,11 +39,13 @@ interface HostStatusResp {
   kobo_devices?: KoboDevice[];
 }
 
-interface SnippetResp {
+interface ReaderLinksResp {
   ok?: boolean;
   snippet?: string;
+  api_endpoint?: string;
   opds_url?: string;
   shelf_url?: string;
+  latest_epub_url?: string;
   error?: string;
 }
 
@@ -66,7 +68,8 @@ export function HostingPanel({ stateDir, postJson, onToast }: HostingPanelProps)
 
   const [busy, setBusy] = React.useState(false);
   const [pingNote, setPingNote] = React.useState<{ ok: boolean; text: string } | null>(null);
-  const [snippet, setSnippet] = React.useState<SnippetResp | null>(null);
+  const [opdsNote, setOpdsNote] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [links, setLinks] = React.useState<ReaderLinksResp | null>(null);
   const [confirmPair, setConfirmPair] = React.useState(false);
   const [serviceNote, setServiceNote] = React.useState("");
 
@@ -144,19 +147,30 @@ export function HostingPanel({ stateDir, postJson, onToast }: HostingPanelProps)
     setPingNote({ ok: Boolean(res.ok), text: res.detail || (res.ok ? "HTTPS reachable" : "Check failed") });
   };
 
-  const loadSnippet = async () => {
+  const verifyOpds = async () => {
     if (!activeUrl) return;
     setBusy(true);
-    const res = await postJson<SnippetResp>("/api/host/kobo-snippet", {
+    const res = await postJson<{ ok?: boolean; detail?: string }>("/api/deliver/verify-opds", {
+      state_dir: stateDir,
+      public_url: activeUrl,
+    });
+    setBusy(false);
+    setOpdsNote({ ok: Boolean(res.ok), text: res.detail || (res.ok ? "OPDS 1.2 verified" : "OPDS check failed") });
+  };
+
+  const loadLinks = async () => {
+    if (!activeUrl) return;
+    setBusy(true);
+    const res = await postJson<ReaderLinksResp>("/api/host/reader-links", {
       state_dir: stateDir,
       public_url: activeUrl,
     });
     setBusy(false);
     if (!res.ok) {
-      onToast(res.error || "Could not generate pairing credentials");
+      onToast(res.error || "Could not generate reader links");
       return;
     }
-    setSnippet(res);
+    setLinks(res);
   };
 
   const pairKoboDevice = async (configPath: string) => {
@@ -215,9 +229,9 @@ export function HostingPanel({ stateDir, postJson, onToast }: HostingPanelProps)
     <div className="space-y-4 border-t border-border pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <div className="text-xs font-medium text-foreground">HTTPS hosting &amp; e-reader pairing</div>
+          <div className="text-xs font-medium text-foreground">HTTPS hosting &amp; e-reader links</div>
           <p className="text-xs text-muted-foreground">
-            Expose Kobo Sync, OPDS catalog, and web shelf over trusted HTTPS.
+            Expose your private OPDS 1.2 catalog, web shelf, and Kobo Sync endpoint over trusted HTTPS.
           </p>
         </div>
         <Tabs value={mode} onValueChange={(v) => setMode(v as typeof mode)}>
@@ -310,48 +324,94 @@ export function HostingPanel({ stateDir, postJson, onToast }: HostingPanelProps)
       ) : null}
 
       {activeUrl ? (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button variant="outline" size="xs" disabled={busy} onClick={testPing}>
-            Test HTTPS
-          </Button>
-          <Button variant="outline" size="xs" disabled={busy} onClick={loadSnippet}>
-            Show pairing details
-          </Button>
-          <Button variant="ghost" size="xs" onClick={() => void refreshStatus()}>
-            <RefreshCw className="size-3" aria-hidden="true" />
-            Scan USB Kobo
-          </Button>
-          {pingNote ? (
-            <span className={pingNote.ok ? "text-xs text-foreground" : "text-xs text-destructive"}>
-              {pingNote.text}
-            </span>
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="xs" disabled={busy} onClick={testPing}>
+              Test HTTPS
+            </Button>
+            <Button variant="outline" size="xs" disabled={busy} onClick={verifyOpds}>
+              Verify OPDS
+            </Button>
+            <Button variant="outline" size="xs" disabled={busy} onClick={loadLinks}>
+              Show reader links
+            </Button>
+            <Button variant="ghost" size="xs" onClick={() => void refreshStatus()}>
+              <RefreshCw className="size-3" aria-hidden="true" />
+              Scan USB Kobo
+            </Button>
+          </div>
+          {pingNote || opdsNote ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              {pingNote ? (
+                <span className={pingNote.ok ? "text-foreground" : "text-destructive"}>
+                  HTTPS: {pingNote.text}
+                </span>
+              ) : null}
+              {opdsNote ? (
+                <span className={opdsNote.ok ? "text-foreground" : "text-destructive"}>
+                  OPDS: {opdsNote.text}
+                </span>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}
 
-      {snippet?.ok && snippet.snippet ? (
-        <div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-foreground">Private Kobo &amp; OPDS credentials</span>
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => copyValue(snippet.snippet || "", "Copied Kobo config snippet")}
-            >
-              <Copy className="size-3" aria-hidden="true" />
-              Copy Kobo snippet
-            </Button>
-          </div>
-          <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-muted-foreground">
-            {snippet.snippet}
-          </pre>
-          {snippet.opds_url ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
-              <span className="text-muted-foreground">OPDS (KOReader, PocketBook, Boox):</span>
-              <Button variant="ghost" size="xs" onClick={() => copyValue(snippet.opds_url || "", "Copied OPDS URL")}>
+      {links?.ok ? (
+        <div className="divide-y divide-border rounded-lg border border-border bg-background text-xs">
+          {links.opds_url ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3">
+              <div className="space-y-0.5">
+                <div className="font-medium text-foreground">OPDS 1.2 catalog</div>
+                <p className="text-muted-foreground">KOReader, PocketBook, Boox, Readest, and OPDS apps.</p>
+              </div>
+              <Button variant="outline" size="xs" onClick={() => copyValue(links.opds_url || "", "Copied OPDS URL")}>
                 <Copy className="size-3" aria-hidden="true" />
                 Copy OPDS URL
               </Button>
+            </div>
+          ) : null}
+
+          {links.shelf_url ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3">
+              <div className="space-y-0.5">
+                <div className="font-medium text-foreground">Web shelf &amp; direct EPUB</div>
+                <p className="text-muted-foreground">Any browser, Xteink, reMarkable, Supernote, or manual download.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button variant="outline" size="xs" onClick={() => copyValue(links.shelf_url || "", "Copied web shelf URL")}>
+                  <Copy className="size-3" aria-hidden="true" />
+                  Copy shelf URL
+                </Button>
+                {links.latest_epub_url ? (
+                  <Button variant="ghost" size="xs" onClick={() => copyValue(links.latest_epub_url || "", "Copied latest EPUB URL")}>
+                    <Copy className="size-3" aria-hidden="true" />
+                    Latest .epub
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {links.snippet ? (
+            <div className="space-y-2 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="font-medium text-foreground">Kobo (stock Nickel)</div>
+                  <p className="text-muted-foreground">Paste into [OneStoreServices] in Kobo eReader.conf.</p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => copyValue(links.snippet || "", "Copied Kobo config snippet")}
+                >
+                  <Copy className="size-3" aria-hidden="true" />
+                  Copy Kobo snippet
+                </Button>
+              </div>
+              <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-muted-foreground">
+                {links.snippet}
+              </pre>
             </div>
           ) : null}
         </div>

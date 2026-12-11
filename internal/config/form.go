@@ -94,6 +94,7 @@ type FormState struct {
 	Profile   ProfileForm   `json:"profile"`
 	Providers ProvidersForm `json:"providers"`
 	Kobo      KoboForm      `json:"kobo"`
+	Delivery  DeliveryForm  `json:"delivery"`
 	Feeds     []FeedConfig  `json:"feeds"`
 }
 
@@ -160,6 +161,27 @@ type KoboForm struct {
 	KeepLatest int    `json:"keep_latest"`
 }
 
+type EmailDeliveryForm struct {
+	Enabled     bool   `json:"enabled"`
+	SMTPHost    string `json:"smtp_host"`
+	SMTPPort    int    `json:"smtp_port"`
+	Username    string `json:"username"`
+	PasswordEnv string `json:"password_env"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+}
+
+type FolderDeliveryForm struct {
+	Enabled    bool   `json:"enabled"`
+	Path       string `json:"path"`
+	KeepLatest int    `json:"keep_latest"`
+}
+
+type DeliveryForm struct {
+	Email  EmailDeliveryForm  `json:"email"`
+	Folder FolderDeliveryForm `json:"folder"`
+}
+
 func BlankFormState() FormState {
 	sources := make([]string, len(ResearchSourceOptions))
 	for i, s := range ResearchSourceOptions {
@@ -182,7 +204,11 @@ func BlankFormState() FormState {
 			Kagi:     KagiForm{Enabled: false, Categories: []string{"world", "science", "business"}, Language: "en"},
 			Research: ResearchForm{Enabled: false, Sources: sources, WindowDays: 14},
 		},
-		Kobo:  KoboForm{Enabled: false, StateDir: "var/kobo", KeepLatest: 14},
+		Kobo: KoboForm{Enabled: false, StateDir: "var/shelf", KeepLatest: 14},
+		Delivery: DeliveryForm{
+			Email:  EmailDeliveryForm{Enabled: false, SMTPPort: 587, PasswordEnv: "AGU_SMTP_PASSWORD"},
+			Folder: FolderDeliveryForm{Enabled: false, Path: "", KeepLatest: 14},
+		},
 		Feeds: []FeedConfig{},
 	}
 }
@@ -250,7 +276,7 @@ func LoadFormState(configPath string, fresh bool) (FormState, bool, error) {
 	}
 	koboDir := cfg.RawKoboDir
 	if koboDir == "" {
-		koboDir = "var/kobo"
+		koboDir = "var/shelf"
 	}
 	koboKeep := cfg.KoboKeepLatest
 	if koboKeep == 0 {
@@ -298,7 +324,23 @@ func LoadFormState(configPath string, fresh bool) (FormState, bool, error) {
 			Kagi:     KagiForm{Enabled: cfg.Kagi.Enabled, Categories: nonNilSlice(cfg.Kagi.Categories), Language: cfg.Kagi.Language},
 			Research: ResearchForm{Enabled: cfg.Research.Enabled, Sources: nonNilSlice(cfg.Research.Sources), WindowDays: cfg.Research.WindowDays},
 		},
-		Kobo:  KoboForm{Enabled: cfg.KoboStateDir != "", StateDir: koboDir, KeepLatest: koboKeep},
+		Kobo: KoboForm{Enabled: cfg.KoboStateDir != "", StateDir: koboDir, KeepLatest: koboKeep},
+		Delivery: DeliveryForm{
+			Email: EmailDeliveryForm{
+				Enabled:     cfg.Email.Enabled,
+				SMTPHost:    cfg.Email.SMTPHost,
+				SMTPPort:    cfg.Email.SMTPPort,
+				Username:    cfg.Email.Username,
+				PasswordEnv: cfg.Email.PasswordEnv,
+				From:        cfg.Email.From,
+				To:          cfg.Email.To,
+			},
+			Folder: FolderDeliveryForm{
+				Enabled:    cfg.Folder.Enabled,
+				Path:       cfg.Folder.RawPath,
+				KeepLatest: cfg.Folder.KeepLatest,
+			},
+		},
 		Feeds: feeds,
 	}, true, nil
 }
@@ -501,14 +543,39 @@ func RenderAguTOML(state FormState) (string, error) {
 	}
 	koboDir := strings.TrimSpace(state.Kobo.StateDir)
 	if koboDir == "" {
-		koboDir = "var/kobo"
+		koboDir = "var/shelf"
 	}
 	koboKeep := state.Kobo.KeepLatest
 	if koboKeep == 0 {
 		koboKeep = 14
 	}
 	if koboKeep < 1 || koboKeep > 365 {
-		return "", errors.New("kobo.keep_latest must be between 1 and 365")
+		return "", errors.New("delivery.keep_latest must be between 1 and 365")
+	}
+	emailCfg := state.Delivery.Email
+	if emailCfg.SMTPPort == 0 {
+		emailCfg.SMTPPort = 587
+	}
+	if emailCfg.SMTPPort < 1 || emailCfg.SMTPPort > 65535 {
+		return "", errors.New("delivery.email.smtp_port must be between 1 and 65535")
+	}
+	if strings.TrimSpace(emailCfg.PasswordEnv) == "" {
+		emailCfg.PasswordEnv = "AGU_SMTP_PASSWORD"
+	}
+	if emailCfg.Enabled {
+		if strings.TrimSpace(emailCfg.SMTPHost) == "" {
+			return "", errors.New("delivery.email.smtp_host is required when email delivery is enabled")
+		}
+		if strings.TrimSpace(emailCfg.From) == "" || strings.TrimSpace(emailCfg.To) == "" {
+			return "", errors.New("delivery.email.from and delivery.email.to are required when email delivery is enabled")
+		}
+	}
+	folderCfg := state.Delivery.Folder
+	if folderCfg.KeepLatest < 0 || folderCfg.KeepLatest > 365 {
+		return "", errors.New("delivery.folder.keep_latest must be between 0 and 365")
+	}
+	if folderCfg.Enabled && strings.TrimSpace(folderCfg.Path) == "" {
+		return "", errors.New("delivery.folder.path is required when folder export is enabled")
 	}
 
 	var b strings.Builder
@@ -598,11 +665,32 @@ func RenderAguTOML(state FormState) (string, error) {
 	}
 	fmt.Fprintf(&b, "\n[providers.kagi]\nenabled = %t\ncategories = %s\nlanguage = %s\n", state.Providers.Kagi.Enabled, TOMLStrList(kagiCats), TOMLStr(kagiLang))
 	fmt.Fprintf(&b, "\n[providers.research]\nenabled = %t\nsources = %s\nwindow_days = %d\n", state.Providers.Research.Enabled, TOMLStrList(resSources), resWin)
-	b.WriteString("\n[kobo]\n")
+	b.WriteString("\n[delivery]\n")
 	if state.Kobo.Enabled && koboDir != "" {
 		fmt.Fprintf(&b, "state_dir = %s\nkeep_latest = %d\n", TOMLStr(koboDir), koboKeep)
 	} else {
-		fmt.Fprintf(&b, "# state_dir = \"var/kobo\"\n# keep_latest = %d\n", koboKeep)
+		fmt.Fprintf(&b, "# state_dir = \"var/shelf\"\n# keep_latest = %d\n", koboKeep)
+	}
+	if emailCfg.Enabled || strings.TrimSpace(emailCfg.SMTPHost) != "" || strings.TrimSpace(emailCfg.To) != "" {
+		b.WriteString("\n[delivery.email]\n")
+		fmt.Fprintf(&b, "enabled = %t\nsmtp_host = %s\nsmtp_port = %d\n", emailCfg.Enabled, TOMLStr(strings.TrimSpace(emailCfg.SMTPHost)), emailCfg.SMTPPort)
+		if strings.TrimSpace(emailCfg.Username) != "" {
+			fmt.Fprintf(&b, "username = %s\n", TOMLStr(strings.TrimSpace(emailCfg.Username)))
+		}
+		fmt.Fprintf(&b, "password_env = %s\n", TOMLStr(strings.TrimSpace(emailCfg.PasswordEnv)))
+		if strings.TrimSpace(emailCfg.From) != "" {
+			fmt.Fprintf(&b, "from = %s\n", TOMLStr(strings.TrimSpace(emailCfg.From)))
+		}
+		if strings.TrimSpace(emailCfg.To) != "" {
+			fmt.Fprintf(&b, "to = %s\n", TOMLStr(strings.TrimSpace(emailCfg.To)))
+		}
+	}
+	if folderCfg.Enabled || strings.TrimSpace(folderCfg.Path) != "" {
+		b.WriteString("\n[delivery.folder]\n")
+		fmt.Fprintf(&b, "enabled = %t\npath = %s\n", folderCfg.Enabled, TOMLStr(strings.TrimSpace(folderCfg.Path)))
+		if folderCfg.KeepLatest > 0 {
+			fmt.Fprintf(&b, "keep_latest = %d\n", folderCfg.KeepLatest)
+		}
 	}
 
 	usedIDs := make(map[string]struct{})

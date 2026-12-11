@@ -1,7 +1,8 @@
-# agu unified configuration — edit your feeds, languages, and optional providers.
-# Build an edition:   agu build --config agu.toml
-# Replay offline:     agu replay output/<date>/snapshot --config agu.toml
-# Sync to Kobo:       agu kobo init --state-dir var/kobo && agu kobo serve --state-dir var/kobo
+# agu unified configuration — edit your feeds, languages, optional providers, and delivery.
+# Launch setup studio:  agu
+# Build an edition:     agu build --config agu.toml
+# Replay offline:       agu replay output/<date>/snapshot --config agu.toml
+# Host wireless shelf:  agu host --store var/shelf --mode tsnet
 
 [edition]
 title = "agu"
@@ -36,10 +37,29 @@ enabled = false
 sources = ["arxiv", "openalex", "github", "pubmed", "eric", "plos"]
 window_days = 14
 
-[kobo]
-# Uncomment to automatically publish each non-review build into your local agu-kobo server:
-# state_dir = "../var/kobo"
-# Automatically archive older newspapers off Kobo after N issues:
+[delivery]
+# Uncomment to automatically publish each non-review build into your wireless shelf store
+# (serves OPDS 1.2, web shelf, direct .epub, and native Kobo Sync; legacy [kobo] also works):
+# state_dir = "../var/shelf"
+# Automatically archive older unpinned editions after N issues:
+# keep_latest = 14
+
+[delivery.email]
+# Optional automatic SMTP/TLS email delivery for Kindle (@kindle.com) or PocketBook (@pbsync.com).
+# Never put SMTP passwords in agu.toml — export AGU_SMTP_PASSWORD in the environment instead.
+enabled = false
+# smtp_host = "smtp.fastmail.com"
+# smtp_port = 587
+# username = "you@example.com"
+# password_env = "AGU_SMTP_PASSWORD"
+# from = "you@example.com"
+# to = "you@kindle.com"
+
+[delivery.folder]
+# Optional atomic EPUB export (agu-YYYY-MM-DD.epub + agu-latest.epub) for Syncthing,
+# Dropbox, Nextcloud, BooxDrop, reMarkable, Supernote, or Xteink microSD folders.
+enabled = false
+# path = "~/Sync/agu"
 # keep_latest = 14
 
 # Continuous direct RSS/Atom feeds — always fresh right up to build time,

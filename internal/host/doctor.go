@@ -138,12 +138,54 @@ func RunDoctor(configPath string) DoctorReport {
 						})
 					} else {
 						checks = append(checks, DoctorCheck{
-							Name:   "kobo_store",
+							Name:   "shelf_store",
 							Status: "ok",
-							Detail: fmt.Sprintf("%d active edition(s) at %s", len(eds), kDir),
+							Detail: fmt.Sprintf("%d active edition(s) at %s (OPDS 1.2 + web shelf + Kobo Sync)", len(eds), kDir),
 						})
 					}
 				}
+			}
+		}
+
+		if cfg.Email.Enabled {
+			envName := cfg.Email.PasswordEnv
+			if envName == "" {
+				envName = "AGU_SMTP_PASSWORD"
+			}
+			if cfg.Email.SMTPHost == "" || cfg.Email.From == "" || cfg.Email.To == "" {
+				checks = append(checks, DoctorCheck{
+					Name:   "email_delivery",
+					Status: "fail",
+					Detail: "delivery.email enabled but smtp_host, from, or to is empty",
+				})
+			} else if cfg.Email.Username != "" && os.Getenv(envName) == "" {
+				checks = append(checks, DoctorCheck{
+					Name:   "email_delivery",
+					Status: "warn",
+					Detail: fmt.Sprintf("%s:%d -> %s (set %s in environment before running `agu build`)", cfg.Email.SMTPHost, cfg.Email.SMTPPort, cfg.Email.To, envName),
+				})
+			} else {
+				checks = append(checks, DoctorCheck{
+					Name:   "email_delivery",
+					Status: "ok",
+					Detail: fmt.Sprintf("%s:%d -> %s (credentials via %s)", cfg.Email.SMTPHost, cfg.Email.SMTPPort, cfg.Email.To, envName),
+				})
+			}
+		}
+
+		if cfg.Folder.Enabled {
+			if st, err := os.Stat(cfg.Folder.Path); err == nil && st.IsDir() {
+				checks = append(checks, DoctorCheck{
+					Name:   "folder_delivery",
+					Status: "ok",
+					Detail: fmt.Sprintf("exporting to %s", cfg.Folder.Path),
+				})
+			} else {
+				checks = append(checks, DoctorCheck{
+					Name:   "folder_delivery",
+					Status: "ok",
+					Detail: fmt.Sprintf("will create export folder %s on first build", cfg.Folder.Path),
+				})
 			}
 		}
 	}

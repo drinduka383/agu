@@ -405,19 +405,43 @@ func NewHandler(store *Store, opts ServerOptions) (http.Handler, error) {
 			writeBytes(w, 200, []byte("pong"), "text/plain; charset=utf-8", nil, headOnly)
 			return
 		}
-		if !strings.HasPrefix(rawPath, "/kobo/") {
+		var routeNamespace, rest string
+		switch {
+		case strings.HasPrefix(rawPath, "/kobo/"):
+			routeNamespace = "kobo"
+			rest = rawPath[len("/kobo/"):]
+		case strings.HasPrefix(rawPath, "/shelf/"):
+			routeNamespace = "shelf"
+			rest = rawPath[len("/shelf/"):]
+		case strings.HasPrefix(rawPath, "/opds/"):
+			routeNamespace = "opds"
+			rest = rawPath[len("/opds/"):]
+		default:
 			writeJSON(w, 404, map[string]any{"error": "not found"}, nil, headOnly)
 			return
 		}
-		rest := rawPath[len("/kobo/"):]
-		pathToken, sub, _ := strings.Cut(rest, "/")
+		pathToken, sub, hasSlash := strings.Cut(rest, "/")
 		if subtle.ConstantTimeCompare([]byte(pathToken), []byte(token)) != 1 {
 			logEvent("auth_denied", map[string]any{"method": method})
 			writeJSON(w, 401, map[string]any{"error": "unauthorized"}, nil, headOnly)
 			return
 		}
+		if routeNamespace == "shelf" && !hasSlash && (method == http.MethodGet || method == http.MethodHead) {
+			http.Redirect(w, r, "/shelf/"+token+"/", http.StatusTemporaryRedirect)
+			return
+		}
 		relPath := "/" + sub
-		koboBase := originOf(r) + prefix
+		if routeNamespace == "shelf" && (relPath == "/" || relPath == "") {
+			relPath = "/shelf"
+		}
+		if routeNamespace == "opds" && (relPath == "/" || relPath == "") {
+			relPath = "/opds.xml"
+		}
+		basePrefix := prefix // "/kobo/" + token
+		if routeNamespace == "shelf" || routeNamespace == "opds" {
+			basePrefix = "/shelf/" + token
+		}
+		koboBase := originOf(r) + basePrefix
 
 		var body []byte
 		if method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch {
@@ -469,7 +493,11 @@ func NewHandler(store *Store, opts ServerOptions) (http.Handler, error) {
 					logEvent("shelf_restore", map[string]any{"book_id": bid})
 				}
 			}
-			writeBytes(w, 200, renderShelfHTML(store, notice), "text/html; charset=utf-8", nil, headOnly)
+			formAction := "shelf"
+			if routeNamespace == "shelf" {
+				formAction = "."
+			}
+			writeBytes(w, 200, renderShelfHTML(store, notice, formAction), "text/html; charset=utf-8", nil, headOnly)
 			return
 		}
 
@@ -932,7 +960,7 @@ func renderOPDSFeed(store *Store, koboBase string) []byte {
 	return []byte(b.String())
 }
 
-func renderShelfHTML(store *Store, notice string) []byte {
+func renderShelfHTML(store *Store, notice, formAction string) []byte {
 	allEds, _ := store.ListEditions(true)
 	var active, removed []PublishedEdition
 	seenRem := map[string]bool{}
@@ -990,9 +1018,9 @@ func renderShelfHTML(store *Store, notice string) []byte {
 		}
 		return fmt.Sprintf(
 			`<li><div class="row"><div><strong>%s</strong>%s<div class="meta">%s · %s</div>%s</div>`+
-				`<div class="actions"><form method="post" action="shelf"><input type="hidden" name="book_id" value="%s"/>%s</form></div></div></li>`,
+				`<div class="actions"><form method="post" action="%s"><input type="hidden" name="book_id" value="%s"/>%s</form></div></div></li>`,
 			stdhtml.EscapeString(ed.Title), badge, stdhtml.EscapeString(ed.IssueDate),
-			stdhtml.EscapeString(strings.Join(meta, " · ")), lead, bid, buttons,
+			stdhtml.EscapeString(strings.Join(meta, " · ")), lead, stdhtml.EscapeString(formAction), bid, buttons,
 		)
 	}
 
@@ -1032,8 +1060,8 @@ func renderShelfHTML(store *Store, notice string) []byte {
 		`button,.btn{display:inline-block;background:#fff;color:#111;border:1px solid #111;padding:5px 10px;font-size:.85rem;cursor:pointer;text-decoration:none;margin-left:2px}` +
 		`button.danger{border-color:#777;color:#555}details{margin-top:24px}summary{cursor:pointer;color:#444;font-size:.9rem}` +
 		`.opds{font-size:.85rem;margin:0 0 14px;color:#444}.opds a{color:#111}</style></head><body><h1>agu shelf</h1>` +
-		`<p class="sub">Saved editions are never auto-pruned. Changes sync to Kobo on next Sync, or download any EPUB directly. ` +
-		`Adding an edition to any Kobo Collection also saves it.</p>` +
-		`<p class="opds">OPDS catalog for KOReader, PocketBook &amp; Boox: <a href="opds.xml">opds.xml</a> · <a href="latest.epub">Latest EPUB</a></p>` +
+		`<p class="sub">Saved editions are never auto-pruned. Download any EPUB directly, subscribe via OPDS 1.2 (KOReader, PocketBook, Boox), ` +
+		`or sync automatically with Kobo (adding an edition to any Kobo Collection also saves it).</p>` +
+		`<p class="opds">E-reader endpoints: <a href="opds.xml">OPDS 1.2 catalog</a> · <a href="latest.epub">Latest EPUB</a></p>` +
 		banner + `<ul>` + activeBuf.String() + `</ul>` + removedSec + `</body></html>`)
 }

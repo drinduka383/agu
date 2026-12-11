@@ -1,10 +1,8 @@
-# Self-hosted Kobo Sync & OPDS (Zero-Setup Single Binary)
+# Self-hosted Wireless Shelf & E-Reader Delivery (Single Binary)
 
-`agu` ships as a single static binary with a built-in native Kobo Sync server,
-an OPDS 1.2 catalog, a private web shelf, embedded Tailscale Funnel (`tsnet`),
-and embedded Let's Encrypt HTTPS (`certmagic`). It works on a Raspberry Pi,
-Linux, macOS, or Windows without Python, Calibre, Calibre-Web, custom device
-certificates, or Caddy.
+`agu` ships as a single static binary with a built-in wireless shelf server (**OPDS 1.2 + web shelf + native Kobo Sync**), built-in **SMTP/TLS email delivery** (for Kindle `@kindle.com` and PocketBook `@pbsync.com`), **atomic folder export** (for Syncthing, Dropbox, Xteink, Boox, reMarkable, Supernote), embedded Tailscale Funnel (`tsnet`), and embedded Let's Encrypt HTTPS (`certmagic`). It runs on a Raspberry Pi, Linux, macOS, or Windows without Python, Calibre, Calibre-Web, custom device certificates, or Caddy.
+
+For step-by-step setup and verification checklists for **Kindle, PocketBook, KOReader, Onyx Boox, Xteink, and Kobo**, see [docs/EREADERS.md](EREADERS.md).
 
 ## 1. Install `agu`
 
@@ -27,7 +25,7 @@ Launch the local setup studio (or double-click `agu` with no arguments):
 agu setup --config agu.toml
 ```
 
-Under **Delivery → Auto-publish to Kobo Sync**, open **Wireless hosting & device pairing** to:
+Under **Delivery → Wireless shelf & sync**, open **HTTPS hosting & e-reader links** to:
 
 1. Enable HTTPS hosting:
    - **Built-in Tailscale Funnel (`--mode tsnet`)** (default): runs embedded `tsnet` Funnel directly inside `agu` (1 browser sign-in, no `tailscaled`, no root, static `https://<host>.ts.net` URL, works on any Wi-Fi).
@@ -82,12 +80,14 @@ returns the same book ID without creating duplicates.
 
 ## 4. Supported e-readers
 
-Every running `agu` server serves all three delivery endpoints under your private
-bearer URL (never share or commit URLs containing `/kobo/<token>`):
+Every running `agu` server serves device-neutral endpoints under your private bearer URL (never share or commit URLs containing `/shelf/<token>`, `/opds/<token>`, or `/kobo/<token>`):
 
-- **Stock Kobo (Nickel):** point `[OneStoreServices]` `api_endpoint` and `image_host` to `<public-url>/kobo/<token>` (generated via `agu host pair-kobo` or `agu kobo kobo-config`). `storeapi.kobo.com` pass-through is enabled by default so normal Kobo account sync and store purchases continue to work.
-- **KOReader / PocketBook / Boox / Thorium (OPDS 1.2):** add `<public-url>/kobo/<token>/opds.xml` as an OPDS catalog.
-- **Any e-reader browser / Send-to-Kindle / direct download:** open `<public-url>/kobo/<token>/shelf` or download `<public-url>/kobo/<token>/latest.epub`.
+- **KOReader / PocketBook / Boox / Readest (OPDS 1.2):** add `<public-url>/shelf/<token>/opds.xml` (or `<public-url>/opds/<token>`) as an OPDS catalog, and verify live with `agu deliver verify-opds --config agu.toml --public-url <public-url>`.
+- **Any browser / Xteink / reMarkable / Supernote / direct download:** open `<public-url>/shelf/<token>/` or fetch `<public-url>/shelf/<token>/latest.epub` (or configure `[delivery.folder]` for Syncthing / Dropbox / microSD export).
+- **Stock Kindle (`@kindle.com`) & PocketBook (`@pbsync.com`):** enable `[delivery.email]` and verify with `agu deliver test-email --config agu.toml`.
+- **Stock Kobo (Nickel):** point `[OneStoreServices]` `api_endpoint` and `image_host` to `<public-url>/kobo/<token>` (generated via `agu setup` USB pairing or `agu shelf kobo-config`). `storeapi.kobo.com` pass-through is enabled by default so normal Kobo account sync and store purchases continue to work.
+
+See [docs/EREADERS.md](EREADERS.md) for full testing checklists for every e-reader.
 
 ## 5. Manual systemd / Caddy deployment files (optional)
 
