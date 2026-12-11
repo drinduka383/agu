@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 
 import { ChipSelectField } from "@/components/ChipSelectField";
+import { HostingPanel } from "@/components/HostingPanel";
 import { RemovableBadge } from "@/components/RemovableBadge";
 import { SettingsRow } from "@/components/SettingsRow";
 import { Badge } from "@/components/ui/badge";
@@ -1252,24 +1253,31 @@ export default function App({ boot }: { boot: AguBootstrap }) {
               }
             >
               {state.kobo.enabled ? (
-                <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2">
-                  <LabeledField id="kobo-dir-input" label="Kobo store folder">
-                    <Input
-                      id="kobo-dir-input"
-                      value={state.kobo.state_dir}
-                      onChange={(e) => patchKobo({ state_dir: e.target.value })}
-                    />
-                  </LabeledField>
-                  <LabeledField id="kobo-keep-input" label="Keep latest unpinned issues">
-                    <Input
-                      id="kobo-keep-input"
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={state.kobo.keep_latest}
-                      onChange={(e) => patchKobo({ keep_latest: Number(e.target.value) })}
-                    />
-                  </LabeledField>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2">
+                    <LabeledField id="kobo-dir-input" label="Kobo store folder">
+                      <Input
+                        id="kobo-dir-input"
+                        value={state.kobo.state_dir}
+                        onChange={(e) => patchKobo({ state_dir: e.target.value })}
+                      />
+                    </LabeledField>
+                    <LabeledField id="kobo-keep-input" label="Keep latest unpinned issues">
+                      <Input
+                        id="kobo-keep-input"
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={state.kobo.keep_latest}
+                        onChange={(e) => patchKobo({ keep_latest: Number(e.target.value) })}
+                      />
+                    </LabeledField>
+                  </div>
+                  <HostingPanel
+                    stateDir={state.kobo.state_dir}
+                    postJson={postJson}
+                    onToast={(msg) => pushToast(msg)}
+                  />
                 </div>
               ) : null}
             </SettingsRow>

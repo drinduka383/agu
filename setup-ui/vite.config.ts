@@ -12,7 +12,7 @@ export default defineConfig({
   },
   base: "/assets/",
   build: {
-    outDir: path.resolve(import.meta.dirname, "../src/ereader_digest/assets/setup"),
+    outDir: path.resolve(import.meta.dirname, "../internal/assets/setup"),
     emptyOutDir: false,
     cssCodeSplit: false,
     assetsInlineLimit: 0,
