@@ -72,4 +72,12 @@ func TestAguStateRoundTripAndContinuity(t *testing.T) {
 	if err != nil || summary["edition_count"].(int) != 1 || summary["published_story_count"].(int) != 1 {
 		t.Fatalf("unexpected StatusSummary: %+v err=%v", summary, err)
 	}
+
+	ed, found, err := st.EditionForDate("2026-12-10")
+	if err != nil || !found || ed["edition_id"] != "urn:sha256:ed1" {
+		t.Fatalf("expected EditionForDate hit, got found=%v ed=%+v err=%v", found, ed, err)
+	}
+	if _, found, err := st.EditionForDate("2026-12-11"); err != nil || found {
+		t.Fatalf("expected EditionForDate miss, got found=%v err=%v", found, err)
+	}
 }

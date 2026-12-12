@@ -658,6 +658,34 @@ func MatchPriorStory(
 	return "", PriorStory{}, "", false
 }
 
+// EditionForDate returns the most recent recorded edition for issueDate (YYYY-MM-DD), if any.
+func (s *AguState) EditionForDate(issueDate string) (map[string]any, bool, error) {
+	var edID, day, genAt, title, epubPath string
+	var readSecs, storyCnt int
+	err := s.db.QueryRow(`
+		SELECT edition_id, issue_date, generated_at, title, epub_path, reading_seconds, story_count
+		FROM editions
+		WHERE issue_date = ?
+		ORDER BY generated_at DESC
+		LIMIT 1
+	`, issueDate).Scan(&edID, &day, &genAt, &title, &epubPath, &readSecs, &storyCnt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return map[string]any{
+		"edition_id":      edID,
+		"issue_date":      day,
+		"generated_at":    genAt,
+		"title":           title,
+		"epub_path":       epubPath,
+		"reading_seconds": readSecs,
+		"story_count":     storyCnt,
+	}, true, nil
+}
+
 func parseISO(val string) *time.Time {
 	if strings.TrimSpace(val) == "" {
 		return nil

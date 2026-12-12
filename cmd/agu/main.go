@@ -381,6 +381,7 @@ func cmdBuild(args []string) int {
 	output := fs.String("output", "", "override output EPUB path")
 	snapshot := fs.String("snapshot", "", "override snapshot directory path")
 	review := fs.Bool("review", false, "build without updating SQLite continuity or running delivery")
+	ifMissing := fs.Bool("if-missing", false, "skip building if an edition for today's issue date is already recorded")
 	publishKobo := fs.String("publish-kobo", "", "publish EPUB into a local wireless shelf store dir")
 	fs.StringVar(publishKobo, "publish-shelf", "", "alias for --publish-kobo")
 	noKobo := fs.Bool("no-kobo", false, "skip shelf store auto-publish")
@@ -410,6 +411,7 @@ func cmdBuild(args []string) int {
 		OutputPath:      *output,
 		SnapshotDir:     *snapshot,
 		Review:          *review,
+		IfMissing:       *ifMissing,
 		PublishKobo:     *publishKobo,
 		NoKobo:          *noKobo || *noDelivery,
 		Publisher:       koboPublisher,
@@ -418,6 +420,10 @@ func cmdBuild(args []string) int {
 	})
 	if err != nil {
 		return fail("build", err)
+	}
+	if skipped, _ := rep["skipped"].(bool); skipped {
+		printJSON(rep)
+		return 0
 	}
 	summary := map[string]any{}
 	for _, k := range []string{"epub_path", "issue_date", "story_count", "reading_seconds", "languages", "providers", "fresh_since_kagi_count", "state_written", "kobo"} {

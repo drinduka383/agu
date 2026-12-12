@@ -78,7 +78,7 @@ func InstallBackgroundService(opts ServiceInstallOptions) (ServiceInstallResult,
 	default:
 		return ServiceInstallResult{}, fmt.Errorf("unsupported host mode: %s", opts.Mode)
 	}
-	buildArgs := []string{"build", "--config", absCfg, "--publish-kobo", absStore}
+	buildArgs := []string{"build", "--if-missing", "--config", absCfg, "--publish-kobo", absStore}
 
 	switch runtime.GOOS {
 	case "linux":

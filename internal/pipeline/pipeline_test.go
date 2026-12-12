@@ -161,3 +161,40 @@ func TestComposeDedupeAndOfflineReplay(t *testing.T) {
 		t.Fatalf("replayed EPUB invalid: %v", err)
 	}
 }
+
+func TestBuildEditionIfMissingSkipsExistingDate(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "agu.sqlite3")
+	st, err := state.Open(dbPath)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
+	if err := st.RecordEdition("urn:sha256:existing", "2026-12-12", now, "agu", filepath.Join(tmp, "agu-2026-12-12.epub"), "abc123", tmp, 600, nil, "", ""); err != nil {
+		t.Fatalf("RecordEdition: %v", err)
+	}
+	st.Close()
+
+	cfg := config.AguConfig{
+		ProfileName: "default",
+		Edition: config.EditionSettings{
+			Title:     "agu",
+			Timezone:  "Europe/Belgrade",
+			OutputDir: tmp,
+			StateDB:   dbPath,
+		},
+	}
+	rep, err := BuildEdition(t.Context(), cfg, BuildOptions{
+		AsOf:      &now,
+		IfMissing: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildEdition(--if-missing) failed: %v", err)
+	}
+	if skipped, _ := rep["skipped"].(bool); !skipped {
+		t.Fatalf("expected skipped=true, got %+v", rep)
+	}
+	if rep["edition_id"] != "urn:sha256:existing" {
+		t.Fatalf("unexpected skipped report: %+v", rep)
+	}
+}

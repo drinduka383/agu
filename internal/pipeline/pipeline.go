@@ -117,6 +117,7 @@ type BuildOptions struct {
 	OutputPath      string
 	SnapshotDir     string
 	Review          bool
+	IfMissing       bool
 	PublishKobo     string
 	NoKobo          bool
 	Publisher       KoboPublisher
@@ -1959,6 +1960,21 @@ func BuildEdition(ctx context.Context, cfg config.AguConfig, opts BuildOptions) 
 		return nil, err
 	}
 	defer st.Close()
+
+	if opts.IfMissing && !opts.Review {
+		if existing, ok, err := st.EditionForDate(issueDate); err == nil && ok {
+			return map[string]any{
+				"skipped":         true,
+				"reason":          "edition already recorded for issue_date",
+				"issue_date":      issueDate,
+				"edition_id":      existing["edition_id"],
+				"epub_path":       existing["epub_path"],
+				"story_count":     existing["story_count"],
+				"reading_seconds": existing["reading_seconds"],
+				"state_written":   false,
+			}, nil
+		}
+	}
 
 	if _, err := CaptureUnifiedSnapshot(ctx, cfg, targetSnap, st, &now, !opts.Review); err != nil {
 		return nil, err

@@ -298,7 +298,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=%s build --config %s --publish-kobo %s
+Nice=15
+Environment=GOMAXPROCS=1
+ExecStart=%s build --if-missing --config %s --publish-kobo %s
 NoNewPrivileges=true
 PrivateTmp=true
 `, qBin, qCfg, qStore)
@@ -321,11 +323,17 @@ WantedBy=timers.target
     handle /kobo/* {
         reverse_proxy 127.0.0.1:%d
     }
+    handle /shelf/* {
+        reverse_proxy 127.0.0.1:%d
+    }
+    handle /opds/* {
+        reverse_proxy 127.0.0.1:%d
+    }
     handle /ping {
         reverse_proxy 127.0.0.1:%d
     }
 }
-`, h, h, port, port)
+`, h, h, port, port, port, port)
 
 	installMD := fmt.Sprintf(`# Raspberry Pi / Linux Setup for agu
 
