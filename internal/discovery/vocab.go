@@ -205,6 +205,16 @@ func lastRune(s string) rune {
 	return r
 }
 
+func foldTermFast(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 // HasTermIndexed checks if any term in vocabulary appears with exact word boundaries.
 func HasTermIndexed(idx TextIndex, vocabulary []string) bool {
 	if idx.Folded == "" || len(vocabulary) == 0 {
@@ -214,7 +224,7 @@ func HasTermIndexed(idx TextIndex, vocabulary []string) bool {
 		if raw == "" {
 			continue
 		}
-		f := strings.ToLower(raw)
+		f := foldTermFast(raw)
 		if isPureWord(f) {
 			if _, ok := idx.Words[f]; ok {
 				return true
@@ -237,7 +247,7 @@ func CountTermsIndexed(idx TextIndex, vocabulary []string, limit int) int {
 		if raw == "" {
 			continue
 		}
-		f := strings.ToLower(raw)
+		f := foldTermFast(raw)
 		if seen[f] {
 			continue
 		}

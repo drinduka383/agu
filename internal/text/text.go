@@ -354,13 +354,20 @@ func MatchesExclusionTerm(term, content string) bool {
 	if folded == "" || content == "" {
 		return false
 	}
-	haystack := strings.ToLower(content)
-	for _, r := range folded {
+	return MatchesExclusionTermFolded(folded, strings.ToLower(content))
+}
+
+// MatchesExclusionTermFolded matches a pre-lowercased exclusion term against pre-lowercased content.
+func MatchesExclusionTermFolded(foldedTerm, foldedContent string) bool {
+	if foldedTerm == "" || foldedContent == "" {
+		return false
+	}
+	for _, r := range foldedTerm {
 		if IsCJK(r) {
-			return strings.Contains(haystack, folded)
+			return strings.Contains(foldedContent, foldedTerm)
 		}
 	}
-	return hasBoundaryTerm(haystack, folded, true)
+	return hasBoundaryTerm(foldedContent, foldedTerm, true)
 }
 
 // HasWordBoundaryTerm checks if foldedTerm appears in foldedHaystack with non-word boundaries.

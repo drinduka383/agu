@@ -1564,6 +1564,17 @@ func ComposeUnified(
 	var evaluated []evalRow
 	decisions := make([]map[string]any, 0, len(deduped))
 
+	type foldedExcl struct {
+		raw    string
+		folded string
+	}
+	exclusions := make([]foldedExcl, 0, len(cfg.Profile.Exclusions))
+	for _, term := range cfg.Profile.Exclusions {
+		if f := strings.ToLower(strings.TrimSpace(term)); f != "" {
+			exclusions = append(exclusions, foldedExcl{raw: term, folded: f})
+		}
+	}
+
 	for _, c := range deduped {
 		dec := map[string]any{
 			"story_key":              c.StoryKey,
@@ -1582,9 +1593,9 @@ func ComposeUnified(
 
 		contentLower := strings.ToLower(c.Title + " " + c.PlainText)
 		excluded := ""
-		for _, term := range cfg.Profile.Exclusions {
-			if text.MatchesExclusionTerm(term, contentLower) {
-				excluded = term
+		for _, ex := range exclusions {
+			if text.MatchesExclusionTermFolded(ex.folded, contentLower) {
+				excluded = ex.raw
 				break
 			}
 		}
@@ -1868,7 +1879,7 @@ func defaultEPUBFilename(title, issueDate string) string {
 	return fmt.Sprintf("%s-%s.epub", sl, issueDate)
 }
 
-func fetchMissingSelectedImages(ctx context.Context, targetSnapshot string, candidates []UnifiedCandidate, decisions []map[string]any, cfg config.AguConfig, now time.Time) bool {
+func fetchMissingSelectedImages(ctx context.Context, targetSnapshot string, candidates []UnifiedCandidate, decisions []map[string]any, cfg config.AguConfig, now time.Time) map[string]*model.ArticleImage {
 	selKeys := map[string]bool{}
 	for _, d := range decisions {
 		if sel, _ := d["selected"].(bool); sel {
@@ -1877,7 +1888,6 @@ func fetchMissingSelectedImages(ctx context.Context, targetSnapshot string, cand
 			}
 		}
 	}
-	added := false
 	client := netguard.NewPublicClient(
 		time.Duration(cfg.Edition.ConnectTimeoutSeconds*float64(time.Second)),
 		time.Duration(cfg.Edition.ReadTimeoutSeconds*float64(time.Second)),
@@ -1916,22 +1926,84 @@ func fetchMissingSelectedImages(ctx context.Context, targetSnapshot string, cand
 			}
 		}
 	}
+
+	out := map[string]*model.ArticleImage{}
 	kagiDir := filepath.Join(targetSnapshot, "kagi")
 	if len(kagiToFetch) > 0 {
 		if _, err := os.Stat(filepath.Join(kagiDir, "manifest.json")); err == nil {
 			if err := kagi.CaptureSelectedImages(ctx, client, kagiDir, kagiToFetch); err == nil {
-				added = true
+				if attached, err := kagi.AttachCachedImages(kagiDir, kagiToFetch); err == nil {
+					for _, s := range attached {
+						for i := range s.ImageCandidates {
+							if len(s.ImageCandidates[i].Data) > 0 {
+								cp := s.ImageCandidates[i]
+								out[s.ID] = &cp
+								break
+							}
+						}
+					}
+				}
 			}
 		}
 	}
 	if len(missingFeeds) > 0 {
 		if fetched := images.EmbedSelectedFeedImages(ctx, client, missingFeeds, feedByID, cfg.Edition, existingHrefs); len(fetched) > 0 {
 			if saveSelectedFeedImages(targetSnapshot, fetched) == nil {
-				added = true
+				for skey, img := range fetched {
+					if img != nil && len(img.Data) > 0 {
+						out[skey] = img
+					}
+				}
 			}
 		}
 	}
-	return added
+	return out
+}
+
+func applyFetchedCandidateImages(candidates []UnifiedCandidate, fetched map[string]*model.ArticleImage) bool {
+	if len(fetched) == 0 {
+		return false
+	}
+	costChanged := false
+	for i := range candidates {
+		img, ok := fetched[candidates[i].StoryKey]
+		if !ok || img == nil || len(img.Data) == 0 {
+			continue
+		}
+		previousCost := candidates[i].ReadingSeconds
+		candidates[i].Image = img
+		if candidates[i].ProviderKind == "feed" {
+			candidates[i].ReadingSeconds = text.EstimateReadingSeconds(
+				fmt.Sprintf("%s %s %s %s %s Read original",
+					candidates[i].Title, candidates[i].SourceName, candidates[i].PublicationDateDisplay, candidates[i].PlainText, img.Caption),
+				200, 450,
+			)
+		} else if candidates[i].RawStory != nil {
+			stCopy := *candidates[i].RawStory
+			cands := make([]model.ArticleImage, len(stCopy.ImageCandidates))
+			copy(cands, stCopy.ImageCandidates)
+			matched := false
+			for j := range cands {
+				if cands[j].SourceURL == img.SourceURL {
+					cands[j] = *img
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				cands = append([]model.ArticleImage{*img}, cands...)
+			}
+			stCopy.ImageCandidates = cands
+			candidates[i].RawStory = &stCopy
+			if cost, _, err := render.RenderedStoryCost(stCopy, candidates[i].SourceName); err == nil {
+				candidates[i].ReadingSeconds = cost
+			}
+		}
+		if candidates[i].ReadingSeconds != previousCost {
+			costChanged = true
+		}
+	}
+	return costChanged
 }
 
 // BuildEdition captures live sources, builds the EPUB, commits SQLite state, and optionally publishes to Kobo.
@@ -1985,10 +2057,16 @@ func BuildEdition(ctx context.Context, cfg config.AguConfig, opts BuildOptions) 
 	}
 	edition, ledger, decisions, mergeNotes, usedSecs := ComposeUnified(candidates, cfg, priorState, now, issueDate)
 	if cfg.Edition.FetchImages && len(edition.Items) > 0 {
-		if fetchMissingSelectedImages(ctx, targetSnap, candidates, decisions, cfg, now) {
-			if c2, p2, m2, err := LoadUnifiedSnapshot(targetSnap, cfg); err == nil {
-				candidates, priorState, meta = c2, p2, m2
-				edition, ledger, decisions, mergeNotes, usedSecs = ComposeUnified(candidates, cfg, priorState, now, issueDate)
+		fetched := fetchMissingSelectedImages(ctx, targetSnap, candidates, decisions, cfg, now)
+		// Only a changed caption cost can require a new selection to fit the budget.
+		if applyFetchedCandidateImages(candidates, fetched) {
+			edition, ledger, decisions, mergeNotes, usedSecs = ComposeUnified(candidates, cfg, priorState, now, issueDate)
+		} else {
+			for i, item := range edition.Items {
+				if img := fetched[item.Key]; img != nil {
+					edition.Items[i].Image = img
+					ledger[i].HasImage = true
+				}
 			}
 		}
 	}

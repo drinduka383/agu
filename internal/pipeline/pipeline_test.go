@@ -8,6 +8,7 @@ import (
 
 	"github.com/drinduka383/agu/internal/config"
 	"github.com/drinduka383/agu/internal/epub"
+	"github.com/drinduka383/agu/internal/model"
 	"github.com/drinduka383/agu/internal/state"
 )
 
@@ -196,5 +197,35 @@ func TestBuildEditionIfMissingSkipsExistingDate(t *testing.T) {
 	}
 	if rep["edition_id"] != "urn:sha256:existing" {
 		t.Fatalf("unexpected skipped report: %+v", rep)
+	}
+}
+
+func TestApplyFetchedCandidateImagesUpdatesCost(t *testing.T) {
+	cands := []UnifiedCandidate{{
+		StoryKey:               "feed:demo:item1",
+		ProviderKind:           "feed",
+		SourceName:             "Demo",
+		Title:                  "Example headline",
+		PublicationDateDisplay: "13 December 2026",
+		PlainText:              "Short article body text for testing.",
+		ReadingSeconds:         5,
+	}}
+	img := &model.ArticleImage{
+		Data:      []byte{0xff, 0xd8, 0xff, 0xd9},
+		MediaType: "image/jpeg",
+		Caption:   "A lengthy descriptive photograph caption containing many extra words so reading time increases measurably.",
+	}
+	if !applyFetchedCandidateImages(cands, map[string]*model.ArticleImage{"feed:demo:item1": img}) {
+		t.Fatal("expected a changed reading cost")
+	}
+	if cands[0].Image == nil || len(cands[0].Image.Data) == 0 {
+		t.Fatal("expected image attached to candidate")
+	}
+	if cands[0].ReadingSeconds <= 5 {
+		t.Fatalf("expected ReadingSeconds updated for caption, got %d", cands[0].ReadingSeconds)
+	}
+	cands[0].Image = nil
+	if applyFetchedCandidateImages(cands, map[string]*model.ArticleImage{cands[0].StoryKey: img}) || cands[0].Image != img {
+		t.Fatal("an image with the same caption cost should attach without reselection")
 	}
 }

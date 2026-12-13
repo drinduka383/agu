@@ -711,6 +711,11 @@ func writeImageCache(root string, entries map[string]imageCacheEntry) error {
 	return config.AtomicWriteFile(path, raw, 0o644)
 }
 
+// AttachCachedImages loads any cached selected images from root into stories.
+func AttachCachedImages(root string, stories []model.Story) ([]model.Story, error) {
+	return loadCachedImages(root, stories)
+}
+
 func loadCachedImages(root string, stories []model.Story) ([]model.Story, error) {
 	entries, err := readImageCache(root)
 	if err != nil || len(entries) == 0 {
