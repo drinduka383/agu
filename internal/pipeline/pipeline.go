@@ -47,20 +47,20 @@ var (
 )
 
 var localUsefulCategoryTerms = map[string][]string{
-	"education":              {"education", "school", "schools", "curriculum", "students", "teachers", "arsim", "shkoll", "nxënës", "student"},
-	"university":             {"university", "faculty", "campus", "academic", "universiteti", "universitet", "fakultet"},
-	"science_research":       {"research", "laboratory", "science", "scientific", "study", "kërkim", "shkenc", "laborator"},
-	"technology_engineering": {"technology", "engineering", "robotics", "software", "hardware", "tekno", "inxhinier", "robotik"},
+	"education":              {"education", "school", "schools", "curriculum", "students", "teachers", "arsim", "arsimi", "arsimit", "shkoll", "shkolla", "shkollat", "shkollave", "nxënës", "student", "studentët", "studentëve"},
+	"university":             {"university", "faculty", "campus", "academic", "universitet", "universiteti", "universitetin", "universitetit", "fakultet", "fakulteti", "fakultetit"},
+	"science_research":       {"research", "laboratory", "science", "scientific", "study", "kërkim", "shkenc", "shkenca", "shkencor", "laborator"},
+	"technology_engineering": {"technology", "engineering", "robotics", "software", "hardware", "tekno", "teknologji", "inxhinier", "inxhinieri", "robotik"},
 	"startups":               {"startup", "startups", "incubator", "founder", "venture", "innovation hub", "inovacion"},
 	"maker_spaces":           {"makerspace", "maker space", "fablab", "hackerspace", "workshop", "prototyping", "prototipim"},
 	"student_opportunities":  {"fellowship", "internship", "hackathon", "student competition", "exchange program", "bursa", "konkurs"},
 	"scholarships_grants":    {"scholarship", "scholarships", "grant", "grants", "funding", "bursë", "bursa", "grant"},
 	"conferences_workshops":  {"conference", "symposium", "workshop", "summit", "lecture", "konferencë", "punëtori"},
 	"public_events":          {"festival", "exhibition", "concert", "biennale", "public event", "ekspozitë", "festival"},
-	"design_art_culture":     {"museum", "gallery", "architecture", "theater", "cinema", "heritage", "art", "kultur", "muze", "arkitektur"},
-	"civic_infrastructure":   {"bridge", "road", "transit", "railway", "power grid", "electricity", "water supply", "heating", "ura", "infrastruktur", "energji", "rrymë", "ujësjellës", "ngrohje"},
-	"public_services":        {"weather", "frost", "storm", "flood", "hydrometeorological", "hospital", "clinic", "public health", "warning", "mot", "ngrica", "paralajmërim", "spital", "shëndetësi", "komun"},
-	"local_economy":          {"economy", "economic", "gdp", "inflation", "exports", "investment", "wages", "jobs", "trade", "ekonomi", "paga", "investim", "tregti", "mesataren"},
+	"design_art_culture":     {"museum", "gallery", "architecture", "theater", "cinema", "heritage", "art", "artist", "artists", "artistit", "artistik", "arteve", "kultur", "kultura", "kulturës", "muze", "muzeu", "arkitektur", "arkitektura"},
+	"civic_infrastructure":   {"bridge", "road", "transit", "railway", "power grid", "grid", "electricity", "energy", "power outage", "power outages", "outage", "outages", "water supply", "heating", "pollution", "air quality", "ura", "infrastruktur", "infrastruktura", "energji", "energjia", "energjinë", "energjisë", "rrymë", "rryma", "rrymës", "ndërprerje", "ndërprerjet", "ndotja", "ndotjes", "fatura", "faturat", "qymyr", "qymyrit", "ujësjellës", "ngrohje"},
+	"public_services":        {"weather", "frost", "storm", "flood", "hydrometeorological", "hospital", "clinic", "public health", "warning", "mot", "ngrica", "paralajmërim", "spital", "spitali", "shëndetësi", "shëndetësia", "komun", "komuna", "komunës"},
+	"local_economy":          {"economy", "economic", "gdp", "inflation", "exports", "investment", "wages", "jobs", "trade", "budget", "tariff", "tariffs", "customs", "pension", "pensioners", "subsidy", "subsidies", "ekonomi", "ekonomia", "ekonomike", "paga", "investim", "investime", "tregti", "mesataren", "buxhet", "buxheti", "buxhetin", "tarifën", "tarifat", "doganore", "pensionistët", "pensionistëve"},
 }
 
 var partisanPoliticsTerms = []string{
@@ -1236,8 +1236,10 @@ func localCivicAdjustment(textIdx, titleIdx discovery.TextIndex, isLocal, localH
 		return -1.6, false
 	}
 	adj := 0.0
-	if usefulHit {
-		adj = 1.1
+	if titleUseful {
+		adj = 1.8
+	} else if usefulHit {
+		adj = 0.6
 	}
 	if noPolitics && !usefulHit && (partisanTitle || discovery.HasTermIndexed(textIdx, partisanPoliticsTerms)) {
 		adj -= 1.6
@@ -1368,7 +1370,7 @@ func profileBoost(c UnifiedCandidate, profile config.ReaderProfile) (float64, []
 	localHit := localAllowed && ((len(places) > 0 && discovery.HasTermIndexed(textIdx, places)) || (c.IsLocal && isNonEN))
 	localScore := 0.0
 	if localHit {
-		localScore = 0.8 * float64(profile.LocalInformation.Appetite)
+		localScore = 1.05 * float64(profile.LocalInformation.Appetite)
 		matched = append(matched, "local_place")
 	}
 
@@ -1492,7 +1494,7 @@ func scoreCandidate(c UnifiedCandidate, profile config.ReaderProfile, now time.T
 			baseRel := rel.Score
 			reason := rel.Reason
 			if !rel.Passed {
-				baseRel = math.Round(0.8*float64(profile.LocalInformation.Appetite)*1000) / 1000
+				baseRel = math.Round(1.05*float64(profile.LocalInformation.Appetite)*1000) / 1000
 				reason = "matches configured local area"
 			}
 			sc := math.Max(1.0, 2.8+baseRel+civicAdj+infoBonus+c.BasePriority*0.5+recency*0.6)

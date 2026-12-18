@@ -229,3 +229,108 @@ func TestApplyFetchedCandidateImagesUpdatesCost(t *testing.T) {
 		t.Fatal("an image with the same caption cost should attach without reselection")
 	}
 }
+
+func TestLocalUsefulTitleOutranksBodyOnlyAndPartisan(t *testing.T) {
+	now := time.Date(2026, 12, 18, 6, 0, 0, 0, time.UTC)
+	pub := now.Add(-3 * time.Hour)
+	profile := config.ReaderProfile{
+		City:              "Prishtina",
+		CountryRegion:     "Kosovo",
+		NearbyRegions:     []string{"Kosova", "Prishtinë"},
+		Languages:         []string{"en", "sq"},
+		BroadInterests:    map[string]int{"politics_government": 0, "science": 3},
+		SpecificInterests: map[string]int{"robotics": 3},
+		LocalInformation: config.LocalInformationPreferences{
+			Appetite:         3,
+			Policy:           "ordinary",
+			UsefulCategories: []string{"civic_infrastructure", "public_services", "local_economy"},
+		},
+	}
+
+	usefulTitle := UnifiedCandidate{
+		StoryKey:       "feed:rel:budget",
+		Provider:       "feed:rel",
+		ProviderKind:   "feed",
+		SourceID:       "rel",
+		Section:        "Local",
+		Title:          "Deputetët miratojnë buxhetin e Kosovës për vitin 2027",
+		Language:       "sq",
+		PublishedAt:    &pub,
+		PlainText:      "Buxheti i vitit 2027 përfshin investime në energji dhe infrastrukturë publike në Kosovë.",
+		EffectiveWords: 220,
+		BasePriority:   3,
+		IsLocal:        true,
+	}
+	incidentalBody := UnifiedCandidate{
+		StoryKey:       "feed:wire:accident",
+		Provider:       "feed:wire",
+		ProviderKind:   "feed",
+		SourceID:       "wire",
+		Section:        "Local",
+		Title:          "Një aksident trafiku në rrugën magjistrale",
+		Language:       "sq",
+		PublishedAt:    &pub,
+		PlainText:      "Personi i lënduar në Kosovë u dërgua në spital për trajtim mjekësor.",
+		EffectiveWords: 220,
+		BasePriority:   3,
+		IsLocal:        true,
+	}
+	partisanOnly := UnifiedCandidate{
+		StoryKey:       "feed:rel:partisan",
+		Provider:       "feed:rel",
+		ProviderKind:   "feed",
+		SourceID:       "rel",
+		Section:        "Local",
+		Title:          "Opozita akuzon kryeministrin në Kuvendi për deklarata politike",
+		Language:       "sq",
+		PublishedAt:    &pub,
+		PlainText:      "Përplasje verbale mes partive në Kosovë.",
+		EffectiveWords: 220,
+		BasePriority:   3,
+		IsLocal:        true,
+	}
+	kagiOutage := UnifiedCandidate{
+		StoryKey:     "kagi:outage",
+		Provider:     "kagi-news",
+		ProviderKind: "kagi",
+		SourceID:     "kagi-news",
+		Section:      "Local",
+		Title:        "KEDS plans power outages in four regions of Kosovo",
+		Language:     "en",
+		PublishedAt:  &pub,
+		PlainText:    "Planned grid maintenance will cause power outages across Kosovo.",
+		BasePriority: 1.5,
+		IsLocal:      true,
+		RawStory: &model.Story{
+			ID:       "kagi:outage",
+			Title:    "KEDS plans power outages in four regions of Kosovo",
+			Language: "en",
+			Scope:    "local",
+			ContentBlocks: []model.StoryContentBlock{
+				{Kind: "summary", Text: "Planned grid maintenance will cause power outages across four regions of Kosovo affecting 12000 households."},
+				{Kind: "talking_point", Text: "Substation upgrades run from 09:00 to 14:00."},
+			},
+			SourceItems: []model.Item{{Key: "s1", SourceName: "KALLXO"}, {Key: "s2", SourceName: "REL"}},
+		},
+	}
+
+	ok1, scUseful, _, _ := scoreCandidate(usefulTitle, profile, now)
+	ok2, scIncidental, _, _ := scoreCandidate(incidentalBody, profile, now)
+	ok3, scPartisan, _, _ := scoreCandidate(partisanOnly, profile, now)
+	ok4, scKagi, _, _ := scoreCandidate(kagiOutage, profile, now)
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		t.Fatalf("expected all local candidates admitted: %v %v %v %v", ok1, ok2, ok3, ok4)
+	}
+	if scUseful <= scIncidental+0.9 {
+		t.Fatalf("expected title-useful local (%.3f) to clearly outrank body-only incidental (%.3f)", scUseful, scIncidental)
+	}
+	if scIncidental <= scPartisan+1.5 {
+		t.Fatalf("expected partisan-only headline (%.3f) penalized well below incidental (%.3f)", scPartisan, scIncidental)
+	}
+	if scUseful < 10.0 {
+		t.Fatalf("expected strong local useful story to compete with English specific interests (>=10.0), got %.3f", scUseful)
+	}
+	if scKagi < 9.5 {
+		t.Fatalf("expected Kagi local infrastructure brief to compete fairly (>=9.5), got %.3f", scKagi)
+	}
+}

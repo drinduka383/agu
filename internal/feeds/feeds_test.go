@@ -74,3 +74,38 @@ func TestParseFeedBytesAndItemKey(t *testing.T) {
 		t.Fatalf("expected 64-char sha256 key, got %q", it.Key)
 	}
 }
+
+func TestCleanToXHTMLStripsWidgetsAndRepeatedGalleryBlocks(t *testing.T) {
+	raw := `<p>Opening paragraph about winter electricity imports.</p>
+<div class="videojs-wrapper"><div class="c-vjs-overlay"><div role="tooltip">Embed code copied</div></div></div>
+<div class="fredContent__slider"><div class="swipe-slide"><p>Slide duplicate text</p></div></div>
+<span class="sr-only">Show more</span>
+<div role="dialog"><p>Share this video</p></div>
+<p>Repeated gallery caption introducing the winter power grid outage schedule in detail.</p>
+<p>Repeated gallery caption introducing the winter power grid outage schedule in detail.</p>
+<p>Repeated gallery caption introducing the winter power grid outage schedule in detail.</p>
+<p>Show more Show less</p>
+<p>Show more Show less</p>
+<p>Show more Show less</p>
+<blockquote><p>Protected refrain line.</p><p>Protected refrain line.</p><p>Protected refrain line.</p></blockquote>
+<p>Closing editorial analysis paragraph.</p>`
+
+	cleaned := CleanToXHTML(raw, "https://example.org/energy")
+	for _, unwanted := range []string{"Embed code copied", "Slide duplicate text", "Share this video", "Show more Show less"} {
+		if strings.Contains(cleaned, unwanted) {
+			t.Fatalf("expected widget/chrome %q stripped, got:\n%s", unwanted, cleaned)
+		}
+	}
+	if strings.Count(cleaned, "Repeated gallery caption introducing") != 1 {
+		t.Fatalf("expected repeated gallery caption collapsed to 1 copy, got:\n%s", cleaned)
+	}
+	if strings.Count(cleaned, "Protected refrain line.") != 3 {
+		t.Fatalf("expected blockquote content preserved untouched, got:\n%s", cleaned)
+	}
+	if !strings.Contains(cleaned, "Opening paragraph") || !strings.Contains(cleaned, "Closing editorial analysis") {
+		t.Fatalf("expected core article prose preserved, got:\n%s", cleaned)
+	}
+	if err := xml.Unmarshal([]byte("<div>"+cleaned+"</div>"), new(any)); err != nil {
+		t.Fatalf("output is not valid XML 1.0: %v\n%s", err, cleaned)
+	}
+}

@@ -828,7 +828,7 @@ func ProfileRelevance(story model.Story, profile config.ReaderProfile) Relevance
 		discovery.HasTermIndexed(textIdx, places)
 	localScore := 0.0
 	if localHit {
-		localScore = math.Round(0.8*float64(profile.LocalInformation.Appetite)*1000) / 1000
+		localScore = math.Round(1.05*float64(profile.LocalInformation.Appetite)*1000) / 1000
 	}
 
 	sort.Slice(matched, func(i, j int) bool {

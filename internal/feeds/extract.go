@@ -60,6 +60,15 @@ var (
 	}
 	skipClasses = map[string]bool{
 		"wp-caption-text": true, "image-caption": true, "figure-caption": true, "social-icons": true,
+		"sr-only": true, "visually-hidden": true, "screen-reader-text": true,
+		"social-share": true, "share-buttons": true, "embed-modal": true,
+		"videojs-wrapper": true, "c-vjs-overlay": true, "c-lightbox__intro-source": true,
+		"img-desc-clamp-crtl": true, "fredContent--embed": true, "fredContent__slider": true,
+		"swipe-slide": true,
+	}
+	skipRoles = map[string]bool{
+		"navigation": true, "button": true, "dialog": true, "form": true,
+		"tooltip": true, "menubar": true, "toolbar": true, "search": true,
 	}
 )
 
@@ -145,6 +154,7 @@ func CleanToXHTML(raw, baseURL string) string {
 	sanitizeTree(root, baseURL, headingOffset)
 	normalizePreBlocks(root)
 	pruneEmpty(root)
+	collapseRepeatedWidgetBlocks(root)
 	trimTrailingBoilerplate(root)
 	pruneEmpty(root)
 
@@ -288,10 +298,11 @@ func removeUnwantedForReadability(n *html.Node) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		if c.Type == html.ElementNode {
+			role := strings.ToLower(attrVal(c, "role"))
 			drop := c.Data == "script" || c.Data == "style" || c.Data == "noscript" ||
 				c.Data == "iframe" || c.Data == "form" || c.Data == "nav" ||
 				hasAttr(c, "hidden") || strings.EqualFold(attrVal(c, "aria-hidden"), "true") ||
-				hasAnyClass(c, skipClasses)
+				skipRoles[role] || hasAnyClass(c, skipClasses)
 			if drop {
 				n.RemoveChild(c)
 				c = next
@@ -312,8 +323,7 @@ func removeUnwanted(root *html.Node) {
 				role := strings.ToLower(attrVal(c, "role"))
 				if skipSet[c.Data] || hasAttr(c, "hidden") ||
 					strings.EqualFold(attrVal(c, "aria-hidden"), "true") ||
-					role == "navigation" || role == "button" ||
-					hasAnyClass(c, skipClasses) {
+					skipRoles[role] || hasAnyClass(c, skipClasses) {
 					n.RemoveChild(c)
 					c = next
 					continue
@@ -487,6 +497,57 @@ func pruneEmpty(n *html.Node) {
 			}
 		}
 		c = next
+	}
+}
+
+func collapseRepeatedWidgetBlocks(root *html.Node) {
+	var blocks []*html.Node
+	var walk func(*html.Node, bool)
+	walk = func(n *html.Node, protected bool) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type != html.ElementNode {
+				continue
+			}
+			prot := protected || c.Data == "pre" || c.Data == "blockquote" || c.Data == "figure"
+			if !prot && (c.Data == "p" || c.Data == "div" || c.Data == "li") && !hasBlockDescendant(c) {
+				blocks = append(blocks, c)
+			} else {
+				walk(c, prot)
+			}
+		}
+	}
+	walk(root, false)
+	if len(blocks) < 3 {
+		return
+	}
+	counts := map[string]int{}
+	norms := make([]string, len(blocks))
+	for i, b := range blocks {
+		norm := strings.ToLower(strings.Join(strings.Fields(plainNodeText(b)), " "))
+		norms[i] = norm
+		if len(norm) >= 12 {
+			counts[norm]++
+		}
+	}
+	seen := map[string]bool{}
+	for i, b := range blocks {
+		norm := norms[i]
+		if counts[norm] < 3 {
+			continue
+		}
+		if len(strings.Fields(norm)) <= 8 {
+			if b.Parent != nil {
+				b.Parent.RemoveChild(b)
+			}
+			continue
+		}
+		if seen[norm] {
+			if b.Parent != nil {
+				b.Parent.RemoveChild(b)
+			}
+			continue
+		}
+		seen[norm] = true
 	}
 }
 
