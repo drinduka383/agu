@@ -549,6 +549,14 @@ func NewHandler(store *Store, opts ServerOptions) (http.Handler, error) {
 			}
 			items := make([]any, 0, len(eds))
 			nextSeq := incoming.Seq
+			syncNow := time.Now().UTC()
+			activeTotal := 0
+			for _, ed := range eds {
+				if !ed.Removed {
+					activeTotal++
+				}
+			}
+			activeIdx := 0
 			for _, ed := range eds {
 				if ed.Seq > nextSeq {
 					nextSeq = ed.Seq
@@ -556,16 +564,18 @@ func NewHandler(store *Store, opts ServerOptions) (http.Handler, error) {
 				if ed.Removed {
 					items = append(items, map[string]any{
 						"ChangedEntitlement": map[string]any{
-							"BookEntitlement": bookEntitlement(ed),
+							"BookEntitlement": bookEntitlement(ed, ""),
 							"BookMetadata":    removedMetadata(ed),
 						},
 					})
 				} else {
+					deliveredAt := syncNow.Add(-time.Duration(activeTotal-1-activeIdx) * time.Second).Format("2006-01-02T15:04:05Z")
+					activeIdx++
 					items = append(items, map[string]any{
 						"NewEntitlement": map[string]any{
-							"BookEntitlement": bookEntitlement(ed),
+							"BookEntitlement": bookEntitlement(ed, deliveredAt),
 							"BookMetadata":    metadataFor(ed, koboBase),
-							"ReadingState":    store.GetReadingState(ed),
+							"ReadingState":    store.GetReadingStateAt(ed, deliveredAt),
 						},
 					})
 				}
@@ -862,17 +872,25 @@ func serveEPUBFile(w http.ResponseWriter, filePath, downloadName string, headOnl
 	}
 }
 
-func bookEntitlement(ed PublishedEdition) map[string]any {
+func bookEntitlement(ed PublishedEdition, deliveredAt string) map[string]any {
+	created := ed.PublishedAt
+	modified := ed.ModifiedAt
+	if deliveredAt != "" && deliveredAt > created {
+		created = deliveredAt
+		if deliveredAt > modified {
+			modified = deliveredAt
+		}
+	}
 	return map[string]any{
 		"Accessibility":       "Full",
-		"ActivePeriod":        map[string]any{"From": ed.PublishedAt},
-		"Created":             ed.PublishedAt,
+		"ActivePeriod":        map[string]any{"From": created},
+		"Created":             created,
 		"CrossRevisionId":     ed.BookID,
 		"Id":                  ed.BookID,
 		"IsHiddenFromArchive": false,
 		"IsLocked":            false,
 		"IsRemoved":           ed.Removed,
-		"LastModified":        ed.ModifiedAt,
+		"LastModified":        modified,
 		"OriginCategory":      "Imported",
 		"RevisionId":          ed.BookID,
 		"Status":              "Active",

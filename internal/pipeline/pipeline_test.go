@@ -334,3 +334,66 @@ func TestLocalUsefulTitleOutranksBodyOnlyAndPartisan(t *testing.T) {
 		t.Fatalf("expected Kagi local infrastructure brief to compete fairly (>=9.5), got %.3f", scKagi)
 	}
 }
+
+func TestFeedFiltersPodcastEpisodesAndLinkListDumps(t *testing.T) {
+	now := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
+	pub := now.Add(-2 * time.Hour)
+	profile := config.ReaderProfile{
+		Languages:         []string{"en"},
+		SpecificInterests: map[string]int{"open_source": 3, "semiconductors": 3},
+	}
+
+	podcast := UnifiedCandidate{
+		StoryKey:       "feed:hackaday:pod399",
+		Provider:       "feed:hackaday",
+		ProviderKind:   "feed",
+		Title:          "Hackaday Podcast Episode 399: SDRs Aplenty and Random Rants",
+		Language:       "en",
+		PublishedAt:    &pub,
+		BodyXHTML:      "<p>Another episode today looking at open-source firmware and SDR hacks.</p>",
+		PlainText:      "Another episode today looking at open-source firmware and SDR hacks.",
+		EffectiveWords: 120,
+		BasePriority:   2,
+	}
+	if ok, _, reason, _ := scoreCandidate(podcast, profile, now); ok || reason != "audio_podcast_episode" {
+		t.Fatalf("expected podcast episode rejected, got ok=%v reason=%q", ok, reason)
+	}
+
+	var sb string
+	sb = "<p>Quick intro to the week.</p><ul>"
+	for i := 0; i < 20; i++ {
+		sb += "<li>Item link summary for chip industry news</li>"
+	}
+	sb += "</ul>"
+	linkDump := UnifiedCandidate{
+		StoryKey:       "feed:semi:week",
+		Provider:       "feed:semiengineering",
+		ProviderKind:   "feed",
+		Title:          "Chip Industry Week In Review",
+		Language:       "en",
+		PublishedAt:    &pub,
+		BodyXHTML:      sb,
+		PlainText:      "Quick intro to the week and semiconductor chip design news across twenty links.",
+		EffectiveWords: 180,
+		BasePriority:   2,
+	}
+	if ok, _, reason, _ := scoreCandidate(linkDump, profile, now); ok || reason != "link_list_or_show_notes" {
+		t.Fatalf("expected link-list roundup rejected, got ok=%v reason=%q", ok, reason)
+	}
+
+	proseWithBullets := UnifiedCandidate{
+		StoryKey:       "feed:semi:real",
+		Provider:       "feed:semiengineering",
+		ProviderKind:   "feed",
+		Title:          "New EUV Lithography Inspection Architecture",
+		Language:       "en",
+		PublishedAt:    &pub,
+		BodyXHTML:      "<p>P1</p><p>P2</p><p>P3</p><p>P4</p><p>P5</p><p>P6</p><p>P7</p><p>P8</p><p>P9</p><p>P10</p><ul><li>Bullet A</li><li>Bullet B</li><li>Bullet C</li><li>Bullet D</li></ul>",
+		PlainText:      "Researchers detailed a new semiconductor EUV lithography and wafer inspection chip design architecture.",
+		EffectiveWords: 220,
+		BasePriority:   2,
+	}
+	if ok, _, reason, _ := scoreCandidate(proseWithBullets, profile, now); !ok {
+		t.Fatalf("expected normal article with short bullet list admitted, got reason=%q", reason)
+	}
+}

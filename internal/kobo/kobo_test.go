@@ -147,3 +147,25 @@ func TestKoboStoreSyncOPDSAndCollections(t *testing.T) {
 		t.Fatalf("RedactSecrets failed on /shelf/ token: %q", got)
 	}
 }
+
+func TestSyncDeliveryTimestampStampsNewEntitlement(t *testing.T) {
+	ed := PublishedEdition{
+		BookID:      "book-1",
+		PublishedAt: "2026-12-19T05:05:01Z",
+		ModifiedAt:  "2026-12-19T05:05:01Z",
+	}
+	deliveredAt := "2026-12-19T06:15:00Z"
+	ent := bookEntitlement(ed, deliveredAt)
+	if ent["Created"] != deliveredAt || ent["LastModified"] != deliveredAt {
+		t.Fatalf("expected Created/LastModified stamped with delivery time %q, got %+v", deliveredAt, ent)
+	}
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+	rs := store.GetReadingStateAt(ed, deliveredAt)
+	if rs["PriorityTimestamp"] != deliveredAt || rs["Created"] != deliveredAt {
+		t.Fatalf("expected default ReadingState stamped with delivery time %q, got %+v", deliveredAt, rs)
+	}
+}

@@ -42,8 +42,11 @@ const (
 )
 
 var (
-	doiExtractRE = regexp.MustCompile(`(?i)10\.\d{4,9}/[^\s<>"']+`)
-	slugCleanRE  = regexp.MustCompile(`[^a-z0-9-]+`)
+	doiExtractRE     = regexp.MustCompile(`(?i)10\.\d{4,9}/[^\s<>"']+`)
+	slugCleanRE      = regexp.MustCompile(`[^a-z0-9-]+`)
+	podcastEpisodeRE = regexp.MustCompile(`(?i)(?:\bpodcast\b(?:\s*(?:episode|ep\.?|#)\s*\d+|\s*[:—–-])|^\s*episode\s+\d+\s*[:—–-])`)
+	listItemTagRE    = regexp.MustCompile(`(?i)<li\b`)
+	paraTagRE        = regexp.MustCompile(`(?i)<p\b`)
 )
 
 var localUsefulCategoryTerms = map[string][]string{
@@ -1390,9 +1393,29 @@ func profileBoost(c UnifiedCandidate, profile config.ReaderProfile) (float64, []
 	return math.Round(math.Max(0.0, topScore+feedTagBonus+localScore+civicAdj)*1000) / 1000, matched
 }
 
+func isLinkListDump(bodyXHTML string) bool {
+	if bodyXHTML == "" {
+		return false
+	}
+	lis := len(listItemTagRE.FindAllStringIndex(bodyXHTML, -1))
+	if lis < 15 {
+		return false
+	}
+	ps := len(paraTagRE.FindAllStringIndex(bodyXHTML, -1))
+	return float64(lis)/float64(lis+ps) >= 0.65
+}
+
 func scoreCandidate(c UnifiedCandidate, profile config.ReaderProfile, now time.Time) (bool, float64, string, []string) {
-	if c.EffectiveWords < 12 && c.ProviderKind == "feed" {
-		return false, 0, "headline_only_thin_entry", nil
+	if c.ProviderKind == "feed" {
+		if c.EffectiveWords < 12 {
+			return false, 0, "headline_only_thin_entry", nil
+		}
+		if podcastEpisodeRE.MatchString(c.Title) {
+			return false, 0, "audio_podcast_episode", nil
+		}
+		if isLinkListDump(c.BodyXHTML) {
+			return false, 0, "link_list_or_show_notes", nil
+		}
 	}
 	var recency float64
 	if c.ProviderKind == "research" {

@@ -842,6 +842,10 @@ func (s *Store) EPUBFile(ed PublishedEdition) (string, error) {
 }
 
 func (s *Store) GetReadingState(ed PublishedEdition) map[string]any {
+	return s.GetReadingStateAt(ed, "")
+}
+
+func (s *Store) GetReadingStateAt(ed PublishedEdition, deliveredAt string) map[string]any {
 	var raw string
 	if err := s.db.QueryRow("SELECT state_json FROM reading_states WHERE book_id = ?", ed.BookID).Scan(&raw); err == nil {
 		var obj map[string]any
@@ -849,14 +853,22 @@ func (s *Store) GetReadingState(ed PublishedEdition) map[string]any {
 			return obj
 		}
 	}
+	created := ed.PublishedAt
+	modified := ed.ModifiedAt
+	if deliveredAt != "" && deliveredAt > created {
+		created = deliveredAt
+		if deliveredAt > modified {
+			modified = deliveredAt
+		}
+	}
 	return map[string]any{
 		"EntitlementId":     ed.BookID,
-		"Created":           ed.PublishedAt,
-		"LastModified":      ed.ModifiedAt,
-		"PriorityTimestamp": ed.ModifiedAt,
-		"CurrentBookmark":   map[string]any{"LastModified": ed.ModifiedAt},
-		"Statistics":        map[string]any{"LastModified": ed.ModifiedAt},
-		"StatusInfo":        map[string]any{"LastModified": ed.ModifiedAt, "Status": "ReadyToRead", "TimesStartedReading": 0},
+		"Created":           created,
+		"LastModified":      modified,
+		"PriorityTimestamp": modified,
+		"CurrentBookmark":   map[string]any{"LastModified": modified},
+		"Statistics":        map[string]any{"LastModified": modified},
+		"StatusInfo":        map[string]any{"LastModified": modified, "Status": "ReadyToRead", "TimesStartedReading": 0},
 	}
 }
 
