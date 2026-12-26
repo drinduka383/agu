@@ -397,3 +397,74 @@ func TestFeedFiltersPodcastEpisodesAndLinkListDumps(t *testing.T) {
 		t.Fatalf("expected normal article with short bullet list admitted, got reason=%q", reason)
 	}
 }
+
+func TestDeduplicateMergesCrossOutletRewriteByLeadOverlap(t *testing.T) {
+	now := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	pubA := now.Add(-3 * time.Hour)
+	pubB := now.Add(-2 * time.Hour)
+
+	cands := []UnifiedCandidate{
+		{
+			StoryKey:       "feed:rel:kgjk",
+			Provider:       "feed:evropa-e-lire",
+			ProviderKind:   "feed",
+			SourceID:       "evropa-e-lire",
+			Language:       "sq",
+			CanonicalURL:   "https://www.evropaelire.org/a/kosova-konkurs-gjyqtare/1.html",
+			PublishedAt:    &pubA,
+			Title:          "KGJK hap konkurs për gjyqtarë serbë, gati katër vjet pas dorëheqjes së tyre",
+			PlainText:      "Këshilli Gjyqësor i Kosovës ka shpallur konkurs për rekrutimin e pesë gjyqtarëve nga komuniteti serb në Divizionin e Gjykatës së Apelit në Mitrovicë. Konkursi është i hapur deri më 15 janar 2027 dhe synon plotësimin e vendeve vakante pas dorëheqjeve kolektive në veri të Kosovës në nëntor 2022.",
+			EffectiveWords: 500,
+			BasePriority:   3,
+		},
+		{
+			StoryKey:       "feed:kallxo:kgjk",
+			Provider:       "feed:kallxo",
+			ProviderKind:   "feed",
+			SourceID:       "kallxo",
+			Language:       "sq",
+			CanonicalURL:   "https://kallxo.com/lajm/kgjk-shpall-konkurs-pese-gjyqtare-mitrovice",
+			PublishedAt:    &pubB,
+			Title:          "KGJK shpall konkurs për pesë gjyqtarë nga komuniteti serb në Divizionin e Gjykatës së Apelit në Mitrovicë",
+			PlainText:      "Këshilli Gjyqësor i Kosovës njofton se ka hapur konkurs për rekrutimin e pesë gjyqtarëve nga komuniteti serb në Divizionin e Gjykatës së Apelit në Mitrovicë. Afati për aplikim zgjat deri më 15 janar 2027 për plotësimin e vendeve vakante pas dorëheqjeve kolektive në veri të Kosovës.",
+			EffectiveWords: 420,
+			BasePriority:   3,
+		},
+		// Unrelated series articles sharing 4 headline tokens (overlap 4/7 = 0.57 < 0.75)
+		// enter the second-stage lead check and must NOT falsely merge!
+		{
+			StoryKey:       "feed:core77:kitchen",
+			Provider:       "feed:core77",
+			ProviderKind:   "feed",
+			SourceID:       "core77",
+			Language:       "en",
+			CanonicalURL:   "https://core77.com/kitchen-2026",
+			PublishedAt:    &pubA,
+			Title:          "Best Kitchen and Food Related Designs Spotted in 2026",
+			PlainText:      "Ceramic espresso drippers, induction cookware, forged chef knives, modular pantry jars, and tabletop composting bins stood out across studio kitchens this year.",
+			EffectiveWords: 220,
+			BasePriority:   2,
+		},
+		{
+			StoryKey:       "feed:core77:student",
+			Provider:       "feed:core77",
+			ProviderKind:   "feed",
+			SourceID:       "core77",
+			Language:       "en",
+			CanonicalURL:   "https://core77.com/student-2026",
+			PublishedAt:    &pubB,
+			Title:          "Best Industrial Design Student Projects Spotted in 2026",
+			PlainText:      "Folding cargo bicycles, ultra-light commuter wheelchairs, magnesium suspension forks, hub-motor microcars, and urban tram interiors led university exhibition showcases worldwide.",
+			EffectiveWords: 220,
+			BasePriority:   2,
+		},
+	}
+
+	merged, notes := DeduplicateCandidates(cands, []string{"en", "sq"})
+	if len(merged) != 3 || len(notes) != 1 {
+		t.Fatalf("expected 3 unique candidates and 1 merge note, got merged=%d notes=%+v", len(merged), notes)
+	}
+	if merged[0].StoryKey != "feed:rel:kgjk" {
+		t.Fatalf("expected richer REL story to win KGJK merge, got %q", merged[0].StoryKey)
+	}
+}

@@ -1077,6 +1077,24 @@ func DeduplicateCandidates(candidates []UnifiedCandidate, preferredLangs []strin
 			union(idxs[0], o)
 		}
 	}
+	leadToks := make([]map[string]struct{}, n)
+	getLead := func(idx int) map[string]struct{} {
+		if leadToks[idx] != nil {
+			return leadToks[idx]
+		}
+		c := candidates[idx]
+		words := strings.Fields(c.PlainText)
+		if len(words) > 120 {
+			words = words[:120]
+		}
+		set := map[string]struct{}{}
+		for _, tok := range text.NormalizedTokens(c.Title + " " + strings.Join(words, " ")) {
+			set[tok] = struct{}{}
+		}
+		leadToks[idx] = set
+		return set
+	}
+
 	for i, cToks := range tokList {
 		if len(cToks) < 3 {
 			continue
@@ -1101,6 +1119,32 @@ func DeduplicateCandidates(candidates []UnifiedCandidate, preferredLangs []strin
 				minLen = len(tokList[j])
 			}
 			if text.TokenJaccard(cToks, tokList[j]) >= 0.60 || float64(shared)/float64(minLen) >= 0.75 {
+				union(i, j)
+				continue
+			}
+			// Second-stage lead-text check for cross-outlet rewrites of the same event that
+			// share >=3 headline tokens within 36h in the same language.
+			if baseLang(candidates[i].Language) != baseLang(candidates[j].Language) {
+				continue
+			}
+			if hasTS[i] && hasTS[j] && math.Abs(tsList[i]-tsList[j]) > 36*3600 {
+				continue
+			}
+			li, lj := getLead(i), getLead(j)
+			minLead := len(li)
+			if len(lj) < minLead {
+				minLead = len(lj)
+			}
+			if minLead < 20 {
+				continue
+			}
+			leadShared := 0
+			for tok := range li {
+				if _, ok := lj[tok]; ok {
+					leadShared++
+				}
+			}
+			if leadShared >= 16 && text.TokenJaccard(li, lj) >= 0.18 && float64(leadShared)/float64(minLead) >= 0.30 {
 				union(i, j)
 			}
 		}
