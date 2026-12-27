@@ -467,4 +467,39 @@ func TestDeduplicateMergesCrossOutletRewriteByLeadOverlap(t *testing.T) {
 	if merged[0].StoryKey != "feed:rel:kgjk" {
 		t.Fatalf("expected richer REL story to win KGJK merge, got %q", merged[0].StoryKey)
 	}
+
+	// Verify corpus-DF stopword filtering works in another non-English language (e.g. German)
+	// with zero hardcoded German stopwords: ubiquitous corpus filler words ("heute", "wurde",
+	// "durch", "nicht", "sagte") appearing in >45% of German items must NOT cause false merges.
+	deFiller := "heute wurde durch nicht sagte berichtete weiter bleiben "
+	deCands := []UnifiedCandidate{
+		{
+			StoryKey: "de:1", Provider: "feed:a", ProviderKind: "feed", SourceID: "a", Language: "de", PublishedAt: &pubA, EffectiveWords: 200,
+			Title:     "Berlin startet neues Programm für Schulen im Winter 2026",
+			PlainText: deFiller + "Grundschulen erhalten moderne Heizungen Photovoltaik Sensoren Klassenzimmer Sanierung Finanzierung Bezirk Mitte Lehrkräfte Eltern.",
+		},
+		{
+			StoryKey: "de:2", Provider: "feed:b", ProviderKind: "feed", SourceID: "b", Language: "de", PublishedAt: &pubB, EffectiveWords: 200,
+			Title:     "Berlin beendet altes Programm für Brücken im Winter 2026",
+			PlainText: deFiller + "Autobahnbrücke Stahlträger Baustelle Sperrung Umleitung Güterverkehr Pendler Straßenbau Betonpfeiler Inspektion.",
+		},
+	}
+	bgTitles := []string{
+		"München erweitert Straßenbahnnetz im Süden",
+		"Hamburg meldet starken Umschlag im Hafen",
+		"Köln restauriert historisches Rathaus",
+		"Stuttgart testet leise Elektrobusse",
+		"Leipzig plant große Herbstmesse",
+	}
+	for idx, bt := range bgTitles {
+		deCands = append(deCands, UnifiedCandidate{
+			StoryKey: "de:" + string(rune('3'+idx)), Provider: "feed:c", ProviderKind: "feed", SourceID: "c", Language: "de", PublishedAt: &pubA, EffectiveWords: 200,
+			Title:     bt,
+			PlainText: deFiller + bt + " forschung kultur wirtschaft energie.",
+		})
+	}
+	deMerged, deNotes := DeduplicateCandidates(deCands, []string{"de"})
+	if len(deMerged) != len(deCands) || len(deNotes) != 0 {
+		t.Fatalf("expected corpus-DF to prevent false German merge, got merged=%d notes=%+v", len(deMerged), deNotes)
+	}
 }

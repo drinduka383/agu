@@ -1077,10 +1077,18 @@ func DeduplicateCandidates(candidates []UnifiedCandidate, preferredLangs []strin
 			union(idxs[0], o)
 		}
 	}
-	leadToks := make([]map[string]struct{}, n)
-	getLead := func(idx int) map[string]struct{} {
-		if leadToks[idx] != nil {
-			return leadToks[idx]
+	rawLeadToks := make([]map[string]struct{}, n)
+	hasDigit := func(s string) bool {
+		for i := 0; i < len(s); i++ {
+			if s[i] >= '0' && s[i] <= '9' {
+				return true
+			}
+		}
+		return false
+	}
+	getRawLead := func(idx int) map[string]struct{} {
+		if rawLeadToks[idx] != nil {
+			return rawLeadToks[idx]
 		}
 		c := candidates[idx]
 		words := strings.Fields(c.PlainText)
@@ -1089,10 +1097,66 @@ func DeduplicateCandidates(candidates []UnifiedCandidate, preferredLangs []strin
 		}
 		set := map[string]struct{}{}
 		for _, tok := range text.NormalizedTokens(c.Title + " " + strings.Join(words, " ")) {
-			set[tok] = struct{}{}
+			// Drop short function-word-length ASCII tokens while preserving numbers and CJK bigrams.
+			if len(tok) >= 4 || hasDigit(tok) {
+				set[tok] = struct{}{}
+			}
 		}
-		leadToks[idx] = set
+		rawLeadToks[idx] = set
 		return set
+	}
+
+	// Lazily derive language-agnostic corpus stopwords per language (tokens appearing in >45%
+	// of same-language candidates when >=6 candidates exist in that language).
+	langCorpusStop := map[string]map[string]struct{}{}
+	getCorpusStop := func(lang string) map[string]struct{} {
+		if stop, ok := langCorpusStop[lang]; ok {
+			return stop
+		}
+		var idxs []int
+		for idx, c := range candidates {
+			if baseLang(c.Language) == lang {
+				idxs = append(idxs, idx)
+			}
+		}
+		stop := map[string]struct{}{}
+		if len(idxs) >= 6 {
+			df := map[string]int{}
+			for _, idx := range idxs {
+				for tok := range getRawLead(idx) {
+					df[tok]++
+				}
+			}
+			maxDF := int(float64(len(idxs)) * 0.45)
+			for tok, cnt := range df {
+				if cnt > maxDF {
+					stop[tok] = struct{}{}
+				}
+			}
+		}
+		langCorpusStop[lang] = stop
+		return stop
+	}
+
+	filteredLead := make([]map[string]struct{}, n)
+	getLead := func(idx int) map[string]struct{} {
+		if filteredLead[idx] != nil {
+			return filteredLead[idx]
+		}
+		raw := getRawLead(idx)
+		stop := getCorpusStop(baseLang(candidates[idx].Language))
+		if len(stop) == 0 {
+			filteredLead[idx] = raw
+			return raw
+		}
+		out := make(map[string]struct{}, len(raw))
+		for tok := range raw {
+			if _, drop := stop[tok]; !drop {
+				out[tok] = struct{}{}
+			}
+		}
+		filteredLead[idx] = out
+		return out
 	}
 
 	for i, cToks := range tokList {
@@ -1122,8 +1186,8 @@ func DeduplicateCandidates(candidates []UnifiedCandidate, preferredLangs []strin
 				union(i, j)
 				continue
 			}
-			// Second-stage lead-text check for cross-outlet rewrites of the same event that
-			// share >=3 headline tokens within 36h in the same language.
+			// Language-agnostic second-stage lead-text check for cross-outlet rewrites of the
+			// same event that share >=3 headline tokens within 36h in the same language.
 			if baseLang(candidates[i].Language) != baseLang(candidates[j].Language) {
 				continue
 			}
@@ -1144,7 +1208,7 @@ func DeduplicateCandidates(candidates []UnifiedCandidate, preferredLangs []strin
 					leadShared++
 				}
 			}
-			if leadShared >= 16 && text.TokenJaccard(li, lj) >= 0.18 && float64(leadShared)/float64(minLead) >= 0.30 {
+			if leadShared >= 16 && text.TokenJaccard(li, lj) >= 0.16 && float64(leadShared)/float64(minLead) >= 0.28 {
 				union(i, j)
 			}
 		}

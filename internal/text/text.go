@@ -51,8 +51,7 @@ var stopwords = func() map[string]struct{} {
 		"a an and are as at be been being by can could did do does for from had has have he her his " +
 			"how in into is it its may more most of on or our said she that the their them then there " +
 			"these they this to was we were what when where which who will with would you according " +
-			"also today currently " +
-			"dhe per nga nje pas pasi por ose edhe nuk prej deri para sipas mbi nen tek jane eshte ishin ishte kane kishte duke",
+			"also today currently",
 	)
 	m := make(map[string]struct{}, len(words))
 	for _, w := range words {
